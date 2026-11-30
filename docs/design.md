@@ -349,8 +349,8 @@ and can be reported as unpriced ([R19](spec.md#r19)).
      that size `Estimated`. `Tokens` 0 means not measured, and the bytes are converted.
 8. **The engine reports a change that `apply` writes, under the context operator that decided it.**
    `toolschema` and `toolfilter` are marker components: their `Reformat()` does
-   nothing, and `apply` performs the rewrite (`apply/envelope.go`, `apply/prefixsplit.go`). `apply`
-   holds the only exact numbers (`Trace.FilteredDeclTokens`, `Trace.SplitStableTokens`). So `apply`
+   nothing, and `apply` performs the rewrite (`apply/envelope.go`). `apply`
+   holds the only exact numbers (`Trace.FilteredDeclTokens`). So `apply`
    builds the context operation and sets `Operator` to the marker component's name. The mixed-TTL head
    (`apply/headttl.go`) has no component; its context operations use `Operator = "context-guru.headttl"`.
 
@@ -1924,7 +1924,7 @@ func RemovalSaving(in RemovalInput, p SizedPricer) RemovalFigure
   stay when the two sizes sit on different sides of a price line, as `Figure` does. With rates that rise with
   size, that term is positive, so the figure is a lower bound of the full counterfactual.
 - **Rules version (R46).** `RemovalFigure.Version` is `RulesVersion`, the same number as `Result.Version`. A host
-  that records the figure stores it as `OpsVersion`. A change to the tier rule or the size rule changes it. It stays 1 with the `Ratio` API: that path is opt-in and a nil `Ratio` changes no figure.
+  that records the figure stores it as `OpsVersion`. A change to the tier rule or the size rule changes it. It is 2 since the cache split effect was removed: a request that carries a `cg:cachesplit:` item prices differently. The `Ratio` API did not change it: that path is opt-in and a nil `Ratio` changes no figure.
 
 ### 6.7 When a host books no saving
 

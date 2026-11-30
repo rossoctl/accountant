@@ -2744,6 +2744,34 @@ def r21():
                  DIMS("rewrite", "afterBStar", "hit", hash="differs"), [s0, s1])
 
 
+# accountant#135: the client system block changes, and the forwarded body holds the system block as two blocks
+# (the shape a cache split made). No operation names the split, so the library prices from the usage. The stable
+# half is within the read tolerance (128 tokens plus 2%) of the whole previous entry, so the read is a full read:
+# B* is the end of the extent, and no split effect exists. The searchfold saving replays at the read tier.
+def i135_two_system_blocks():
+    SF = "cg:searchfold:i135"
+    op = rewrite("o1", "context-guru.searchfold", "messages", 0, 300, 100, SF)
+    m0c, m0f = [("m0", 300)], [("m0", 100)]
+    cbp = BP(("system", 0), ("messages", 0))
+    s0 = sim(0, "r0", ([], [("sysblk", 3020)], m0c), ([], [("sysstable", 3000), ("sysvol", 20)], m0f),
+             [eop(SF, saved=TT(cacheWrite5m=200))], "unknown", add=[op], cbp=cbp, fbp=cbp)
+    m1c, m1f = m0c + [("m1", 50)], m0f + [("m1", 50)]
+    cbp1 = BP(("system", 0), ("messages", 1))
+    s1 = sim(40, "r1", ([], [("sysblk2", 3020)], m1c), ([], [("sysstable", 3000), ("sysvol2", 20)], m1f),
+             [eop(SF, saved=TT(cacheRead=200))], "hot", prev=(3120, 3120), usage=U(read=3000, write=170),
+             base=U(read=3200, write=170), add=[op], cbp=cbp1, fbp=cbp1,
+             effects=[effect("break", "", note="the client changed its own system text: a break with no ChangeID, "
+                             "in the client body's bill too, so it cancels out")])
+    write_issue("break/two-system-blocks-client-edit/hot/5m", 135,
+                "The forwarded body holds the system text as a stable block (3,000 tokens) and a volatile block (20). "
+                "The client body holds it as one block. The client changes its system text, so the hashes differ from "
+                "block 0 of system on. The provider reads the 3,000-token stable block. The previous entry is 3,120 "
+                "tokens, so the read is within the read tolerance (128 tokens plus 2%) of it: a full read. The library "
+                "books no split effect, because it has none. B* is the end of the extent, and the searchfold saving of "
+                "200 tokens replays at the read tier.",
+                DIMS("rewrite", "system", "hit", hash="differs"), [s0, s1])
+
+
 # ---------------------------------------------------------------------------------------------
 # accountant#42 and #43: media in the ratio, and a long body with no breakpoint.
 MEDIA_PER_TOKEN = 250  # the library price of base64 media: 1 token for each 250 bytes (design §4.2 rule 7)
@@ -3792,5 +3820,5 @@ if __name__ == "__main__":
             os.remove(os.path.join(OUT, old))
     for f in (ex12, ex3, ex4, ex5, ex67, ex8, c105, shared_prefix_cases, ex9, c01, c02, c03_04, c05, c06, c07, c08, c09, c10, c11, c12, c_threads, c_client_compaction, c_client_trim_keeps_head, c_client_rewrite_in_place_ends_replay, c_client_compaction_before_any_change, c_inplace_taken_over_by_another_operator, c_inplace_deleted_by_a_later_change, c_client_tail_edit_keeps_replay, c_client_tail_compaction_ends_replay, c_client_two_compactions, c_clock, c_ttl, c_mix,
               c15, c16, c17, c18, a1, a2, a3, a4_b3, b1_b2, b4, b5, c1_, c2_, c2b, c3_, c5, d2, d3, d4,
-              d5, d6, e345, f245, h2, h5, r9, i53, i54, i56, i55_no_cache, i55_media_one_side, r14, r21, c42, c42b, c42c, c42d, c70d, c43, c73, c77, c77_more, c77_capped, i44, c49, i52_all, i136, d60, d60_1h, d60_loaded):
+              d5, d6, e345, f245, h2, h5, r9, i53, i54, i56, i135_two_system_blocks, i55_no_cache, i55_media_one_side, r14, r21, c42, c42b, c42c, c42d, c70d, c43, c73, c77, c77_more, c77_capped, i44, c49, i52_all, i136, d60, d60_1h, d60_loaded):
         f()

@@ -79,9 +79,11 @@ type RemovalFigure struct {
 	Version int
 }
 
-// RulesVersion is the version of the accountant rules (R46). Result.Version and RemovalFigure.Version carry it. It stays 1
-// with the Ratio API: the Ratio path is opt-in, and a nil Ratio changes no figure.
-const RulesVersion = 1
+// RulesVersion is the version of the accountant rules (R46). Result.Version and RemovalFigure.Version carry it. It is 2:
+// the cache split effect was removed, so a request that carries a "cg:cachesplit:" item prices differently
+// (it books no split effect, and the full-read rule can move B*). The Ratio API did not change it: the Ratio
+// path is opt-in, and a nil Ratio changes no figure.
+const RulesVersion = 2
 
 // RemovalSaving prices a change that took tokens out of the head of a request. It is the one formula for
 // a tool declaration filter and for tool deferral, so a host never prices such a saving itself.
