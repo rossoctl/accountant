@@ -360,7 +360,7 @@ func effectName(k accountant.CacheEffectKind) string {
 		return "mark_premium"
 	case accountant.EffectMarkPayback:
 		return "mark_payback"
-	case accountant.EffectBreak, accountant.EffectRescue, accountant.EffectSplit:
+	case accountant.EffectBreak, accountant.EffectRescue:
 		return string(k)
 	}
 	return other

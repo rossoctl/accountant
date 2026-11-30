@@ -312,7 +312,6 @@ const (
 
 	EffectBreak       = engine.EffectBreak
 	EffectRescue      = engine.EffectRescue
-	EffectSplit       = engine.EffectSplit
 	EffectTTLPremium  = engine.EffectTTLPremium
 	EffectTTLRescue   = engine.EffectTTLRescue
 	EffectMarkPremium = engine.EffectMarkPremium

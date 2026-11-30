@@ -1233,7 +1233,7 @@ func (c *calcState) phaseAndBoundary(res *Result) {
 		// indices would not mean equal prefixes.
 		// The full read proves that no content changed. It does not give the client body an entry past its own
 		// last breakpoint, so B* is the client's extent (clientExtent), not the host's (accountant#52).
-		if c.prevExt >= 0 && !c.skipsPricing() && c.readCoversExtent(prev) && c.clientFD <= c.prevExtCli && ext > c.bstar && !c.splitChangedSystem() {
+		if c.prevExt >= 0 && !c.skipsPricing() && c.readCoversExtent(prev) && c.clientFD <= c.prevExtCli && ext > c.bstar {
 			c.bstar = ext
 		}
 	case PhaseUnknown:
@@ -1459,7 +1459,6 @@ func (c *calcState) cacheEffects(res *Result) {
 	}
 	ttlp, mark := c.premiums()
 	c.headTTL(res, ttlp)
-	c.split(res)
 	if mark != nil {
 		c.addEffect(res, *mark)
 	}
@@ -1801,37 +1800,6 @@ func (c *calcState) headTTL(res *Result, premium *CacheEffect) {
 	c.addEffect(res, e)
 }
 
-// split adds the saving of a delivered cachesplit (§4.4): the client body has one system block, the
-// forwarded body two, so the stable half is read when only the volatile tail changed. The tokens are
-// the forwarded prefix before the first difference, capped by what the provider read, less what the
-// client body would have read up to B* anyway.
-func (c *calcState) split(res *Result) {
-	id := c.splitItem()
-	if id == "" || !c.splitDelivered() || c.phase != PhaseHot || c.fwdFD <= 0 || c.usage.CacheRead == 0 {
-		return
-	}
-	// The split pays only when the volatile tail changed: then the client body, with one block, would have
-	// written the whole system section again, and the forwarded body reads its stable half. If the client's
-	// system section did not change since the previous request (the first difference is after it), the
-	// client body would have read the same prefix, and the split saved nothing (accountant#20).
-	if c.s.PrevPrint == nil || c.clientFD >= c.client.sectionEnd(1) {
-		return
-	}
-	n := min(c.ratio.upTo(c.fwd, c.fwdFD-1), c.usage.CacheRead)
-	if c.bstarFwd >= 0 { // the client body would have read up to B* anyway: only the rest is the split's
-		n -= c.ratio.upTo(c.fwd, c.bstarFwd)
-	}
-	if n <= 0 {
-		return
-	}
-	e := CacheEffect{Kind: EffectSplit, ChangeID: id, Estimated: true}
-	to := c.fwd.position(c.fwdFD - 1)
-	e.To = &to
-	addWrite(&e.Saved, ttlName(c.r.facts.TTL), n)
-	e.Caused.CacheRead = n
-	c.addEffect(res, e)
-}
-
 // premiums books the tier moves that the forwarded breakpoints make on content both bodies hold (§4.4).
 //
 // THE IDENTITY (design §4.4, "The tier moves of a written token"). Take each forwarded position i that the
@@ -1975,16 +1943,16 @@ func (c *calcState) premiums() (ttl, mark *CacheEffect) {
 // written it again: B* stops at the client's own entry (clientExtent), so it has none there to read. Each
 // forwarded position after B* that the provider read and that both bodies hold moves from the client body's
 // tier, input or a write at that client breakpoint's TTL, to read. No operation prices these tokens, and
-// the split and every rescue book their own tokens (a ping rescue, a mixed-TTL tail rescue, a head's
-// ttlRescue), so a request that already holds a split or a rescue does not get a payback: a token is in one
+// every rescue books its own tokens (a ping rescue, a mixed-TTL tail rescue, a head's
+// ttlRescue), so a request that already holds a rescue does not get a payback: a token is in one
 // effect only.
 func (c *calcState) markPayback(res *Result) {
 	if c.phase != PhaseHot || c.unknown || c.pingHot || c.readEnd < 0 || len(c.clientBPs) == 0 || len(c.prevFwdBPs) == 0 ||
-		c.noCacheTokens() || c.splitItem() != "" || c.bstarFwd >= c.readEnd {
+		c.noCacheTokens() || c.bstarFwd >= c.readEnd {
 		return
 	}
 	for _, e := range res.CacheEffects {
-		if e.Kind == EffectRescue || e.Kind == EffectTTLRescue || e.Kind == EffectSplit {
+		if e.Kind == EffectRescue || e.Kind == EffectTTLRescue {
 			return
 		}
 	}
@@ -2590,40 +2558,4 @@ func (c *calcState) nextState() ThreadState {
 		next.PrevPrint, next.Cache = p, c.s.Cache
 	}
 	return next
-}
-
-// splitItem is the id of the live cachesplit item, or "" when there is none. split and splitChangedSystem
-// share it. headTTL scans for a different prefix ("headttl:"), so it keeps its own loop.
-func (c *calcState) splitItem() string {
-	id := ""
-	for _, it := range c.items {
-		if !it.ended && strings.HasPrefix(it.op.ChangeID, "cg:cachesplit:") {
-			id = it.op.ChangeID
-		}
-	}
-	return id
-}
-
-// splitDelivered says the forwarded system section has more positions than the client one: the split is in
-// the forwarded body.
-func (c *calcState) splitDelivered() bool {
-	return c.fwd.sectionEnd(1)-c.fwd.Start[1] > c.client.sectionEnd(1)-c.client.Start[1]
-}
-
-// splitChangedSystem says a delivered cachesplit sits on a system section whose client text changed since
-// the previous request, and the read stopped at the split. The split exists for that case: the volatile tail
-// moved, the client body would have missed from the system block on, and the forwarded body read only the
-// stable half. A read that comes within the tolerance of the previous extent (a short turn adds less than one read
-// step, 128 tokens by default, plus 2%) is then no proof that nothing broke: the read is the stable half, and the extent is the
-// whole previous entry (docs/issue_cases.md, cachesplit on a short conversation).
-//
-// A read that passes the forwarded first difference is different. It read text the hashes call changed, so
-// the hash difference moved no content (a cache mark moved onto the block). The exception does not apply,
-// and the full-read rule stands (accountant#20, #21). The comparison has no tolerance: the tolerance is
-// the very window in which the two cases look alike.
-func (c *calcState) splitChangedSystem() bool {
-	if c.clientFD >= c.client.sectionEnd(1) || c.splitItem() == "" || !c.splitDelivered() {
-		return false
-	}
-	return c.fwdFD > 0 && c.usage.CacheRead <= c.ratio.upTo(c.fwd, c.fwdFD-1)
 }

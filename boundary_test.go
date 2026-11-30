@@ -161,11 +161,8 @@ func TestNoHostNamesInGoFiles(t *testing.T) {
 //     expand_restore/expandrestore: pipeline operators.
 //   - codesmart, codesafe, housellm, agentdiet: shipped presets.
 //
-// The list is short on purpose. It leaves out three words that issue #139 named, because each is already
+// The list is short on purpose. It leaves out two words that issue #139 named, because each is already
 // a generic part of this library, so a ban would be a false positive:
-//   - "cachesplit": the engine prices a split cache effect and matches a "cg:cachesplit:" ChangeID
-//     (internal/engine/compute.go). Its own generic word is "split" (EffectSplit). The ChangeID prefix
-//     is itself host-specific, so this guard cannot catch it without also banning ordinary accounting code.
 //   - "sweep": used as a plain English word ("A sweep by idle time", internal/engine/state.go).
 //   - "substitute": a plain English word with no host-specific meaning in this package today.
 //
@@ -213,7 +210,7 @@ func TestHostConceptMatcher(t *testing.T) {
 		{"// the searchfold operator", "searchfold"},
 		{"// a ping, a miss, a tier, a rate, a ratio, a request, an operation", ""},
 		{"// the request ratio prices a removal", ""},
-		{"// a split cache effect and a sweep by idle time", ""},
+		{"// a rescue cache effect and a sweep by idle time", ""},
 		{"cmdfilterstep", "cmdfilter"}, // glued to more letters: still the concept (#139, finding 1)
 		{"cmdFilterCost", "cmdfilter"}, // camelCase identifier form
 		{"searchfolder", "searchfold"}, // a real word glued after the concept still matches: no false positive, searchfold has no generic meaning

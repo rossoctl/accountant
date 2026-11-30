@@ -207,7 +207,6 @@ type CacheEffectKind string
 const (
 	EffectBreak       CacheEffectKind = "break"       // a prefix the provider read is written again: a cost
 	EffectRescue      CacheEffectKind = "rescue"      // a keep-alive ping kept an entry alive: write becomes read
-	EffectSplit       CacheEffectKind = "split"       // cachesplit: the stable half is read, not written
 	EffectTTLPremium  CacheEffectKind = "ttlPremium"  // headttl, cost leg: on every request that writes the head at 1h
 	EffectTTLRescue   CacheEffectKind = "ttlRescue"   // headttl, read leg: a request reads the 1h entry after the 5m TTL
 	EffectMarkPremium CacheEffectKind = "markPremium" // a breakpoint the host added: the new tail is written, not billed as input
@@ -247,7 +246,7 @@ type CacheEffect struct {
 
 // Net is the effect as one signed flow of tokens: Saved minus Caused, tier by tier. A host prices
 // it with its rates and gets the dollar value of the effect with its sign: a break (a cost), a
-// markPremium and a ttlPremium come out negative; a rescue, a split, a markPayback and a ttlRescue
+// markPremium and a ttlPremium come out negative; a rescue, a markPayback and a ttlRescue
 // positive. The host does not need the sign rule for each kind. A host that sums Net over a Result
 // skips an effect with InBaseline set: the client body would have had that break too, so it is not
 // part of the bill difference (design §5.2, §6.3).

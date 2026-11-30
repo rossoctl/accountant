@@ -83,8 +83,8 @@
 //     a spend as ReasonNotSpend.
 //  12. The end of an in-place change is inferred (§11 question 12): the forwarded item at its position
 //     has the client item's size again (cumulative hashes cannot be compared when another change sits
-//     earlier), or a splice or a client edit removed the position. cachesplit and headttl are priced as
-//     the split, ttlPremium and ttlRescue effects. Conservation is checked against the bill with a
+//     earlier), or a splice or a client edit removed the position. headttl is priced as
+//     the ttlPremium and ttlRescue effects. Conservation is checked against the bill with a
 //     tolerance of the rounding plus one token.
 //
 // # Not implemented

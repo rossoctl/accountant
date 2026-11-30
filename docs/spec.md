@@ -131,7 +131,7 @@ The decisions ([§2](design.md#2-decisions)), the model ([§4](design.md#4-the-o
 ## 0. The problem
 
 Context engineering changes what is sent to a model. Examples are summarization, tool-output
-reduction, tool pruning, cache splitting and keep-alive. Each change has a cost and a saving.
+reduction, tool pruning and keep-alive. Each change has a cost and a saving.
 Today each component computes its own cost and savings.
 
 This causes three problems:
@@ -202,7 +202,7 @@ write price, reporting, granularity). It grows as each provider is read.
   inference-router) also change the request. The model covers all of them.
 - Every figure uses the **cache state** of the request: hot, cold, or kept hot by a keep-alive.
 - The model covers the context operations that change the **cache state**, not only the content: keep-alive
-  pings, `cachesplit`, and the TTL of a breakpoint.
+  pings and the TTL of a breakpoint.
 - A later context operation can **end** the effect of earlier ones. Example: a summary replaces messages
   that `mask` had already reduced.
 - Every figure can be summed **for each session and for each thread**, so a subagent's saving is
@@ -311,7 +311,7 @@ numbers are not used: those requirements were dropped.
 - <a id="r37"></a>**R37.** Cache breakpoints are an input. The provider writes and reads the cache only at a
   breakpoint, so the tier of a position and the size of a cache-break penalty depend on where the
   breakpoints are, and on their TTL.
-- <a id="r38"></a>**R38.** Context operations that change the cache state are covered: a keep-alive ping, `cachesplit`, and
+- <a id="r38"></a>**R38.** Context operations that change the cache state are covered: a keep-alive ping and
   a breakpoint TTL change, and a breakpoint the host adds (its write premium over input, `markPremium`). Each one is priced as the difference between two states.
 - <a id="r45"></a>**R45.** The cache state distinguishes a proven expiry from an unproven floor. A provider whose
   TTL is only a guaranteed minimum (no documented maximum) never scores `cold` from elapsed time
@@ -479,8 +479,8 @@ that is rebuilt from `Operation`. This design changes nothing about where it liv
   stop reason — fields `components.KeepAliveReport` already carries (the wiring document keeps it as the
   keeper's report path) but a bare `spend` context operation does not. The dashboard columns these feed keep
   reading `KeepAliveReport`, not the `spend` context operation's `Call`.
-- **The headline money total** (`dash/savings.go`'s `baseline − cost − cgllm + cachesplit + kaNet`)
-  IS reconstructable from `event.Saving`/`ChangeSaving`, because the recorded form keeps the cachesplit,
+- **The headline money total** (`dash/savings.go`'s `baseline − cost − cgllm + kaNet`)
+  IS reconstructable from `event.Saving`/`ChangeSaving`, because the recorded form keeps the
   keep-alive and spend terms as separate, summable fields. Only the advisory/diagnostic detail
   above is out of this design's reach.
 

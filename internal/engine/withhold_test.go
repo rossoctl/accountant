@@ -46,7 +46,7 @@ func TestWithhold(t *testing.T) {
 		{"a check before the bound", Result{Ops: []PricedOp{{Kind: KindRewrite, SavedMessages: TierTokens{Input: 5000}}}, Checks: check(CheckSpans)}, WithheldCheckSpans},
 		{"unknown effect kind", Result{Ops: []PricedOp{saved(100)}, CacheEffects: []CacheEffect{{Kind: "future"}}}, WithheldUnpriced},
 		{"known effect kinds", Result{Ops: []PricedOp{saved(100)}, CacheEffects: []CacheEffect{{Kind: EffectBreak}, {Kind: EffectRescue},
-			{Kind: EffectSplit}, {Kind: EffectTTLPremium}, {Kind: EffectTTLRescue}, {Kind: EffectMarkPremium}, {Kind: EffectMarkPayback}}}, ""},
+			{Kind: EffectTTLPremium}, {Kind: EffectTTLRescue}, {Kind: EffectMarkPremium}, {Kind: EffectMarkPayback}}}, ""},
 		// more_examples.md#I44: retrieve inserts 25,000 tokens into an 8,000-token body, and cmdfilter
 		// after it removes 20,000 of them. The Result is correct: no check fails.
 		{"an operator removes what an earlier one inserted", Result{Ops: []PricedOp{

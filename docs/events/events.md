@@ -954,7 +954,7 @@ These values are not sent, because other fields already give them. A host must n
 | The tool the agent waits for | `resp.tool_use_by` of the previous response. |
 | Subscription in use; a limit was seen | `route.billing_mode` `subscription`; a present `limit.sub.*`. |
 | Pings in a gap; a manual ping | The ping events of the window; `cg.ping.kind` `manual`. |
-| Tokens by cache effect kind (keep-alive, split, TTL, ended, total) | Sum of `cache.effects` by `kind`. |
+| Tokens by cache effect kind (keep-alive, TTL, ended, total) | Sum of `cache.effects` by `kind`. |
 | Saved and caused tokens, and savings, for each component | Sum of `acct.ops` by `operator`. |
 | Cost of context-guru's own model calls | The `call.cost` of the spend operations, plus the `cg.ping.cost` of its pings (§6.9). |
 | Expands caused by the sweep | `cg.expand.by_origin` with `origin` `sweep`. |
