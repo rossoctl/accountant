@@ -155,7 +155,7 @@ func TestNoHostNamesInGoFiles(t *testing.T) {
 //
 // Each word is a coined name of one host, with no generic meaning. A Go identifier spells an
 // underscored name without its underscores (extract_llm as ExtractLLM), so each one is listed both
-// ways; matching is substring, not word-boundary, as hostNames also does below, because a host concept
+// ways; matching is substring, not word-boundary, as hostNames also does above, because a host concept
 // glued to more letters (cmdFilterCost, a runCmdfilter identifier) is still that concept, not a new word:
 //   - cmdfilter, searchfold, extract_llm/extractllm, cache_aware_summarizer/cacheawaresummarizer,
 //     expand_restore/expandrestore: pipeline operators.
