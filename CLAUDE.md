@@ -8,7 +8,7 @@ operations in tokens per billing tier. See [README.md](README.md) and [docs/](do
 - Go 1.26, module `github.com/rossoctl/accountant`, package `accountant`. **The module imports only the standard
   library** (R3). `boundary_test.go` fails on any other import. Hosts (context-guru, Cortex) import
   `accountant`, never the reverse. Do not add host code, host names or host paths to Go files.
-- **The accountant is generic.** It knows cache tiers, rates, ratios, operations, pings, misses and
+- **The accountant is generic.** It knows cache tiers, the concept of a rate (the host's `SizedPricer`, never a rate value), ratios, operations, pings, misses and
   requests. It has no concept of one host: not the sweep, not a keep-alive substitute, not a preset, not
   a host component name. A host reports plain facts, for example context-guru's
   `KeepAliveReport.SweepAnswerUSD`. The host keeps any split that depends on its own concepts. A PR that
