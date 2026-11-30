@@ -34,6 +34,10 @@ cannot read something, say so in the review and use `Verdict: blocking`.
 
 - **The module imports only the standard library** (R3). The public API is `accountant.go` only.
   The docs in `docs/` must describe the code: a change to `Compute` without a doc change is a defect.
+- **Generic library.** The accountant knows cache tiers, the concept of a rate (the host's `SizedPricer`, never a rate value), ratios, operations, pings, misses and
+  requests. It does not know one host. A change that names or models a host concept is a blocking
+  finding. Host concepts include the sweep, keep-alive substitutes, presets and context-guru component
+  names. A host reports plain facts and keeps its own splits. The fix is to move the concept back to the host.
 - Report real defects: wrong pricing, a wrong cache effect, a check that misses an error, a
   missing test for new behavior, a doc that disagrees with the code.
 - Leave out style nitpicks. If a small point is worth noting, put it under "Non-blocking".
