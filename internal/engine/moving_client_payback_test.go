@@ -122,7 +122,7 @@ func TestPaybackCapCountsTheForwardedTokens(t *testing.T) {
 // The client marks its user text and the host marks the 3,000-token system message after it (the #795 pattern).
 // Each request reads its own conversation's entry, so the thread's previous body is never the one the provider
 // read. The read of a main request is longer than all the side request cached, and a side request differs from
-// the main body after the first block: no mark the host added on the previous request wrote the read.
+// the main body at the first block: no mark the host added on the previous request wrote the read.
 func TestNoPaybackFromAnotherConversationOnTheThread(t *testing.T) {
 	ts := NewTrackers()
 	convs := [][]blk{{b("x0", 180000)}, {b("y0", 61000)}}

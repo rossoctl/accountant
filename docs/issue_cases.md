@@ -619,7 +619,7 @@ Every `markPremium` case states `from` and `to`: the range is `(from, to]`.
 
 Not covered by a case: a removed client breakpoint (the inverse). It is out of scope; see the design, §4.4.
 
-## 9e. Cases from accountant#52 to #56
+## 9e. Cases from accountant#52 to #56, and #136
 
 | Case ID | What the spec requires |
 |---|---|

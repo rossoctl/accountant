@@ -696,7 +696,9 @@ Rules that follow from the table:
   previous extent, from a body that differs early, or it is longer than all the previous request cached. In
   both cases it came from an entry the previous request did not write, and no host mark of it wrote those
   tokens. Without the rule, B* fell to the system prompt and every read token past it moved from a 5m write
-  to a read. The rule only lowers a saving (R45).
+  to a read. The rule only lowers a saving (R45). One limit stays: when the two conversations are within the
+  tolerance of each other in size, a read from the other one can match the previous extent. Then a host mark
+  past the first difference counts. The B* rule of §5.2 takes the same evidence and has the same limit.
   Its `ChangeID` is the `ChangeID` of the operation of this request that covers the previous request's host
   breakpoint, or empty. It is an approximation: the operation that covered the breakpoint when the entry was
   written may not be reported now, and attribution is all it affects, not the token count (as for `markPremium`).
