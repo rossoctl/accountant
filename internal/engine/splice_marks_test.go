@@ -148,10 +148,11 @@ func TestSpliceWithSpansKeepsItsSpanRange(t *testing.T) {
 		Spans:         []Span{{Section: SectionMessages, From: 0, To: 0}}}}}}
 	sp := span{from: msg(0), to: msg(0)}
 	body := NewBody(nil, nil, [][]byte{text("a", 10), text("b", 10), text("c", 10), text("d", 10)})
-	for _, isBefore := range []bool{true, false} {
-		if f, e := c.spliceRange(0, sp, isBefore, body, 0, 0); f != 0 || e != 0 {
-			t.Fatalf("isBefore %v: range = %d..%d, want 0..0", isBefore, f, e)
-		}
+	if _, _, ok := c.removedRange(0, sp); ok {
+		t.Fatalf("removedRange of an op with Spans = ok, want not ok")
+	}
+	if f, e := c.insertedRange(0, sp, body, 0, 0); f != 0 || e != 0 {
+		t.Fatalf("insertedRange = %d..%d, want 0..0", f, e)
 	}
 }
 
@@ -236,7 +237,55 @@ func TestNestedSplicesReadTheSameRangeWhenActive(t *testing.T) {
 			t.Fatalf("%s: reported saved = %d, active saved = %d, want the same", id, r, n)
 		}
 	}
-	if len(reported.Checks) != len(next.Checks) {
-		t.Fatalf("checks: reported %+v, next %+v, want the same number", reported.Checks, next.Checks)
+	noChecks(t, reported)
+	noChecks(t, next)
+}
+
+// A splice that only removes messages at the TAIL of the list. undo maps its span to one past the last
+// message, which is not in the body, so the span cannot give the range: it comes from the splice. Signatures
+// sit in both removed messages. A removal of the whole list is the same shape.
+func TestPureRemovalAtTheTailAndOfTheWholeList(t *testing.T) {
+	m1, m2 := thinkingBlock("a", 3000), thinkingBlock("b", 3000)
+	for _, c := range []struct {
+		name        string
+		client, fwd [][]byte
+		at          int
+	}{
+		{"tail", [][]byte{text("m0", 40000), text("m1", 20000), m1, m2}, [][]byte{text("m0", 40000), text("m1", 20000)}, 2},
+		{"whole list", [][]byte{m1, m2}, nil, 0},
+	} {
+		op := func(before Size) Operation {
+			return Operation{ID: "o1", Kind: KindRewrite, Operator: "drop", ChangeID: "c", At: msg(c.at), SizeBefore: before,
+				MessageSplice: &MessageSplice{At: c.at, Removed: 2, Inserted: 0}}
+		}
+		n := len(m1) + len(m2)
+		sysb := [][]byte{text("sys", 40000)}
+		fb := NewBody(nil, sysb, c.fwd)
+		billed := fb.cumBytes(len(fb.Pos)-1) * 2 / 5
+		run := func(op Operation) Result {
+			ts := NewTrackers()
+			cb := NewBody(nil, sysb, c.client)
+			last := len(c.client) - 1
+			r0 := ts.BeginRequest(RequestMeta{RequestID: "r0", Session: "s", At: t0}, cb, bps5(msg(last)))
+			r0.EndRequest(Thread{ID: "main"}, cb, bps5(msg(last)), exact5m)
+			r0.Compute(Usage{CacheWrite: cb.cumBytes(len(cb.Pos)-1) * 2 / 5})
+			r := ts.BeginRequest(RequestMeta{RequestID: "r", Session: "s", At: t0.Add(time.Minute)}, cb, bps5(msg(last)))
+			r.Add(op)
+			fbps := bps5(sys(0))
+			if len(c.fwd) > 0 {
+				fbps = bps5(msg(len(c.fwd) - 1))
+			}
+			r.EndRequest(Thread{ID: "main"}, fb, fbps, exact5m)
+			return r.Compute(Usage{CacheWrite: billed})
+		}
+		marked, unmarked := run(op(Size{Bytes: n, OpaqueBytes: 6000})), run(op(Size{Bytes: n}))
+		noChecks(t, marked)
+		noChecks(t, unmarked)
+		if w := Withhold(unmarked); w != "" {
+			t.Fatalf("%s: Withhold = %q, want the saving booked", c.name, w)
+		}
+		if a, b := tierSum(findOp(t, marked, "o1").Saved), tierSum(findOp(t, unmarked, "o1").Saved); a != b || a == 0 {
+			t.Fatalf("%s: marked saved = %d, unmarked saved = %d, want the same figure above 0", c.name, a, b)
+		}
 	}
 }
