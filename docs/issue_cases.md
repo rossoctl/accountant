@@ -619,7 +619,7 @@ Every `markPremium` case states `from` and `to`: the range is `(from, to]`.
 
 Not covered by a case: a removed client breakpoint (the inverse). It is out of scope; see the design, §4.4.
 
-## 9e. Cases from accountant#52 to #56
+## 9e. Cases from accountant#52 to #56, and #136
 
 | Case ID | What the spec requires |
 |---|---|
@@ -630,6 +630,7 @@ Not covered by a case: a removed client breakpoint (the inverse). It is out of s
 | `markpayback/client-moves-mark/hot/5m` | Turn 1 moves the client mark to the newest message. The client body has no entry at the host's mark: it reads 5,000 and writes 6,500. `markPayback` moves 6,000 5m write -> read, 6,000 x ($3.75 - $0.30)/M = +$0.02070 (#52). |
 | `markpayback/client-moves-mark-hash-changes/hot/5m` | The same for a host that hashes `cache_control`: moving the client mark changes the hash of `messages[0]`. The provider reads all 11,000, so the full-read rule sets B* to the client's extent, `messages[0]`. The same +$0.02070 (#52). |
 | `markpayback/host-entry-not-found/hot/5m` | The provider cannot find the host's entry (lookback). It reads only the client mark's 5,000: no payback (#52). |
+| `markpayback/two-conversations-one-thread/hot/5m` | A main conversation (180,000 tokens) and a side conversation (61,000) take turns on one thread. Each request reads its own conversation's entry. The host adds no mark, so no request books a `markPayback`. Before the fix each side request booked about 61,000 tokens, 5m write -> read (#136). |
 | `keepalive/ping-rescue-request-reads-less/5m` | The ping read 6,000, the request reads 2,000 after a client edit and writes 20,000. Rescue 2,000 x ($3.75 - $0.30)/M = +$0.00690 (#53). |
 | `keepalive/ping-rescue-request-reads-more/5m` | The ping read 4,000, the request reads 6,000 and writes 20,000. Rescue 4,000 x $3.45/M = +$0.01380. Needs an explicit `PingRead` (#53). |
 | `keepalive/ping-rescue-large-turn/1h` | A 1h entry, a ping at minute 58, the return at minute 70, writes 20,000. Rescue 6,000 x ($6.00 - $0.30)/M = +$0.03420 (#53). |

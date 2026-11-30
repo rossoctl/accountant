@@ -1,0 +1,908 @@
+{
+ "id": "markpayback/two-conversations-one-thread/hot/5m",
+ "description": "A main conversation (180,000 tokens) and a side conversation (61,000) take turns on one thread, with the same system prompt. The client marks the system prompt and its newest message. The host adds no mark. Each request reads its own conversation's previous body. The thread's previous body is the other conversation, so B* falls back to the system prompt, or to an old message index. No mark the host added wrote what the provider reads, so no request books a markPayback. Before the fix, each side request booked its whole read (about 61,000 tokens) as a 5m write moved to a read.",
+ "source": "issue_cases.md#136",
+ "dims": {
+  "kind": "setting-breakpoint",
+  "position": "messages",
+  "cache": "mark-payback-other-entry",
+  "ttl": "5m",
+  "lifetime": "exact"
+ },
+ "rates": "fixture-v1",
+ "steps": [
+  {
+   "begin": {
+    "meta": {
+     "requestId": "r0-X",
+     "session": "s1",
+     "model": "agent-model",
+     "at": "2026-03-02T09:00:00Z",
+     "billing": {
+      "mode": "api"
+     }
+    },
+    "client": {
+     "start": [
+      0,
+      0,
+      1
+     ],
+     "pos": [
+      {
+       "hash": 15745513492897880738,
+       "bytes": 400
+      },
+      {
+       "hash": 12404903525957290254,
+       "bytes": 720000
+      },
+      {
+       "hash": 18055558144590683565,
+       "bytes": 800
+      }
+     ]
+    },
+    "clientBreakpoints": [
+     {
+      "pos": {
+       "section": "system",
+       "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 1
+      },
+      "ttl": "5m"
+     }
+    ]
+   },
+   "add": [],
+   "end": {
+    "thread": {
+     "id": "main"
+    },
+    "forwarded": {
+     "start": [
+      0,
+      0,
+      1
+     ],
+     "pos": [
+      {
+       "hash": 15745513492897880738,
+       "bytes": 400
+      },
+      {
+       "hash": 12404903525957290254,
+       "bytes": 720000
+      },
+      {
+       "hash": 18055558144590683565,
+       "bytes": 800
+      }
+     ]
+    },
+    "breakpoints": [
+     {
+      "pos": {
+       "section": "system",
+       "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 1
+      },
+      "ttl": "5m"
+     }
+    ],
+    "facts": {
+     "ttl": "5m",
+     "lifetime": "exact"
+    }
+   },
+   "usage": {
+    "input": 0,
+    "cacheRead": 100,
+    "cacheWrite": 180200,
+    "cacheWrite1h": 0
+   },
+   "expected": {
+    "phase": "hot",
+    "baselineUsage": {
+     "input": 0,
+     "cacheRead": 100,
+     "cacheWrite": 180200,
+     "cacheWrite1h": 0
+    },
+    "ops": [],
+    "boundary": {
+     "section": "system",
+     "index": 0
+    },
+    "unpriced": [
+     {
+      "reason": "penalty_unknown"
+     }
+    ]
+   }
+  },
+  {
+   "begin": {
+    "meta": {
+     "requestId": "r1-Y",
+     "session": "s1",
+     "model": "agent-model",
+     "at": "2026-03-02T09:00:15Z",
+     "billing": {
+      "mode": "api"
+     }
+    },
+    "client": {
+     "start": [
+      0,
+      0,
+      1
+     ],
+     "pos": [
+      {
+       "hash": 15745513492897880738,
+       "bytes": 400
+      },
+      {
+       "hash": 13029068789337343929,
+       "bytes": 244000
+      },
+      {
+       "hash": 2317041464448072887,
+       "bytes": 800
+      }
+     ]
+    },
+    "clientBreakpoints": [
+     {
+      "pos": {
+       "section": "system",
+       "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 1
+      },
+      "ttl": "5m"
+     }
+    ]
+   },
+   "add": [],
+   "end": {
+    "thread": {
+     "id": "main"
+    },
+    "forwarded": {
+     "start": [
+      0,
+      0,
+      1
+     ],
+     "pos": [
+      {
+       "hash": 15745513492897880738,
+       "bytes": 400
+      },
+      {
+       "hash": 13029068789337343929,
+       "bytes": 244000
+      },
+      {
+       "hash": 2317041464448072887,
+       "bytes": 800
+      }
+     ]
+    },
+    "breakpoints": [
+     {
+      "pos": {
+       "section": "system",
+       "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 1
+      },
+      "ttl": "5m"
+     }
+    ],
+    "facts": {
+     "ttl": "5m",
+     "lifetime": "exact"
+    }
+   },
+   "usage": {
+    "input": 0,
+    "cacheRead": 100,
+    "cacheWrite": 61200,
+    "cacheWrite1h": 0
+   },
+   "expected": {
+    "phase": "hot",
+    "baselineUsage": {
+     "input": 0,
+     "cacheRead": 100,
+     "cacheWrite": 61200,
+     "cacheWrite1h": 0
+    },
+    "ops": [],
+    "effects": [
+     {
+      "kind": "break",
+      "changeId": "",
+      "saved": {},
+      "caused": {},
+      "inBaseline": true,
+      "from": {
+       "section": "system",
+       "index": 0
+      },
+      "to": {
+       "section": "system",
+       "index": 0
+      },
+      "note": "the body differs from the other conversation's; the read is from this one's own entry"
+     }
+    ],
+    "boundary": {
+     "section": "system",
+     "index": 0
+    }
+   }
+  },
+  {
+   "begin": {
+    "meta": {
+     "requestId": "r2-X",
+     "session": "s1",
+     "model": "agent-model",
+     "at": "2026-03-02T09:00:30Z",
+     "billing": {
+      "mode": "api"
+     }
+    },
+    "client": {
+     "start": [
+      0,
+      0,
+      1
+     ],
+     "pos": [
+      {
+       "hash": 15745513492897880738,
+       "bytes": 400
+      },
+      {
+       "hash": 12404903525957290254,
+       "bytes": 720000
+      },
+      {
+       "hash": 18055558144590683565,
+       "bytes": 800
+      },
+      {
+       "hash": 16408607949385162026,
+       "bytes": 2000
+      },
+      {
+       "hash": 1074580168689476520,
+       "bytes": 800
+      }
+     ]
+    },
+    "clientBreakpoints": [
+     {
+      "pos": {
+       "section": "system",
+       "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 3
+      },
+      "ttl": "5m"
+     }
+    ]
+   },
+   "add": [],
+   "end": {
+    "thread": {
+     "id": "main"
+    },
+    "forwarded": {
+     "start": [
+      0,
+      0,
+      1
+     ],
+     "pos": [
+      {
+       "hash": 15745513492897880738,
+       "bytes": 400
+      },
+      {
+       "hash": 12404903525957290254,
+       "bytes": 720000
+      },
+      {
+       "hash": 18055558144590683565,
+       "bytes": 800
+      },
+      {
+       "hash": 16408607949385162026,
+       "bytes": 2000
+      },
+      {
+       "hash": 1074580168689476520,
+       "bytes": 800
+      }
+     ]
+    },
+    "breakpoints": [
+     {
+      "pos": {
+       "section": "system",
+       "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 3
+      },
+      "ttl": "5m"
+     }
+    ],
+    "facts": {
+     "ttl": "5m",
+     "lifetime": "exact"
+    }
+   },
+   "usage": {
+    "input": 0,
+    "cacheRead": 180300,
+    "cacheWrite": 700,
+    "cacheWrite1h": 0
+   },
+   "expected": {
+    "phase": "hot",
+    "baselineUsage": {
+     "input": 0,
+     "cacheRead": 180300,
+     "cacheWrite": 700,
+     "cacheWrite1h": 0
+    },
+    "ops": [],
+    "effects": [
+     {
+      "kind": "break",
+      "changeId": "",
+      "saved": {},
+      "caused": {},
+      "inBaseline": true,
+      "from": {
+       "section": "messages",
+       "index": 3
+      },
+      "to": {
+       "section": "messages",
+       "index": 1
+      },
+      "note": "the body differs from the other conversation's; the read is from this one's own entry"
+     }
+    ],
+    "boundary": {
+     "section": "messages",
+     "index": 1
+    }
+   }
+  },
+  {
+   "begin": {
+    "meta": {
+     "requestId": "r3-Y",
+     "session": "s1",
+     "model": "agent-model",
+     "at": "2026-03-02T09:00:45Z",
+     "billing": {
+      "mode": "api"
+     }
+    },
+    "client": {
+     "start": [
+      0,
+      0,
+      1
+     ],
+     "pos": [
+      {
+       "hash": 15745513492897880738,
+       "bytes": 400
+      },
+      {
+       "hash": 13029068789337343929,
+       "bytes": 244000
+      },
+      {
+       "hash": 2317041464448072887,
+       "bytes": 800
+      },
+      {
+       "hash": 14569798863867883945,
+       "bytes": 2000
+      },
+      {
+       "hash": 10230930994826318238,
+       "bytes": 800
+      }
+     ]
+    },
+    "clientBreakpoints": [
+     {
+      "pos": {
+       "section": "system",
+       "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 3
+      },
+      "ttl": "5m"
+     }
+    ]
+   },
+   "add": [],
+   "end": {
+    "thread": {
+     "id": "main"
+    },
+    "forwarded": {
+     "start": [
+      0,
+      0,
+      1
+     ],
+     "pos": [
+      {
+       "hash": 15745513492897880738,
+       "bytes": 400
+      },
+      {
+       "hash": 13029068789337343929,
+       "bytes": 244000
+      },
+      {
+       "hash": 2317041464448072887,
+       "bytes": 800
+      },
+      {
+       "hash": 14569798863867883945,
+       "bytes": 2000
+      },
+      {
+       "hash": 10230930994826318238,
+       "bytes": 800
+      }
+     ]
+    },
+    "breakpoints": [
+     {
+      "pos": {
+       "section": "system",
+       "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 3
+      },
+      "ttl": "5m"
+     }
+    ],
+    "facts": {
+     "ttl": "5m",
+     "lifetime": "exact"
+    }
+   },
+   "usage": {
+    "input": 0,
+    "cacheRead": 61300,
+    "cacheWrite": 700,
+    "cacheWrite1h": 0
+   },
+   "expected": {
+    "phase": "hot",
+    "baselineUsage": {
+     "input": 0,
+     "cacheRead": 61300,
+     "cacheWrite": 700,
+     "cacheWrite1h": 0
+    },
+    "ops": [],
+    "effects": [
+     {
+      "kind": "break",
+      "changeId": "",
+      "saved": {},
+      "caused": {},
+      "inBaseline": true,
+      "from": {
+       "section": "messages",
+       "index": 3
+      },
+      "to": {
+       "section": "system",
+       "index": 0
+      },
+      "note": "the body differs from the other conversation's; the read is from this one's own entry"
+     }
+    ],
+    "boundary": {
+     "section": "system",
+     "index": 0
+    }
+   }
+  },
+  {
+   "begin": {
+    "meta": {
+     "requestId": "r4-X",
+     "session": "s1",
+     "model": "agent-model",
+     "at": "2026-03-02T09:01:00Z",
+     "billing": {
+      "mode": "api"
+     }
+    },
+    "client": {
+     "start": [
+      0,
+      0,
+      1
+     ],
+     "pos": [
+      {
+       "hash": 15745513492897880738,
+       "bytes": 400
+      },
+      {
+       "hash": 12404903525957290254,
+       "bytes": 720000
+      },
+      {
+       "hash": 18055558144590683565,
+       "bytes": 800
+      },
+      {
+       "hash": 16408607949385162026,
+       "bytes": 2000
+      },
+      {
+       "hash": 1074580168689476520,
+       "bytes": 800
+      },
+      {
+       "hash": 895926584060852418,
+       "bytes": 2000
+      },
+      {
+       "hash": 3830777313547583243,
+       "bytes": 800
+      }
+     ]
+    },
+    "clientBreakpoints": [
+     {
+      "pos": {
+       "section": "system",
+       "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 5
+      },
+      "ttl": "5m"
+     }
+    ]
+   },
+   "add": [],
+   "end": {
+    "thread": {
+     "id": "main"
+    },
+    "forwarded": {
+     "start": [
+      0,
+      0,
+      1
+     ],
+     "pos": [
+      {
+       "hash": 15745513492897880738,
+       "bytes": 400
+      },
+      {
+       "hash": 12404903525957290254,
+       "bytes": 720000
+      },
+      {
+       "hash": 18055558144590683565,
+       "bytes": 800
+      },
+      {
+       "hash": 16408607949385162026,
+       "bytes": 2000
+      },
+      {
+       "hash": 1074580168689476520,
+       "bytes": 800
+      },
+      {
+       "hash": 895926584060852418,
+       "bytes": 2000
+      },
+      {
+       "hash": 3830777313547583243,
+       "bytes": 800
+      }
+     ]
+    },
+    "breakpoints": [
+     {
+      "pos": {
+       "section": "system",
+       "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 5
+      },
+      "ttl": "5m"
+     }
+    ],
+    "facts": {
+     "ttl": "5m",
+     "lifetime": "exact"
+    }
+   },
+   "usage": {
+    "input": 0,
+    "cacheRead": 181000,
+    "cacheWrite": 700,
+    "cacheWrite1h": 0
+   },
+   "expected": {
+    "phase": "hot",
+    "baselineUsage": {
+     "input": 0,
+     "cacheRead": 181000,
+     "cacheWrite": 700,
+     "cacheWrite1h": 0
+    },
+    "ops": [],
+    "effects": [
+     {
+      "kind": "break",
+      "changeId": "",
+      "saved": {},
+      "caused": {},
+      "inBaseline": true,
+      "from": {
+       "section": "messages",
+       "index": 5
+      },
+      "to": {
+       "section": "messages",
+       "index": 3
+      },
+      "note": "the body differs from the other conversation's; the read is from this one's own entry"
+     }
+    ],
+    "boundary": {
+     "section": "messages",
+     "index": 3
+    }
+   }
+  },
+  {
+   "begin": {
+    "meta": {
+     "requestId": "r5-Y",
+     "session": "s1",
+     "model": "agent-model",
+     "at": "2026-03-02T09:01:15Z",
+     "billing": {
+      "mode": "api"
+     }
+    },
+    "client": {
+     "start": [
+      0,
+      0,
+      1
+     ],
+     "pos": [
+      {
+       "hash": 15745513492897880738,
+       "bytes": 400
+      },
+      {
+       "hash": 13029068789337343929,
+       "bytes": 244000
+      },
+      {
+       "hash": 2317041464448072887,
+       "bytes": 800
+      },
+      {
+       "hash": 14569798863867883945,
+       "bytes": 2000
+      },
+      {
+       "hash": 10230930994826318238,
+       "bytes": 800
+      },
+      {
+       "hash": 14403991794060134213,
+       "bytes": 2000
+      },
+      {
+       "hash": 9116274069377457289,
+       "bytes": 800
+      }
+     ]
+    },
+    "clientBreakpoints": [
+     {
+      "pos": {
+       "section": "system",
+       "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 5
+      },
+      "ttl": "5m"
+     }
+    ]
+   },
+   "add": [],
+   "end": {
+    "thread": {
+     "id": "main"
+    },
+    "forwarded": {
+     "start": [
+      0,
+      0,
+      1
+     ],
+     "pos": [
+      {
+       "hash": 15745513492897880738,
+       "bytes": 400
+      },
+      {
+       "hash": 13029068789337343929,
+       "bytes": 244000
+      },
+      {
+       "hash": 2317041464448072887,
+       "bytes": 800
+      },
+      {
+       "hash": 14569798863867883945,
+       "bytes": 2000
+      },
+      {
+       "hash": 10230930994826318238,
+       "bytes": 800
+      },
+      {
+       "hash": 14403991794060134213,
+       "bytes": 2000
+      },
+      {
+       "hash": 9116274069377457289,
+       "bytes": 800
+      }
+     ]
+    },
+    "breakpoints": [
+     {
+      "pos": {
+       "section": "system",
+       "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 5
+      },
+      "ttl": "5m"
+     }
+    ],
+    "facts": {
+     "ttl": "5m",
+     "lifetime": "exact"
+    }
+   },
+   "usage": {
+    "input": 0,
+    "cacheRead": 62000,
+    "cacheWrite": 700,
+    "cacheWrite1h": 0
+   },
+   "expected": {
+    "phase": "hot",
+    "baselineUsage": {
+     "input": 0,
+     "cacheRead": 62000,
+     "cacheWrite": 700,
+     "cacheWrite1h": 0
+    },
+    "ops": [],
+    "effects": [
+     {
+      "kind": "break",
+      "changeId": "",
+      "saved": {},
+      "caused": {},
+      "inBaseline": true,
+      "from": {
+       "section": "messages",
+       "index": 5
+      },
+      "to": {
+       "section": "system",
+       "index": 0
+      },
+      "note": "the body differs from the other conversation's; the read is from this one's own entry"
+     }
+    ],
+    "boundary": {
+     "section": "system",
+     "index": 0
+    }
+   }
+  }
+ ]
+}
