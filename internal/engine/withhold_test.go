@@ -142,7 +142,7 @@ func TestWithholdGatesClaimsThatCancel(t *testing.T) {
 	}
 }
 
-// The size bound of Withhold(res) with no size argument (design §6.7). The library measures the client
+// The size bound of Withhold(res) (design §6.7). The library measures the client
 // messages itself and counts message tokens only.
 func TestWithholdOwnSizeBound(t *testing.T) {
 	saved := func(n int) PricedOp {

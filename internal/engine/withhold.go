@@ -8,7 +8,7 @@ const (
 	WithheldCheckOther        = "check_other"         // a fatal check with no reason of its own
 	WithheldUnpriced          = "unpriced"            // an operation, a cache effect or the request is unpriced, for a reason other than penalty_unknown
 	WithheldSizeUnknown       = "size_unknown"        // no longer returned: only the name of an old log value (removed with the size argument)
-	WithheldImplausibleSize   = "implausible_size"    // the operations saved more tokens than the request had plus what they caused
+	WithheldImplausibleSize   = "implausible_size"    // the operations saved more message tokens than the request's messages had plus what they caused
 )
 
 // Withhold returns the first gate that res fails, or "" when a host may book its savings (design §6.7).
