@@ -86,35 +86,6 @@ func TestCleanRequestIsNotWithheld(t *testing.T) {
 	}
 }
 
-// The size bound uses the host's TokensBefore, plus the tokens the operations caused. 0 means the host
-// does not give it: no size gate.
-func TestTokensBeforeGatesTheSize(t *testing.T) {
-	for _, c := range []struct {
-		before int
-		want   string
-	}{
-		{0, ""},
-		{1990, ""}, // saved 2,000 = 1,990 before + 10 caused
-		{1989, accountant.WithheldImplausibleSize},
-	} {
-		s, r := newSink(t)
-		o := withheldObs()
-		o.TokensBefore = c.before
-		s.Observe(o)
-		got := collect(t, r)
-		reason := ""
-		if w := got["llm.savings.withheld"]; len(w) == 1 {
-			reason = w[0].attrs["reason"]
-		}
-		if reason != c.want {
-			t.Errorf("TokensBefore %d: withheld reason = %q, want %q", c.before, reason, c.want)
-		}
-		if saved := sumI(got["llm.savings.saved.tokens"]); (c.want == "") != (saved == 2000) {
-			t.Errorf("TokensBefore %d: saved.tokens = %d", c.before, saved)
-		}
-	}
-}
-
 // A token counter moves for every billing mode: a withheld request on a subscription books its spend's
 // tokens and no saving.
 func TestWithheldWithoutMoney(t *testing.T) {
@@ -176,24 +147,10 @@ func TestOneUnpricedOpWithholdsTheRequest(t *testing.T) {
 	}
 }
 
-// A negative TokensBefore is "not given", as 0 is: the library's own bound decides (design §6.7). The
-// request saves fewer message tokens than its messages hold, so nothing is withheld.
-func TestNegativeTokensBeforeUsesTheLibrarysBound(t *testing.T) {
-	s, r := newSink(t)
-	o := withheldObs()
-	o.Result.MessageTokens = 5000
-	o.Result.Ops[0].SavedMessages = accountant.TierTokens{Input: 1000}
-	o.TokensBefore = -7
-	s.Observe(o)
-	if w := collect(t, r)["llm.savings.withheld"]; len(w) != 0 {
-		t.Errorf("withheld = %+v, want none", w)
-	}
-}
-
-// With no TokensBefore the sink uses the library's own size bound (design §6.7). A request that saves more
+// The sink uses the library's own size bound (design §6.7). A request that saves more
 // message tokens than its messages hold is withheld, so the push agrees with a host that gates the same way.
 // A large tool removal is not withheld: tool tokens are not message tokens.
-func TestNoTokensBeforeUsesTheLibrarysOwnBound(t *testing.T) {
+func TestSinkUsesTheLibrarysOwnSizeBound(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		op   accountant.PricedOp

@@ -74,3 +74,7 @@ func TestEveryEngineNameIsReExportedOrHidden(t *testing.T) {
 		}
 	}
 }
+
+// Withhold takes the result only. The size argument was removed: a variadic form would
+// still compile for a caller that passes no size, so this assignment fixes the signature.
+var _ func(Result) string = Withhold

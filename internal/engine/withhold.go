@@ -7,13 +7,9 @@ const (
 	WithheldCheckSpans        = "check_spans"         // an operation's spans do not add up to its sizes
 	WithheldCheckOther        = "check_other"         // a fatal check with no reason of its own
 	WithheldUnpriced          = "unpriced"            // an operation, a cache effect or the request is unpriced, for a reason other than penalty_unknown
-	WithheldSizeUnknown       = "size_unknown"        // the operations saved tokens, and the size before them is unknown
-	WithheldImplausibleSize   = "implausible_size"    // the operations saved more tokens than the request had plus what they caused
+	WithheldSizeUnknown       = "size_unknown"        // no longer returned: only the name of an old log value (removed with the size argument)
+	WithheldImplausibleSize   = "implausible_size"    // the operations saved more message tokens than the request's messages had plus what they caused
 )
-
-// SizeNotGiven is the tokensBefore of a host that has no measure of its own of the request size.
-// [Withhold] then skips the size gate.
-const SizeNotGiven = -1
 
 // Withhold returns the first gate that res fails, or "" when a host may book its savings (design §6.7).
 // A host books no saving for a request with a reason: no saved or caused tokens of an operation, no cache
@@ -38,11 +34,7 @@ const SizeNotGiven = -1
 //     CausedMessages of each operation that is not DryRun and not a spend, in every tier. Tokens of a tool
 //     declaration or of the system are not counted: they are not in the messages, and a deferral removes
 //     thousands of them (docs/design.md §6.7). It is tested only when the saved message tokens are above 0.
-//
-// Legacy form: a host can give tokensBefore, the prompt size of the body the client sent by its own measure.
-// The bound then counts the Saved and the Caused tokens of every operation, and tokensBefore of 0 or less
-// gives size_unknown. [SizeNotGiven] skips the gate. Only the first size is read. New callers give no size.
-func Withhold(res Result, tokensBefore ...int) string {
+func Withhold(res Result) string {
 	for _, c := range res.Checks {
 		if !c.Fatal() || unreportedChange(c) {
 			continue
@@ -67,38 +59,15 @@ func Withhold(res Result, tokensBefore ...int) string {
 			return WithheldUnpriced
 		}
 	}
-	if len(tokensBefore) == 0 {
-		saved, caused := 0, 0
-		for _, op := range res.Ops {
-			if op.DryRun || op.Kind == KindSpend {
-				continue
-			}
-			saved += tierSum(op.SavedMessages)
-			caused += tierSum(op.CausedMessages)
-		}
-		if saved > res.MessageTokens+caused {
-			return WithheldImplausibleSize
-		}
-		return ""
-	}
-	before := tokensBefore[0]
-	if before == SizeNotGiven {
-		return ""
-	}
 	saved, caused := 0, 0
 	for _, op := range res.Ops {
 		if op.DryRun || op.Kind == KindSpend {
 			continue
 		}
-		saved += tierSum(op.Saved)
-		caused += tierSum(op.Caused)
+		saved += tierSum(op.SavedMessages)
+		caused += tierSum(op.CausedMessages)
 	}
-	switch {
-	case saved <= 0:
-		return ""
-	case before <= 0:
-		return WithheldSizeUnknown
-	case saved > before+caused:
+	if saved > res.MessageTokens+caused {
 		return WithheldImplausibleSize
 	}
 	return ""

@@ -12,9 +12,8 @@ by id (R34, R45, R47, §5.2, §5.7). [The spec ids](#the-spec-ids) below state e
 
 1. Build the sink once: `metrics.New(meter, pricer, opts...)`.
 2. After `Compute`, call `sink.Observe(metrics.Observation{Meta, Usage, Result})`. The sink applies the size
-   gate with the library's own measure (rule 9). Do not set `TokensBefore` in new code. It is deprecated
-   (rossoctl/context-guru#1523). A host that already sets a positive value keeps the legacy host bound until
-   the field is removed.
+   gate with the library's own measure (rule 9). `Observation.TokensBefore` was removed in this release
+   (rossoctl/context-guru#1523): a host that sets it gets a compile error.
 3. Use `metrics.Multi` to give the same observation to several observers.
 
 The hook lives in this module, not in the root. `Observer` is a one-method interface,
@@ -196,10 +195,8 @@ difference.)
 9. **Withheld requests** (design §6.7). If `accountant.Withhold` gives a reason, the sink books no saved or
    caused tokens of an operation, no cache effect and no interaction. It books the call of each `spend`, in
    tokens and in money, because that is real cost. `unpriced`, `check_failures` and `estimated` move as for
-   any request. `TokensBefore` above 0 is the host's own size: the sink gives it to `Withhold`, which counts
-   every operation. With `TokensBefore` 0 or less, the sink calls `Withhold(res)`: the library measures the
-   client messages and counts message tokens only, so a removed tool declaration does not withhold the
-   request. Before this rule, the sink skipped the size gate in that case. One unpriced operation (for example
+   any request. The sink calls `Withhold(res)`: the library measures the client messages and counts message
+   tokens only, so a removed tool declaration does not withhold the request. One unpriced operation (for example
    `size_range` or `media_tokens`) withholds the whole request: the sink books none of its other
    operations either. Before this rule, it booked them.
 
