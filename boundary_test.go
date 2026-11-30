@@ -153,38 +153,47 @@ func TestNoHostNamesInGoFiles(t *testing.T) {
 // every host with the same code, so a host component name does not belong in it. hostNames does not catch
 // these, because a concept name carries no host name of its own.
 //
-// Each word is a coined name of one host, with no generic meaning:
-//   - cmdfilter, searchfold, extract_llm, cache_aware_summarizer, expand_restore: pipeline operators.
+// Each word is a coined name of one host, with no generic meaning. A Go identifier spells an
+// underscored name without its underscores (extract_llm as ExtractLLM), so each one is listed both
+// ways; matching is substring, not word-boundary, as hostNames also does below, because a host concept
+// glued to more letters (cmdFilterCost, a runCmdfilter identifier) is still that concept, not a new word:
+//   - cmdfilter, searchfold, extract_llm/extractllm, cache_aware_summarizer/cacheawaresummarizer,
+//     expand_restore/expandrestore: pipeline operators.
 //   - codesmart, codesafe, housellm, agentdiet: shipped presets.
 //
 // The list is short on purpose. It leaves out three words that issue #139 named, because each is already
 // a generic part of this library, so a ban would be a false positive:
 //   - "cachesplit": the engine prices a split cache effect and matches a "cg:cachesplit:" ChangeID
-//     (internal/engine/compute.go). Its own generic word is "split" (EffectSplit).
+//     (internal/engine/compute.go). Its own generic word is "split" (EffectSplit). The ChangeID prefix
+//     is itself host-specific, so this guard cannot catch it without also banning ordinary accounting code.
 //   - "sweep": used as a plain English word ("A sweep by idle time", internal/engine/state.go).
-//   - "substitute": a generic public API (Substitute, SubstituteOps, #138); every host gets the same figure.
+//   - "substitute": a plain English word with no host-specific meaning in this package today.
 //
-// Test .go files and generated JSON cases are out of scope, consistent with #132: they model host
-// scenarios as test data (R17) and name host operators in both string literals and comments. This guard
-// scans only non-test Go files, so it does not touch them.
+// Test .go files and generated JSON cases are out of scope. They model host scenarios as test data
+// (R17) and name host operators in both string literals and comments, so this guard scans only
+// non-test Go files. This is wider than #132 on purpose: TestNoHostNamesInGoFiles still checks
+// comments in test files, because a host name is unambiguous there; a concept word like "sweep" is
+// not, and test code may use it in its ordinary English sense.
 var hostConcepts = []string{
-	"cmdfilter", "searchfold", "extract_llm", "cache_aware_summarizer", "expand_restore",
+	"cmdfilter", "searchfold",
+	"extract_llm", "extractllm",
+	"cache_aware_summarizer", "cacheawaresummarizer",
+	"expand_restore", "expandrestore",
 	"codesmart", "codesafe", "housellm", "agentdiet",
 }
 
-// hostConceptRe matches a host concept at a word boundary in lowercased text: at the start or after a
-// character that is not a letter or digit, and before such a character or the end. An underscore is a
-// boundary, so "extract_llm" also matches "extract_llm_sweep". A longer word that only contains the
-// concept glued to more letters, such as "cmdfilterstep", does not match.
-var hostConceptRe = regexp.MustCompile(`(^|[^a-z0-9])(` + strings.Join(hostConcepts, "|") + `)([^a-z0-9]|$)`)
-
-// namesHostConcept returns the host concept that text names, or "" when it names none.
+// namesHostConcept returns the host concept that text names, or "" when it names none. The match is a
+// substring of the lowercased text, so a concept glued into a longer identifier (cmdFilterCost,
+// cmdfilterstep) still matches: these are coined names with no generic meaning, so a substring check
+// carries no false-positive risk, the same reasoning hostNames (above) uses for host names.
 func namesHostConcept(text string) string {
-	m := hostConceptRe.FindStringSubmatch(strings.ToLower(text))
-	if m == nil {
-		return ""
+	low := strings.ToLower(text)
+	for _, name := range hostConcepts {
+		if strings.Contains(low, name) {
+			return name
+		}
 	}
-	return m[2]
+	return ""
 }
 
 // hostConceptAllowed lists the non-test Go files that may name a host concept, each with its reason. It is empty.
@@ -205,7 +214,13 @@ func TestHostConceptMatcher(t *testing.T) {
 		{"// a ping, a miss, a tier, a rate, a ratio, a request, an operation", ""},
 		{"// the request ratio prices a removal", ""},
 		{"// a split cache effect and a sweep by idle time", ""},
-		{"cmdfilterstep", ""}, // glued to more letters: not a boundary match
+		{"cmdfilterstep", "cmdfilter"}, // glued to more letters: still the concept (#139, finding 1)
+		{"cmdFilterCost", "cmdfilter"}, // camelCase identifier form
+		{"searchfolder", "searchfold"}, // a real word glued after the concept still matches: no false positive, searchfold has no generic meaning
+		{"ExtractLLM", "extractllm"},   // camelCase of an underscored concept (#139, finding 2)
+		{"extractLlmResult", "extractllm"},
+		{"CacheAwareSummarizer", "cacheawaresummarizer"},
+		{"ExpandRestoreOp", "expandrestore"},
 	} {
 		if got := namesHostConcept(tc.text); got != tc.want {
 			t.Errorf("namesHostConcept(%q) = %q, want %q", tc.text, got, tc.want)
