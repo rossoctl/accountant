@@ -518,8 +518,46 @@ func (c *calcState) rangeBody(k int, sp span, isBefore bool) (nt nonText, text i
 	if !ok1 || !ok2 || t < f {
 		return nonText{}, 0, false
 	}
+	t = c.spliceEnd(k, sp, isBefore, body, f, t)
 	p := body.between(f-1, t)
 	return p.nonText, p.bytes - p.media - p.opaque, true
+}
+
+// spliceEnd is the flat index of the last message of the range a size covers. The size of a splice with no
+// Spans covers every message the splice removed (before) or inserted (after), but its span holds only the first
+// one (opSpans). The marks must come from the whole range, or a thinking signature or an image in a later
+// message of the range is priced as text (accountant#147). f and t are the flat bounds of the span; t is returned
+// unchanged for every other operation, and for a splice of one message or less.
+func (c *calcState) spliceEnd(k int, sp span, isBefore bool, body Body, f, t int) int {
+	if k < 0 || k >= len(c.items) {
+		return t
+	}
+	it := c.items[k]
+	s := it.op.MessageSplice
+	if s == nil || len(it.op.Spans) != 0 || sp.from.Section != SectionMessages {
+		return t
+	}
+	n := s.Inserted
+	if isBefore {
+		n = s.Removed
+	}
+	if n <= 1 {
+		return t
+	}
+	if isBefore && !it.active {
+		// s.At and s.Removed are in the input of the splice: undo the splices before it, as items does.
+		end := Position{Section: SectionMessages, Index: s.At + s.Removed - 1}
+		for j := k - 1; j >= 0; j-- {
+			if o := c.items[j]; !o.op.DryRun && o.bad == "" {
+				end = undo(end, o.op.MessageSplice)
+			}
+		}
+		if e, ok := body.flat(end); ok && e >= t {
+			return min(e, len(body.Pos)-1)
+		}
+		return t
+	}
+	return min(f+n-1, len(body.Pos)-1)
 }
 
 // sizeTokens converts one reported size to tokens. A plausible size the host counted (Tokens > 0) is
