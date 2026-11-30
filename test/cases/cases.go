@@ -10,9 +10,14 @@ package cases
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"reflect"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rossoctl/accountant"
@@ -284,7 +289,9 @@ func SectionTokens(b accountant.Body) (tools, system, messages int) {
 func Tokens(b accountant.Body) int { t, s, m := SectionTokens(b); return t + s + m }
 
 // All returns every case, sorted by ID. It panics on a malformed file, because the list is data
-// the package ships and a bad file is a bug in the package.
+// the package ships and a bad file is a bug in the package. The exception is a fixture whose figure
+// overflows a 32-bit int (GOARCH=386, accountant#134): All skips that file there instead, with a
+// log/slog warning, because the figure is a platform limit, not a malformed file.
 func All() []Case {
 	files, err := fs.Glob(casesFS, "*.json")
 	if err != nil {
@@ -298,10 +305,51 @@ func All() []Case {
 		}
 		var c Case
 		if err := json.Unmarshal(b, &c); err != nil {
+			if intOverflowOn32Bit(err) {
+				// A few fixtures carry an "impossible" oversized bytes figure to test the size_range
+				// check (accountant#44). That figure overflows a 32-bit int, the type of Size.Bytes, so
+				// the decode fails on a 32-bit platform (GOARCH=386) only. Skip the file there instead of
+				// panicking: the fixture tests a figure that is out of range on this platform.
+				slog.Warn("cases: skip fixture: a figure overflows the 32-bit int of this platform",
+					"file", f, "err", err)
+				continue
+			}
 			panic(fmt.Sprintf("cases: %s: %v", f, err))
 		}
 		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// intOverflowOn32Bit reports whether err is a decode failure of a plain int field caused by a whole
+// number that does not fit a 32-bit int, on a platform whose int is 32-bit (GOARCH=386). On a 64-bit
+// int platform the number fits, so this is always false there. The test is generic: it does not name
+// any file. A malformed file on any other field, a wrong-type value, or a non-integer number (for
+// example 5.5 or 8e12) still returns false and panics: only a true range overflow is a platform limit.
+func intOverflowOn32Bit(err error) bool {
+	return strconv.IntSize == 32 && isIntRangeError(err)
+}
+
+// isIntRangeError reports whether err is a decode failure of a plain int field caused by a whole
+// number that does not fit a signed 32-bit int. It always checks the 32-bit range, independent of
+// the host's own int size, so a test can pin it on any platform.
+func isIntRangeError(err error) bool {
+	var ute *json.UnmarshalTypeError
+	if !errors.As(err, &ute) {
+		return false
+	}
+	// Kind() is reflect.Int for a plain int field. Value is "number <literal>" for a bad number, and
+	// something else (for example "string") for a wrong-type value. ParseInt on the literal, at 32
+	// bits, tells a true range overflow (ErrRange) from a non-integer literal (ErrSyntax).
+	if ute.Type == nil || ute.Type.Kind() != reflect.Int {
+		return false
+	}
+	lit, ok := strings.CutPrefix(ute.Value, "number ")
+	if !ok {
+		return false
+	}
+	_, perr := strconv.ParseInt(lit, 10, 32)
+	var nerr *strconv.NumError
+	return errors.As(perr, &nerr) && nerr.Err == strconv.ErrRange
 }

@@ -29,6 +29,23 @@ jobs:
           go generate ./test/cases
           git diff --exit-code -- test/cases
 
+  # test-386 runs the suite as a 32-bit linux binary. On that platform int is 32-bit, so a figure
+  # that overflows a 32-bit int is caught (accountant#134). The ubuntu runner executes 32-bit linux
+  # binaries natively.
+  test-386:
+    runs-on: ubuntu-latest
+    env:
+      GOOS: linux
+      GOARCH: "386"
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test ./...
+
   # metrics is a nested module: it may import OpenTelemetry. The root job above does not build it.
   metrics:
     runs-on: ubuntu-latest
