@@ -329,10 +329,14 @@ and can be reported as unpriced ([R19](spec.md#r19)).
      So a host that marks only `MediaBytes`, as hosts did before `OpaqueBytes`, still gets the opaque price for a
      signature in the range, and the size agrees with check 6, which takes the opaque bytes from the body.
      **The range of a splice.** A splice with no `Spans` has one size over every message it removed (`SizeBefore`)
-     or inserted (`SizeAfter`). The library reads the body marks over that whole range: from `At` to
-     `At+Removed-1` in the input of the splice, and over the `Inserted` messages in the forwarded body (accountant#147).
-     Before this, it read only message `At`, and a signature in a later removed message was priced as text. An
-     operation with `Spans` is read over its spans, as before.
+     or inserted (`SizeAfter`). The library reads the body marks over that whole range (accountant#147). Before
+     size: from `At` to `At+Removed-1` in the input of the splice, with the splices before it undone. Both ends
+     come from the splice, not from its span, so a splice that only removes messages (`Inserted` 0) is read
+     over the removed messages and not past them. An active splice reads the same range on every later
+     request. After size: the `Inserted` messages in the forwarded body. This assumes that no later splice
+     removes a message inside them. An operation with `Spans` is read over its spans, as before. Before this
+     rule, the library read one message only, and a signature or an image in another message of the range was
+     priced as text.
    - **A thinking block can carry its own count** (D16, accountant#77). `NewBodyCounted` takes a lookup function. For
      each opaque string it calls the function with the string's `OpaqueKey` (the 64-bit FNV-1a hash of the string as
      JSON decodes it). A known count adds the string's bytes to `PosHash.OpaqueCounted` and the count to

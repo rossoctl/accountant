@@ -518,46 +518,60 @@ func (c *calcState) rangeBody(k int, sp span, isBefore bool) (nt nonText, text i
 	if !ok1 || !ok2 || t < f {
 		return nonText{}, 0, false
 	}
-	t = c.spliceEnd(k, sp, isBefore, body, f, t)
+	f, t = c.spliceRange(k, sp, isBefore, body, f, t)
 	p := body.between(f-1, t)
 	return p.nonText, p.bytes - p.media - p.opaque, true
 }
 
-// spliceEnd is the flat index of the last message of the range a size covers. The size of a splice with no
-// Spans covers every message the splice removed (before) or inserted (after), but its span holds only the first
-// one (opSpans). The marks must come from the whole range, or a thinking signature or an image in a later
-// message of the range is priced as text (accountant#147). f and t are the flat bounds of the span; t is returned
-// unchanged for every other operation, and for a splice of one message or less.
-func (c *calcState) spliceEnd(k int, sp span, isBefore bool, body Body, f, t int) int {
+// spliceRange is the flat range of the messages a size covers: f..t is the span's range, and the result is the
+// range the size holds. The size of a splice with no Spans covers every message the splice removed (before) or
+// inserted (after), but its span holds one position (opSpans). The marks must come from the whole range, or a
+// thinking signature or an image in another message of it is priced as text (accountant#147). The range is
+// returned unchanged for every other operation.
+//
+// Before: both ends come from the splice itself, not from the span. s.At and s.Removed are in the input of the
+// splice, so the splices before it are undone, as items does. The span is no help: undo maps a pure removal
+// past the removed range, so its position is one message outside it. The same computation serves a reported
+// and an active splice (the next request), because activeOps keeps the MessageSplice as it was reported and
+// the items before an active item are the earlier active splices, in pipeline order. The result is the same
+// on every request that carries the change.
+//
+// After: the Inserted messages from the span's start in the forwarded body. This assumes that no later splice
+// removes a message inside them. If one does, the range reads past them; rangeMedia clamps the error to the
+// marks the body holds, and the sum check reports a gross one.
+func (c *calcState) spliceRange(k int, sp span, isBefore bool, body Body, f, t int) (int, int) {
 	if k < 0 || k >= len(c.items) {
-		return t
+		return f, t
 	}
 	it := c.items[k]
 	s := it.op.MessageSplice
 	if s == nil || len(it.op.Spans) != 0 || sp.from.Section != SectionMessages {
-		return t
+		return f, t
 	}
-	n := s.Inserted
-	if isBefore {
-		n = s.Removed
-	}
-	if n <= 1 {
-		return t
-	}
-	if isBefore && !it.active {
-		// s.At and s.Removed are in the input of the splice: undo the splices before it, as items does.
-		end := Position{Section: SectionMessages, Index: s.At + s.Removed - 1}
-		for j := k - 1; j >= 0; j-- {
-			if o := c.items[j]; !o.op.DryRun && o.bad == "" {
-				end = undo(end, o.op.MessageSplice)
-			}
+	if !isBefore {
+		if s.Inserted <= 1 {
+			return f, t
 		}
-		if e, ok := body.flat(end); ok && e >= t {
-			return min(e, len(body.Pos)-1)
-		}
-		return t
+		return f, min(f+s.Inserted-1, len(body.Pos)-1)
 	}
-	return min(f+n-1, len(body.Pos)-1)
+	if s.Removed <= 0 {
+		return f, t
+	}
+	start := Position{Section: SectionMessages, Index: s.At}
+	end := Position{Section: SectionMessages, Index: s.At + s.Removed - 1}
+	for j := k - 1; j >= 0; j-- {
+		if o := c.items[j]; !o.op.DryRun && o.bad == "" {
+			start, end = undo(start, o.op.MessageSplice), undo(end, o.op.MessageSplice)
+		}
+	}
+	fs, ok1 := body.flat(start)
+	fe, ok2 := body.flat(end)
+	if !ok1 || !ok2 || fe < fs {
+		// The splice removes more than the body holds. The sizes cannot be right either, and the sum check
+		// reports it. Read the span, as before the fix.
+		return f, t
+	}
+	return fs, fe
 }
 
 // sizeTokens converts one reported size to tokens. A plausible size the host counted (Tokens > 0) is
