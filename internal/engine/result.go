@@ -207,8 +207,8 @@ type CacheEffectKind string
 const (
 	EffectBreak       CacheEffectKind = "break"       // a prefix the provider read is written again: a cost
 	EffectRescue      CacheEffectKind = "rescue"      // a keep-alive ping kept an entry alive: write becomes read
-	EffectTTLPremium  CacheEffectKind = "ttlPremium"  // headttl, cost leg: on every request that writes the head at 1h
-	EffectTTLRescue   CacheEffectKind = "ttlRescue"   // headttl, read leg: a request reads the 1h entry after the 5m TTL
+	EffectTTLPremium  CacheEffectKind = "ttlPremium"  // a breakpoint TTL change, cost leg: on every request that writes the head at 1h
+	EffectTTLRescue   CacheEffectKind = "ttlRescue"   // a breakpoint TTL change, read leg: a request reads the 1h entry after the 5m TTL
 	EffectMarkPremium CacheEffectKind = "markPremium" // a breakpoint the host added: the new tail is written, not billed as input
 	EffectMarkPayback CacheEffectKind = "markPayback" // the next request reads what a host-added breakpoint wrote: input becomes read
 )
