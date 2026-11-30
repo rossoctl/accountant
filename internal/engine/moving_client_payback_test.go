@@ -117,3 +117,37 @@ func TestPaybackCapCountsTheForwardedTokens(t *testing.T) {
 		t.Fatalf("payback = %+v, want 1000 5m write and 900 input -> 1900 read", e)
 	}
 }
+
+// accountant#136. A main conversation (180,000 tokens) and a side conversation (61,000) take turns on one thread.
+// The client marks its user text and the host marks the 3,000-token system message after it (the #795 pattern).
+// Each request reads its own conversation's entry, so the thread's previous body is never the one the provider
+// read. The read of a main request is longer than all the side request cached, and a side request differs from
+// the main body after the first block: no mark the host added on the previous request wrote the read.
+func TestNoPaybackFromAnotherConversationOnTheThread(t *testing.T) {
+	ts := NewTrackers()
+	convs := [][]blk{{b("x0", 180000)}, {b("y0", 61000)}}
+	cached := []int{0, 0}
+	for k := range 6 {
+		cv, r := k%2, k/2
+		name := string(rune('x' + cv))
+		if r > 0 {
+			convs[cv] = append(convs[cv], b(name+"a"+itoa(r-1), 500))
+		}
+		convs[cv] = append(convs[cv], b(name+"u"+itoa(r), 200), b(name+"s"+itoa(r), 3000))
+		body := append([]blk(nil), convs[cv]...)
+		n := len(body)
+		total := 0
+		for _, x := range body {
+			total += x.n
+		}
+		u := Usage{CacheRead: cached[cv], CacheWrite: total - cached[cv]}
+		res := req{at: t0.Add(time.Duration(15*k) * time.Second), client: mk(nil, nil, body), clientBPs: bps5(msg(n - 2)),
+			fwd: mk(nil, nil, body), fwdBPs: bps5(msg(n-2), msg(n-1)), facts: exact5m, usage: u}.run(ts)
+		for _, e := range res.CacheEffects {
+			if e.Kind == EffectMarkPayback {
+				t.Fatalf("request %d (%s): markPayback %+v, want none: the read is from another entry", k, name, e)
+			}
+		}
+		cached[cv] = total
+	}
+}

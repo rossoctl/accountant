@@ -1988,6 +1988,10 @@ func (c *calcState) markPayback(res *Result) {
 			return
 		}
 	}
+	end := c.hostMarkEnd()
+	if end <= c.bstarFwd {
+		return
+	}
 	// The read past B* caps the moves: up to B* the client body reads too. The read may end before readEnd,
 	// which extentWith takes within a tolerance, so the cap cuts at the end: the provider read a prefix of the
 	// FORWARDED body, and the tokens past it were written, not read. So the read left at a position is the read
@@ -2001,7 +2005,7 @@ func (c *calcState) markPayback(res *Result) {
 	var cum parts
 	var n, n5, n1, done, prev int
 	first, last := -1, -1
-	for i := c.bstarFwd + 1; i <= min(c.readEnd, len(c.fwd.Pos)-1); i++ {
+	for i := c.bstarFwd + 1; i <= min(c.readEnd, end, len(c.fwd.Pos)-1); i++ {
 		left := read - c.ratio.between(c.fwd, c.bstarFwd, i-1)
 		if left <= 0 {
 			break
@@ -2049,6 +2053,37 @@ func (c *calcState) markPayback(res *Result) {
 	e.Saved.Input, e.Saved.CacheWrite5m, e.Saved.CacheWrite1h = n, n5, n1
 	e.Caused.CacheRead = n + n5 + n1
 	c.addEffect(res, e)
+}
+
+// hostMarkEnd is the last breakpoint, flat in the forwarded body, that the host added on the previous request and
+// that is still in the prefix this request shares with it; -1 when there is none. A markPayback moves only what
+// such a mark wrote. A mark at or past the first difference counts only when the read matches the previous extent:
+// then the difference is a hash of a moved cache mark, not content (§5.2). Any other read, from a body that differs
+// early, came from another entry: two conversations on one thread (accountant#136).
+func (c *calcState) hostMarkEnd() int {
+	prev := c.s.PrevPrint
+	if prev == nil {
+		return -1
+	}
+	// A read longer than all the previous request cached is from an entry it did not write: no mark of it counts.
+	full := false
+	if c.prevExt >= 0 && c.readCoversExtent(prev) {
+		full = c.usage.CacheRead <= c.ratio.upTo(prev.Forwarded, c.prevExt)+c.r.facts.Provider.tolerance(c.usage.CacheRead)
+	}
+	client := map[int]bool{}
+	for _, b := range c.prevClientBPs {
+		client[b.at] = true
+	}
+	end := -1
+	for _, b := range c.prevFwdBPs {
+		if client[mustFlat(c.client, c.fwdToClient(c.fwd.position(b.at)))] {
+			continue
+		}
+		if b.at < c.fwdFD || full {
+			end = max(end, b.at)
+		}
+	}
+	return end
 }
 
 // headEnd is the last forwarded position that a 1h breakpoint of the previous request covers; -1

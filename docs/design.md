@@ -684,8 +684,20 @@ Rules that follow from the table:
   B* itself must not count the host's entry. The previous extent goes into B* through `clientExtent`: when a
   host mark wrote the part past the previous client's last breakpoint, the extent ends at that breakpoint.
   Otherwise a client breakpoint after the host's mark could look back to the host's entry, B* would land on
-  the mark, and no position would be after B*. Its
-  `ChangeID` is the `ChangeID` of the operation of this request that covers the previous request's host
+  the mark, and no position would be after B*.
+  **The moves end at a host mark** (accountant#136). A host mark is a breakpoint of the previous forwarded body
+  that is not a breakpoint of the previous client body. The last position that can move is the last host mark
+  that is still in the prefix this request shares with the previous forwarded body: before the first
+  difference, or anywhere when the read matches the previous extent (within the tolerance of `extent`). A
+  matching read is the full-read case of §5.2: the difference is the hash of a moved cache mark, not content.
+  With no such mark there is no `markPayback`. This matters when two conversations share one thread (a host
+  that files a session's side calls under one thread). The provider reads each conversation's own entry, so
+  the thread's previous body is not the one the provider read. The read then either ends short of the
+  previous extent, from a body that differs early, or it is longer than all the previous request cached. In
+  both cases it came from an entry the previous request did not write, and no host mark of it wrote those
+  tokens. Without the rule, B* fell to the system prompt and every read token past it moved from a 5m write
+  to a read. The rule only lowers a saving (R45).
+  Its `ChangeID` is the `ChangeID` of the operation of this request that covers the previous request's host
   breakpoint, or empty. It is an approximation: the operation that covered the breakpoint when the entry was
   written may not be reported now, and attribution is all it affects, not the token count (as for `markPremium`).
   A request that already holds a split, a rescue (a ping rescue or a mixed-TTL tail rescue) or a `ttlRescue` is

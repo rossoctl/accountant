@@ -3425,6 +3425,48 @@ def i52_all():
                 DIMS("setting-breakpoint", "messages", "mark-payback"), [s0, s1])
 
 
+# accountant#136: two conversations on one thread. The sizes are those of the machine in the issue: a main conversation
+# of 180,000 tokens and a side conversation of 61,000, which the host files under one thread. Each request reads its
+# own conversation's previous body, because the provider caches by prefix. The host adds no mark, so no request may
+# book a markPayback.
+def i136():
+    sysb = [("sys", 100)]
+    convs = {"X": [("x0", 180000)], "Y": [("y0", 61000)]}
+    cached = {"X": 100, "Y": 100}  # the shared system prompt
+    plan = [  # (B*, the break's from and to) of each request, in order X, Y, X, Y, X, Y
+        (P("system", 0), None),
+        (P("system", 0), (P("system", 0), P("system", 0))),
+        (P("messages", 1), (P("messages", 3), P("messages", 1))),
+        (P("system", 0), (P("messages", 3), P("system", 0))),
+        (P("messages", 3), (P("messages", 5), P("messages", 3))),
+        (P("system", 0), (P("messages", 5), P("system", 0))),
+    ]
+    steps = []
+    for k, (bstar, brk) in enumerate(plan):
+        cv, r = "XY"[k % 2], k // 2
+        if r:
+            convs[cv].append((f"{cv}a{r-1}", 500))
+        convs[cv].append((f"{cv}u{r}", 200))
+        msgs = list(convs[cv])
+        total = tokens(sysb, msgs)
+        u = U(read=cached[cv], write=total - cached[cv])
+        effects = None
+        if brk:
+            effects = [effect("break", "", frm=brk[0], to=brk[1],
+                              note="the body differs from the other conversation's; the read is from this one's own entry")]
+        steps.append(sim(15 * k, f"r{k}-{cv}", ([], sysb, msgs), ([], sysb, msgs), [], "hot", usage=u, base=u,
+                         boundary=bstar, effects=effects, unpriced=[{"reason": "penalty_unknown"}] if k == 0 else None))
+        cached[cv] = total
+    write_issue("markpayback/two-conversations-one-thread/hot/5m", 136,
+                "A main conversation (180,000 tokens) and a side conversation (61,000) take turns on one thread, with "
+                "the same system prompt. The client marks the system prompt and its newest message. The host adds no "
+                "mark. Each request reads its own conversation's previous body. The thread's previous body is the other "
+                "conversation, so B* falls back to the system prompt, or to an old message index. No mark the host added "
+                "wrote what the provider reads, so no request books a markPayback. Before the fix, each side request "
+                "booked its whole read (about 61,000 tokens) as a 5m write moved to a read.",
+                DIMS("setting-breakpoint", "messages", "mark-payback-other-entry"), steps)
+
+
 def c49():
     m0 = [("m0", 5000)]
     m3 = m0 + [("m1", 3000), ("m2", 3000)]
@@ -3960,5 +4002,5 @@ if __name__ == "__main__":
             os.remove(os.path.join(OUT, old))
     for f in (ex12, ex3, ex4, ex5, ex67, ex8, c105, shared_prefix_cases, ex9, c01, c02, c03_04, c05, c06, c07, c08, c09, c10, c11, c12, c_threads, c_client_compaction, c_client_trim_keeps_head, c_client_rewrite_in_place_ends_replay, c_client_compaction_before_any_change, c_inplace_taken_over_by_another_operator, c_inplace_deleted_by_a_later_change, c_client_tail_edit_keeps_replay, c_client_tail_compaction_ends_replay, c_client_two_compactions, c_clock, c_ttl, c_mix,
               c14, s909, r909_system_hash, c15, c16, c17, c18, a1, a2, a3, a4_b3, b1_b2, b4, b5, c1_, c2_, c2b, c3_, c5, d2, d3, d4,
-              d5, d6, e2, e345, f245, h2, h5, r9, i53, i54, i56, i55_split, i55_no_cache, i55_media_one_side, r14, r21, r20, r20b, c42, c42b, c42c, c42d, c70d, c43, c73, c77, c77_more, c77_capped, i44, c49, i52_all, d60, d60_1h, d60_loaded):
+              d5, d6, e2, e345, f245, h2, h5, r9, i53, i54, i56, i55_split, i55_no_cache, i55_media_one_side, r14, r21, r20, r20b, c42, c42b, c42c, c42d, c70d, c43, c73, c77, c77_more, c77_capped, i44, c49, i52_all, i136, d60, d60_1h, d60_loaded):
         f()
