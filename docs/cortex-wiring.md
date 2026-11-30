@@ -504,12 +504,11 @@ The size bound adds the tokens the operations caused, because an operation can r
 inserted. The library has them, so the `metrics` sink gates a
 request the same way: it books only the spends of a withheld request, and counts it in
 `llm.savings.withheld`. `Withhold(res)` measures the size itself and counts message tokens only, so a removed tool declaration
-does not trip the bound (design §6.7). A host that has no better measure calls `Withhold(res)`. Cortex uses
-gates 6 to 8, with its own size measure: the billed prompt, scaled by the bytes of the client and forwarded
-bodies. It passes that size as the legacy argument. The context-guru proxy has two paths:
+does not trip the bound (design §6.7). A host calls `Withhold(res)`. The size argument was removed in this release. Cortex
+and the context-guru proxy both call it with the result only. The context-guru proxy has two paths:
 - **The dashboard and /stats gate** (`accrec.Gate`) calls `Withhold(res)`. It has no host size bound
   (context-guru #1529).
-- **The metrics push** sends an `Observation` with no `TokensBefore`. The sink then calls `Withhold(res)`.
+- **The metrics push** sends an `Observation`. The sink then calls `Withhold(res)`.
   So the library bound applies to the push as soon as the proxy uses this release.
 
 How the proxy books what passes:

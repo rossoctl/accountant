@@ -6,74 +6,60 @@ func TestWithhold(t *testing.T) {
 	saved := func(n int) PricedOp { return PricedOp{Kind: KindRewrite, Saved: TierTokens{Input: n}} }
 	check := func(name string) []CheckFailure { return []CheckFailure{{Check: name}} }
 	for _, c := range []struct {
-		name   string
-		res    Result
-		before int
-		want   string
+		name string
+		res  Result
+		want string
 	}{
-		{"clean", Result{Ops: []PricedOp{saved(100)}}, 1000, ""},
-		{"sum", Result{Checks: check(CheckSum)}, 1000, WithheldCheckSum},
+		{"clean", Result{Ops: []PricedOp{saved(100)}}, ""},
+		{"sum", Result{Checks: check(CheckSum)}, WithheldCheckSum},
 		// Two operations claim one removal: ops claim 8,128 bytes, the bodies lost 4,064 (design §6.7).
 		{"sum, ops claim bytes", Result{Ops: []PricedOp{saved(100)},
-			Checks: []CheckFailure{sumFailure(SectionTools, 4064, 8128, 2)}}, 1000, WithheldCheckSum},
+			Checks: []CheckFailure{sumFailure(SectionTools, 4064, 8128, 2)}}, WithheldCheckSum},
 		// A plugin appends to system and reports nothing. A reported op in tools is still right.
 		{"sum, unreported change only", Result{Ops: []PricedOp{saved(100)},
-			Checks: []CheckFailure{sumFailure(SectionSystem, -25, 0, 0)}}, 1000, ""},
-		{"sum, unreported change, nothing to book", Result{Checks: []CheckFailure{sumFailure(SectionSystem, -25, 0, 0)}}, 1000, ""},
+			Checks: []CheckFailure{sumFailure(SectionSystem, -25, 0, 0)}}, ""},
+		{"sum, unreported change, nothing to book", Result{Checks: []CheckFailure{sumFailure(SectionSystem, -25, 0, 0)}}, ""},
 		{"sum, unreported change and an overclaim", Result{Ops: []PricedOp{saved(100)},
-			Checks: []CheckFailure{sumFailure(SectionSystem, -25, 0, 0), sumFailure(SectionTools, 4064, 8128, 2)}}, 1000, WithheldCheckSum},
+			Checks: []CheckFailure{sumFailure(SectionSystem, -25, 0, 0), sumFailure(SectionTools, 4064, 8128, 2)}}, WithheldCheckSum},
 		{"sum, unreported change, then spans", Result{Ops: []PricedOp{saved(100)},
-			Checks: []CheckFailure{sumFailure(SectionSystem, -25, 0, 0), {Check: CheckSpans}}}, 1000, WithheldCheckSpans},
+			Checks: []CheckFailure{sumFailure(SectionSystem, -25, 0, 0), {Check: CheckSpans}}}, WithheldCheckSpans},
 		// Got is a net: a false removal of 100 bytes and a real insert of 100 bytes cancel to Got 0. The
 		// section is claimed (Claims 2), so it gates.
 		{"sum, claims cancel to Got 0", Result{Ops: []PricedOp{saved(100)},
-			Checks: []CheckFailure{sumFailure(SectionTools, -100, 0, 2)}}, 1000, WithheldCheckSum},
-		{"sum, Claims absent", Result{Checks: []CheckFailure{{Check: CheckSum, Got: intp(0)}}}, 1000, WithheldCheckSum},
+			Checks: []CheckFailure{sumFailure(SectionTools, -100, 0, 2)}}, WithheldCheckSum},
+		{"sum, Claims absent", Result{Checks: []CheckFailure{{Check: CheckSum, Got: intp(0)}}}, WithheldCheckSum},
 		// An unreported change in the section of a reported op: ops claim bytes, so it gates.
 		{"sum, reported and unreported in one section", Result{Ops: []PricedOp{saved(100)},
-			Checks: []CheckFailure{sumFailure(SectionMessages, 4089, 4064, 1)}}, 1000, WithheldCheckSum},
-		{"unique change", Result{Checks: check(CheckUniqueChange)}, 1000, WithheldCheckUniqueChange},
-		{"spans", Result{Checks: check(CheckSpans)}, 1000, WithheldCheckSpans},
-		{"informational check", Result{Ops: []PricedOp{saved(100)}, Checks: check(CheckConservation)}, 1000, ""},
-		{"informational then fatal", Result{Checks: []CheckFailure{{Check: CheckConservation}, {Check: CheckSpans}}}, 1000, WithheldCheckSpans},
-		{"unpriced op", Result{Unpriced: []Unpriced{{OpID: "1", Reason: ReasonUnknownKind}}}, 1000, WithheldUnpriced},
-		{"unpriced request", Result{Unpriced: []Unpriced{{Reason: ReasonBadUsage}}}, 1000, WithheldUnpriced},
-		{"penalty unknown", Result{Ops: []PricedOp{saved(100)}, Unpriced: []Unpriced{{Reason: ReasonPenaltyUnknown}}}, 1000, ""},
-		{"size unknown", Result{Ops: []PricedOp{saved(100)}}, 0, WithheldSizeUnknown},
-		{"size not given", Result{Ops: []PricedOp{saved(5000)}}, SizeNotGiven, ""},
-		{"size not given, fatal check", Result{Checks: check(CheckSum)}, SizeNotGiven, WithheldCheckSum},
-		{"nothing saved, size unknown", Result{}, 0, ""},
-		{"at the bound", Result{Ops: []PricedOp{saved(600), saved(400)}}, 1000, ""},
-		{"over the bound", Result{Ops: []PricedOp{saved(600), saved(401)}}, 1000, WithheldImplausibleSize},
-		{"every tier counts", Result{Ops: []PricedOp{{Kind: KindRewrite,
-			Saved: TierTokens{Input: 300, CacheWrite5m: 300, CacheWrite1h: 300, CacheRead: 101}}}}, 1000, WithheldImplausibleSize},
+			Checks: []CheckFailure{sumFailure(SectionMessages, 4089, 4064, 1)}}, WithheldCheckSum},
+		{"unique change", Result{Checks: check(CheckUniqueChange)}, WithheldCheckUniqueChange},
+		{"spans", Result{Checks: check(CheckSpans)}, WithheldCheckSpans},
+		{"informational check", Result{Ops: []PricedOp{saved(100)}, Checks: check(CheckConservation)}, ""},
+		{"informational then fatal", Result{Checks: []CheckFailure{{Check: CheckConservation}, {Check: CheckSpans}}}, WithheldCheckSpans},
+		{"unpriced op", Result{Unpriced: []Unpriced{{OpID: "1", Reason: ReasonUnknownKind}}}, WithheldUnpriced},
+		{"unpriced request", Result{Unpriced: []Unpriced{{Reason: ReasonBadUsage}}}, WithheldUnpriced},
+		{"penalty unknown", Result{Ops: []PricedOp{saved(100)}, Unpriced: []Unpriced{{Reason: ReasonPenaltyUnknown}}}, ""},
 		{"dry run and spend not counted", Result{Ops: []PricedOp{
 			{Kind: KindRewrite, DryRun: true, Saved: TierTokens{Input: 5000}},
 			{Kind: KindSpend, Saved: TierTokens{Input: 5000}},
 			saved(100),
-		}}, 1000, ""},
-		{"a check before the bound", Result{Ops: []PricedOp{saved(5000)}, Checks: check(CheckSpans)}, 1000, WithheldCheckSpans},
-		{"unknown effect kind", Result{Ops: []PricedOp{saved(100)}, CacheEffects: []CacheEffect{{Kind: "future"}}}, SizeNotGiven, WithheldUnpriced},
+		}}, ""},
+		{"a check before the bound", Result{Ops: []PricedOp{{Kind: KindRewrite, SavedMessages: TierTokens{Input: 5000}}}, Checks: check(CheckSpans)}, WithheldCheckSpans},
+		{"unknown effect kind", Result{Ops: []PricedOp{saved(100)}, CacheEffects: []CacheEffect{{Kind: "future"}}}, WithheldUnpriced},
 		{"known effect kinds", Result{Ops: []PricedOp{saved(100)}, CacheEffects: []CacheEffect{{Kind: EffectBreak}, {Kind: EffectRescue},
-			{Kind: EffectSplit}, {Kind: EffectTTLPremium}, {Kind: EffectTTLRescue}, {Kind: EffectMarkPremium}, {Kind: EffectMarkPayback}}}, 1000, ""},
+			{Kind: EffectSplit}, {Kind: EffectTTLPremium}, {Kind: EffectTTLRescue}, {Kind: EffectMarkPremium}, {Kind: EffectMarkPayback}}}, ""},
 		// more_examples.md#I44: retrieve inserts 25,000 tokens into an 8,000-token body, and cmdfilter
 		// after it removes 20,000 of them. The Result is correct: no check fails.
 		{"an operator removes what an earlier one inserted", Result{Ops: []PricedOp{
 			{Kind: KindRewrite, Operator: "context-guru.retrieve", Caused: TierTokens{CacheWrite5m: 25000}},
 			{Kind: KindRewrite, Operator: "context-guru.cmdfilter", Saved: TierTokens{CacheWrite5m: 20000}},
-		}, Unpriced: []Unpriced{{Reason: ReasonPenaltyUnknown}}}, 8000, ""},
-		{"over the bound with an insertion", Result{Ops: []PricedOp{
-			{Kind: KindRewrite, Caused: TierTokens{CacheWrite5m: 25000}},
-			{Kind: KindRewrite, Saved: TierTokens{CacheWrite5m: 33001}},
-		}}, 8000, WithheldImplausibleSize},
-		{"a dry run's insertion does not widen the bound", Result{Ops: []PricedOp{
-			{Kind: KindRewrite, DryRun: true, Caused: TierTokens{Input: 5000}},
-			saved(1001),
-		}}, 1000, WithheldImplausibleSize},
-		{"negative size other than SizeNotGiven", Result{Ops: []PricedOp{saved(100)}}, -5, WithheldSizeUnknown},
-		{"unpriced before the bound", Result{Ops: []PricedOp{saved(5000)}, Unpriced: []Unpriced{{Reason: ReasonBadUsage}}}, 1000, WithheldUnpriced},
+		}, Unpriced: []Unpriced{{Reason: ReasonPenaltyUnknown}}}, ""},
+		{"a dry run's insertion does not widen the bound", Result{MessageTokens: 1000, Ops: []PricedOp{
+			{Kind: KindRewrite, DryRun: true, CausedMessages: TierTokens{Input: 5000}},
+			{Kind: KindRewrite, SavedMessages: TierTokens{Input: 1001}},
+		}}, WithheldImplausibleSize},
+		{"unpriced before the bound", Result{Ops: []PricedOp{{Kind: KindRewrite, SavedMessages: TierTokens{Input: 5000}}}, Unpriced: []Unpriced{{Reason: ReasonBadUsage}}}, WithheldUnpriced},
 	} {
-		if got := Withhold(c.res, c.before); got != c.want {
+		if got := Withhold(c.res); got != c.want {
 			t.Errorf("%s: Withhold = %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -87,7 +73,7 @@ func TestWithholdGatesEveryFatalCheck(t *testing.T) {
 		CheckBadUsage, CheckRatioRange, CheckMediaUnseen, CheckBreakpoints, CheckMediaTokens, CheckSizeTokens,
 		CheckSizeRange, CheckOpaqueTokens} {
 		fatal := CheckFailure{Check: name}.Fatal()
-		got := Withhold(Result{Checks: []CheckFailure{{Check: name}}}, SizeNotGiven)
+		got := Withhold(Result{Checks: []CheckFailure{{Check: name}}})
 		if fatal && got == "" {
 			t.Errorf("%s is fatal, and Withhold gives no reason", name)
 		}
@@ -114,7 +100,7 @@ func TestWithholdKeepsAReportedOpBesideAnUnreportedChange(t *testing.T) {
 	if got := tierSum(findOp(t, res, "o1").Saved); got <= 0 {
 		t.Fatalf("o1 saved %d, want a saving", got)
 	}
-	if got := Withhold(res, 4000); got != "" {
+	if got := Withhold(res); got != "" {
 		t.Errorf("Withhold = %q, want \"\": the reported removal is right", got)
 	}
 }
@@ -132,7 +118,7 @@ func TestWithholdGatesADoubleClaim(t *testing.T) {
 	if f.Got == nil || *f.Got == 0 {
 		t.Fatalf("sum failure = %+v, want Got above 0", f)
 	}
-	if got := Withhold(res, 4000); got != WithheldCheckSum {
+	if got := Withhold(res); got != WithheldCheckSum {
 		t.Errorf("Withhold = %q, want %q", got, WithheldCheckSum)
 	}
 }
@@ -151,7 +137,7 @@ func TestWithholdGatesClaimsThatCancel(t *testing.T) {
 	if f.Got == nil || *f.Got != 0 || f.Claims == nil || *f.Claims == 0 {
 		t.Fatalf("sum failure = %+v, want Got 0 and Claims above 0", f)
 	}
-	if got := Withhold(res, 5000); got != WithheldCheckSum {
+	if got := Withhold(res); got != WithheldCheckSum {
 		t.Errorf("Withhold = %q, want %q: the false removal must not book", got, WithheldCheckSum)
 	}
 }
@@ -182,7 +168,7 @@ func TestWithholdOwnSizeBound(t *testing.T) {
 		{"dry run and spend not counted", Result{MessageTokens: 1000, Ops: []PricedOp{
 			{Kind: KindRewrite, DryRun: true, SavedMessages: TierTokens{Input: 5000}},
 			{Kind: KindSpend, SavedMessages: TierTokens{Input: 5000}}, saved(100)}}, ""},
-		{"a check before the bound", Result{Ops: []PricedOp{saved(5000)}, Checks: []CheckFailure{{Check: CheckSpans}}}, WithheldCheckSpans},
+		{"a check before the bound", Result{Ops: []PricedOp{{Kind: KindRewrite, SavedMessages: TierTokens{Input: 5000}}}, Checks: []CheckFailure{{Check: CheckSpans}}}, WithheldCheckSpans},
 	} {
 		if got := Withhold(c.res); got != c.want {
 			t.Errorf("%s: Withhold = %q, want %q", c.name, got, c.want)
@@ -212,9 +198,6 @@ func TestWithholdKeepsALargeToolRemoval(t *testing.T) {
 	}
 	if got := Withhold(res); got != "" {
 		t.Errorf("Withhold = %q, want \"\": a tool removal is not a size fault", got)
-	}
-	if got := Withhold(res, 1000); got != WithheldImplausibleSize {
-		t.Errorf("legacy Withhold(res, 1000) = %q, want %q: the old form counts every operation", got, WithheldImplausibleSize)
 	}
 }
 
@@ -254,3 +237,6 @@ func TestWithholdKeepsDenserThanRatioRemovedContent(t *testing.T) {
 		t.Errorf("Withhold = %q, want \"\": dense content is not a size fault", got)
 	}
 }
+
+// Withhold takes the result only (see api_test.go at the root).
+var _ func(Result) string = Withhold

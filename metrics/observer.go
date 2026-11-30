@@ -12,15 +12,6 @@ type Observation struct {
 	// toward the prompt size.
 	Output int
 	Result accountant.Result
-	// TokensBefore is the prompt size, in tokens, of the body the client sent, by the host's own
-	// measure. Above 0, the sink gives it to [accountant.Withhold] for the size bound, which then counts
-	// every operation. 0 or less means the host does not give it, and the sink calls Withhold with no size:
-	// the library's own measure of the client messages decides.
-	//
-	// Deprecated: the sink uses the library's own size bound when TokensBefore is 0 or less. A positive
-	// value still selects the legacy host bound until the field is removed
-	// (docs/metrics/metrics.md).
-	TokensBefore int
 }
 
 // Observer receives each [Observation]. The host calls it after Compute, once for each request or

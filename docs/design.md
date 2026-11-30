@@ -1956,7 +1956,6 @@ a new fatal check gates all of them at once (§6.5). The gates, in order:
 | `check_sum`, `check_unique_change`, `check_spans` | That fatal check (§6.5). The list of operations or its attribution is wrong. A `sum` failure in a section that no applied operation claims (`Claims` is 0) does not gate (see below). |
 | `check_other` | A fatal check with no reason of its own. A check that becomes fatal gets it until it has a name. |
 | `unpriced` | An entry in `Result.Unpriced` with a reason other than `penalty_unknown`, or a cache effect of a kind the library does not know (§6.6 books nothing for it). `penalty_unknown` does not gate: the figure is an estimate (§6.4). |
-| `size_unknown` | Legacy form only: `Withhold(res, tokensBefore)` with `tokensBefore` 0 or less, other than `SizeNotGiven`, and saved tokens above 0. `Withhold(res)` never gives it. |
 | `implausible_size` | The operations saved more message tokens than the client messages held plus the message tokens the operations caused. |
 
 **An unreported change.** A host plugin can change the body and report no operation, for example a plugin
@@ -1973,8 +1972,7 @@ of the claims, so a false removal of N bytes beside a real insert of N bytes giv
 
 **The size bound.** An operation receives the body that the operations before it left: the client body plus
 what the inserting operations added (check 13, §6.5). So the operations cannot save more tokens than the client
-body had plus the tokens they caused. `Withhold(res)` tests this bound with the library's own size, so a host
-passes no size. Only the messages section counts:
+body had plus the tokens they caused. `Withhold(res)` tests this bound with the library's own size. `Withhold` takes no size argument. Only the messages section counts:
 
 - **The unit** is the byte ratio of this request (the same ratio as check 6), on both sides. The bound
   never uses the host's own token counts (`Size.Tokens`, `Size.OpaqueTokens`). Opaque bytes, such as a
@@ -1993,7 +1991,7 @@ passes no size. Only the messages section counts:
   already keep the claimed bytes inside the body, so this bound is a second defense for a result that passes
   them by an error in the library or in a host that builds a `Result` by hand.
 - **What it cannot catch.** A wrong host token count. Check 12 limits that count to 0.05 to 2 tokens a byte,
-  and conservation (check 6) tracks the gap. A host that needs a bound on its own count uses the legacy form.
+  and conservation (check 6) tracks the gap. A host that needs a bound on its own count builds that bound itself.
 
 **Why only messages.** A host measure that counts the tool declarations withholds a healthy request. Example
 (context-guru#907): a deferral removes 2,188 tokens of tool declarations from a request whose messages hold
@@ -2003,11 +2001,9 @@ The tokens that an operation caused in the tools or the system do not widen the 
 Example: `retrieve` inserts 25,000 tokens into an 8,000-token body of messages, and `cmdfilter`
 removes 20,000 of them. 20,000 is above 8,000, but not above 8,000 + 25,000, so the request passes.
 
-**The legacy form.** `Withhold(res, tokensBefore)` is deprecated and keeps its old rule. `tokensBefore` is the
-prompt size of the body the client sent, by the host's own measure. The bound then adds the `Saved` and the
-`Caused` tokens of every operation, in every section. `SizeNotGiven` skips the bound, and any other
-`tokensBefore` of 0 or less gives `size_unknown`. Use it only when the host's own measure is better than the
-library's, for example a host that counts tokens exactly.
+**The size argument was removed.** Earlier releases let a host pass its own prompt size to `Withhold`, with the
+constant `SizeNotGiven`, and the `metrics` field `Observation.TokensBefore`. This release removes all three (rossoctl/context-guru#1523).
+A call with a size is now a compile error. `Withhold` no longer returns `size_unknown`. The constant `WithheldSizeUnknown` stays, deprecated, because a host can still re-export it (Cortex does today). It is the name of a value in old log lines.
 
 **What a host books for a withheld request.** No saved or caused tokens of an operation, no cache effect and
 no interaction. The call of each `spend` is real cost, so the host books it. A host can have more gates of
