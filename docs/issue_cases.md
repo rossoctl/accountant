@@ -466,6 +466,12 @@ library did before the fix.
 | `keepalive/ping-rescue-ping-fresh-input-0/5m` | #14 | The same, with no fresh input. | Passed. It is the guard. |
 | `rewrite/prefix-hash-differs-usage-shows-read/hot/5m` | #21 | The provider read the whole previous body. B\* is at the end of what it read, so a cut after it is a write. | B\* is the start of the system block. |
 
+### Case from accountant#135 (the split effect is removed)
+
+| Case ID | What happens | Result |
+|---|---|---|
+| `break/two-system-blocks-client-edit/hot/5m` | The forwarded system is two blocks, the client's is one. The client changes its system text. The provider reads the 3,000-token stable block of a 3,120-token entry, which is within the read tolerance. No operation names the split. | No split effect. B\* is the end of the extent. The searchfold saving of 200 tokens replays at the read tier. |
+
 ### Cases from accountant#42 and #43
 
 | Case ID | Issue | What the spec requires | What the library did before the fix |

@@ -160,6 +160,7 @@ func TestNoHostNamesInGoFiles(t *testing.T) {
 //   - cmdfilter, searchfold, extract_llm/extractllm, cache_aware_summarizer/cacheawaresummarizer,
 //     expand_restore/expandrestore: pipeline operators.
 //   - codesmart, codesafe, housellm, agentdiet: shipped presets.
+//   - cachesplit: a removed host operator.
 //
 // The list is short on purpose. It leaves out two words that issue #139 named, because each is already
 // a generic part of this library, so a ban would be a false positive:
@@ -177,6 +178,7 @@ var hostConcepts = []string{
 	"cache_aware_summarizer", "cacheawaresummarizer",
 	"expand_restore", "expandrestore",
 	"codesmart", "codesafe", "housellm", "agentdiet",
+	"cachesplit",
 }
 
 // namesHostConcept returns the host concept that text names, or "" when it names none. The match is a
@@ -208,6 +210,7 @@ func TestHostConceptMatcher(t *testing.T) {
 		{"the preset codesafe", "codesafe"},
 		{"HOUSELLM", "housellm"},
 		{"// the searchfold operator", "searchfold"},
+		{"\"cg:cachesplit:\" item", "cachesplit"},
 		{"// a ping, a miss, a tier, a rate, a ratio, a request, an operation", ""},
 		{"// the request ratio prices a removal", ""},
 		{"// a rescue cache effect and a sweep by idle time", ""},

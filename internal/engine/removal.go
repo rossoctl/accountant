@@ -80,8 +80,7 @@ type RemovalFigure struct {
 }
 
 // RulesVersion is the version of the accountant rules (R46). Result.Version and RemovalFigure.Version carry it. It is 2:
-// the cache split effect was removed, so a request that carries a "cg:cachesplit:" item prices differently
-// (it books no split effect, and the full-read rule can move B*). The Ratio API did not change it: the Ratio
+// the cache split effect was removed, so a request with a cache-split item prices differently (see design §6.6). The Ratio API did not change it: the Ratio
 // path is opt-in, and a nil Ratio changes no figure.
 const RulesVersion = 2
 

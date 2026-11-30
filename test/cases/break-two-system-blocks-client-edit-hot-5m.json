@@ -302,7 +302,11 @@
       "inBaseline": true,
       "note": "the client changed its own system text: a break with no ChangeID, in the client body's bill too, so it cancels out"
      }
-    ]
+    ],
+    "boundary": {
+     "section": "messages",
+     "index": 0
+    }
    }
   }
  ]

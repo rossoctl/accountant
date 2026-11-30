@@ -2759,7 +2759,7 @@ def i135_two_system_blocks():
     cbp1 = BP(("system", 0), ("messages", 1))
     s1 = sim(40, "r1", ([], [("sysblk2", 3020)], m1c), ([], [("sysstable", 3000), ("sysvol2", 20)], m1f),
              [eop(SF, saved=TT(cacheRead=200))], "hot", prev=(3120, 3120), usage=U(read=3000, write=170),
-             base=U(read=3200, write=170), add=[op], cbp=cbp1, fbp=cbp1,
+             base=U(read=3200, write=170), add=[op], cbp=cbp1, fbp=cbp1, boundary=P("messages", 0),
              effects=[effect("break", "", note="the client changed its own system text: a break with no ChangeID, "
                              "in the client body's bill too, so it cancels out")])
     write_issue("break/two-system-blocks-client-edit/hot/5m", 135,
