@@ -294,7 +294,7 @@ numbers are not used: those requirements were dropped.
   and the rest of the signatures at a fixed price.
 - <a id="r11"></a>**R11.** Model-call usage is the provider's billed usage, read from the call's own response by
   the model client the host gives the engine. The engine does not count it (wiring document).
-- <a id="r22"></a>**R22.** A change has an ID that is the same on every request that carries it (`ChangeID`).
+- <a id="r22"></a>**R22.** A change has an ID that is the same on every request that carries it (`ChangeID`). The library treats a `ChangeID` as opaque, with these exceptions: a head-TTL change must use the `headttl:` prefix, and (until it is removed) a cache split uses `cg:cachesplit:`. See design §4.4. Any other prefix is the host's own choice.
 - <a id="r23"></a>**R23.** A one-time cost (a cache break) is linked to the change that caused it, so payback can
   be computed.
 - <a id="r24"></a>**R24.** Cache facts are scoped to the conversation the provider cached, not to the session as a

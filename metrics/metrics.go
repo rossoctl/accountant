@@ -289,7 +289,7 @@ func (s *Sink) bookFigure(ctx context.Context, fig accountant.USDFigure) {
 	}
 }
 
-// component strips the host prefix ("<host>.mask" gives "mask") and bounds the value.
+// component strips the host prefix ("acme.mask" gives "mask") and bounds the value.
 func (s *Sink) component(operator string) string {
 	name := operator
 	if i := strings.LastIndexByte(name, '.'); i >= 0 {

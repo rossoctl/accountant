@@ -1770,7 +1770,7 @@ func (c *calcState) rescueTail(res *Result) {
 
 // headTTL adds the two legs of a head held at 1h (§4.4): the premium on every request that writes
 // the head at 1h (found by premiums, which books each token once), and the rescue on a request that reads
-// it after the 5m TTL. A premium that no headttl change owns keeps the ChangeID premiums found.
+// it after the 5m TTL. A premium that no head-TTL change owns keeps the ChangeID premiums found.
 func (c *calcState) headTTL(res *Result, premium *CacheEffect) {
 	id := ""
 	for _, it := range c.items {
@@ -2593,7 +2593,7 @@ func (c *calcState) nextState() ThreadState {
 }
 
 // splitItem is the id of the live cachesplit item, or "" when there is none. split and splitChangedSystem
-// share it. headTTL scans for a different prefix ("headttl:"), so it keeps its own loop.
+// share it. headTTL scans for a different prefix (the head-TTL one), so it keeps its own loop.
 func (c *calcState) splitItem() string {
 	id := ""
 	for _, it := range c.items {
