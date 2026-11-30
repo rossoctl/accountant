@@ -72,6 +72,9 @@ type ModelCall struct {
 	Params   map[string]string `json:"params,omitempty"`   // the call's own settings: effort, thinking, ...
 	Usage    CallUsage         `json:"usage"`              // everything the call's response bills, as billed
 	Detached bool              `json:"detached,omitempty"` // finished after the request it served was answered
+	// PromptTokens is the prompt size of the whole call, when this is one part of a split call (see
+	// SubstituteOps): it picks the price tier of every part. 0 = the size of Usage.
+	PromptTokens int64 `json:"promptTokens,omitempty"`
 }
 
 // CallUsage is the whole bill of one call, as its response states it. CostUSD is a fact the

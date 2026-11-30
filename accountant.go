@@ -92,6 +92,13 @@ func ComputeStandalone(ops RequestOps) Result { return engine.ComputeStandalone(
 // returns the [PingFacts] the thread's next real request passes in [EntryFacts].
 func PingOps(p Ping, b Billing) (RequestOps, PingFacts) { return engine.PingOps(p, b) }
 
+// SubstituteOps turns a call that went out in place of a planned ping into a RequestOps, for
+// [ComputeStandalone]. The part the replaced ping would have cost is the keeper's spend. Only the rest is
+// the component's. See [Substitute].
+func SubstituteOps(s Substitute, b Billing, p SizedPricer) (RequestOps, PingFacts) {
+	return engine.SubstituteOps(s, b, p)
+}
+
 // PingWindowID gives the id of the keep-alive window that starts at start on thread: the ChangeID of
 // the ping's spend, [PingFacts].PingWindow, and the change of the rescue on the thread's next request.
 // The thread "" becomes "main". Use it for a ping that [PingOps] does not see, such as a refused one,
@@ -260,6 +267,7 @@ type (
 	CallUsage   = engine.CallUsage
 	Ping        = engine.Ping
 	PingFacts   = engine.PingFacts
+	Substitute  = engine.Substitute
 	Sibling     = engine.Sibling
 	OpaqueCount = engine.OpaqueCount
 )

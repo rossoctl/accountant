@@ -91,6 +91,32 @@ build the same context operation. The host supplies `Billing`, because only it k
 the ping used. The host prices the result with `ComputeStandalone` (design §6.1). `Ping.ThreadID` `""` is
 the primary thread, and `PingOps` maps it to `"main"`.
 
+**A call that goes out in place of a ping (a substitute).** A component can ask for a model call at the
+time a ping was due (for example a sweep question, or a summary call). Then the call is also the ping:
+it renews the cache entry. Its cost splits in two:
+
+- **The ping part stays with the keeper.** It is what the replaced ping would have billed.
+- **Only the rest is the component's spend.** If the call replaced no ping, all of it is.
+
+The host does not compute the split. It copies the facts into an `accountant.Substitute`: the call's
+`Usage`, its `Operator`, `At`, `Window` and `TTL`, and `Replaced`, the usage the replaced ping would have
+billed, in tokens (`nil` when no ping was replaced). For a 1-hour ping, `Replaced` holds its 1-hour cache
+write too, so that write stays with the keeper. `SubstituteOps(substitute, billing, pricer)` returns the
+`RequestOps` and the `PingFacts`, as `PingOps` does. The host prices the result with `ComputeStandalone`.
+
+- Each token field splits by the smaller of the call and the ping. The two parts add up to the call.
+- The keeper part has `Operator` `"keeper"` and the `ChangeID` of the window. The component part has
+  `Operator` set to `Substitute.Operator` and an empty `ChangeID`, like any detached spend.
+- Both parts carry `ModelCall.PromptTokens`, the size of the whole call. The host must give it to the
+  pricer as the prompt size, so both parts get the price tier of the call.
+- A stated `CostUSD` splits by the dollars of the two parts when the pricer is given. With no pricer, both
+  parts drop it, and the host prices the tokens.
+- With no `Replaced`, one spend for the component and zero `PingFacts` (no ping happened).
+- With an all-zero `Usage`, one spend for the component. `ComputeStandalone` marks it unknown, and the
+  keeper gets no part.
+- With a `Replaced` or `Usage` that is not valid, the whole call goes to the component. `Compute` flags a
+  bad call usage (check 8).
+
 **The ping facts for the next request.** The same conversion returns the facts the next real
 request of the thread needs, as `accountant.PingFacts`: the ping's start time (`LastPing`), its
 `ChangeID` (`PingWindow`) and its usage (`PingUsage`). The host keeps the last of them beside the thread's
