@@ -43,6 +43,11 @@ Each case is a JSON file in `test/cases/`. The package embeds them and exports `
 so a test in Cortex can run the same list. A case holds only what the specification and the design decide: the input and
 the expected result. It does not hold the current code's figure, nor a judgement about it.
 
+On a platform whose `int` is 32-bit (`GOARCH=386`), `All()` skips a case whose figure overflows that
+`int`, with a `log/slog` warning, instead of panicking: the figure is a platform limit, not a
+malformed file (accountant#134). Four cases carry such a figure as of this writing, so the 32-bit
+list holds four fewer cases than the 64-bit one.
+
 `Compute` depends on the state of the thread ([D14](design.md#d14)), so a case is a **sequence of requests** on a
 fresh `Trackers`. Each step holds the calls of one request, and the `Result` its `Compute` must
 return. A step can also be a standalone `RequestOps` (a ping), priced with `ComputeStandalone`.

@@ -289,7 +289,9 @@ func SectionTokens(b accountant.Body) (tools, system, messages int) {
 func Tokens(b accountant.Body) int { t, s, m := SectionTokens(b); return t + s + m }
 
 // All returns every case, sorted by ID. It panics on a malformed file, because the list is data
-// the package ships and a bad file is a bug in the package.
+// the package ships and a bad file is a bug in the package. The exception is a fixture whose figure
+// overflows a 32-bit int (GOARCH=386, accountant#134): All skips that file there instead, with a
+// log/slog warning, because the figure is a platform limit, not a malformed file.
 func All() []Case {
 	files, err := fs.Glob(casesFS, "*.json")
 	if err != nil {
@@ -320,19 +322,34 @@ func All() []Case {
 	return out
 }
 
-// intOverflowOn32Bit reports whether err is a decode failure of a plain int field caused by a number
-// that does not fit a 32-bit int, on a platform whose int is 32-bit (GOARCH=386). On a 64-bit int
-// platform the number fits, so this is always false there. The test is generic: it does not name any
-// file. A malformed file on any other field, or a wrong-type value, still returns false and panics.
+// intOverflowOn32Bit reports whether err is a decode failure of a plain int field caused by a whole
+// number that does not fit a 32-bit int, on a platform whose int is 32-bit (GOARCH=386). On a 64-bit
+// int platform the number fits, so this is always false there. The test is generic: it does not name
+// any file. A malformed file on any other field, a wrong-type value, or a non-integer number (for
+// example 5.5 or 8e12) still returns false and panics: only a true range overflow is a platform limit.
 func intOverflowOn32Bit(err error) bool {
-	if strconv.IntSize != 32 {
-		return false
-	}
+	return strconv.IntSize == 32 && isIntRangeError(err)
+}
+
+// isIntRangeError reports whether err is a decode failure of a plain int field caused by a whole
+// number that does not fit a signed 32-bit int. It always checks the 32-bit range, independent of
+// the host's own int size, so a test can pin it on any platform.
+func isIntRangeError(err error) bool {
 	var ute *json.UnmarshalTypeError
 	if !errors.As(err, &ute) {
 		return false
 	}
-	// Kind() is reflect.Int for a plain int field; Value starts with "number" for an out-of-range
-	// number, not for a wrong-type value (a string into an int gives Value "string").
-	return ute.Type != nil && ute.Type.Kind() == reflect.Int && strings.HasPrefix(ute.Value, "number")
+	// Kind() is reflect.Int for a plain int field. Value is "number <literal>" for a bad number, and
+	// something else (for example "string") for a wrong-type value. ParseInt on the literal, at 32
+	// bits, tells a true range overflow (ErrRange) from a non-integer literal (ErrSyntax).
+	if ute.Type == nil || ute.Type.Kind() != reflect.Int {
+		return false
+	}
+	lit, ok := strings.CutPrefix(ute.Value, "number ")
+	if !ok {
+		return false
+	}
+	_, perr := strconv.ParseInt(lit, 10, 32)
+	var nerr *strconv.NumError
+	return errors.As(perr, &nerr) && nerr.Err == strconv.ErrRange
 }

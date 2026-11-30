@@ -1,6 +1,9 @@
 package cases
 
 import (
+	"encoding/json"
+	"errors"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -416,4 +419,33 @@ func billNotInBody(checks []string) bool {
 	return slices.ContainsFunc(checks, func(c string) bool {
 		return c == "media_tokens" || c == "media_unseen" || c == "ratio_range" || c == "opaque_tokens"
 	})
+}
+
+// TestIsIntRangeError pins the decode-error shapes isIntRangeError must tell apart (accountant#134):
+// a true 32-bit overflow, from a non-integer number and a wrong-type value that a decoder could
+// report the same way. It builds the *json.UnmarshalTypeError by hand, because this host's own int is
+// 64-bit (so 8000000000000 decodes into a plain int here with no error at all) while isIntRangeError
+// must classify what GOARCH=386 would see: it always checks the 32-bit range, not the host's int size.
+func TestIsIntRangeError(t *testing.T) {
+	intType := reflect.TypeOf(int(0))
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"overflows 32-bit int", &json.UnmarshalTypeError{Value: "number 8000000000000", Type: intType}, true},
+		{"at the 32-bit int boundary", &json.UnmarshalTypeError{Value: "number 2147483648", Type: intType}, true},
+		{"fits a 32-bit int", &json.UnmarshalTypeError{Value: "number 2147483647", Type: intType}, false},
+		{"fractional number", &json.UnmarshalTypeError{Value: "number 5.5", Type: intType}, false},
+		{"exponent notation", &json.UnmarshalTypeError{Value: "number 8e12", Type: intType}, false},
+		{"wrong type", &json.UnmarshalTypeError{Value: "string", Type: intType}, false},
+		{"int64 field: not a plain int", &json.UnmarshalTypeError{Value: "number 8000000000000", Type: reflect.TypeOf(int64(0))}, false},
+		{"not a decode type error", errors.New("boom"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isIntRangeError(tc.err); got != tc.want {
+				t.Errorf("isIntRangeError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
 }
