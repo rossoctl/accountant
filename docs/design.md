@@ -1368,6 +1368,10 @@ type PingFacts struct {
 }
 func (p PingFacts) Apply(f *EntryFacts) // copies LastPing, PingWindow, PingUsage (nil when zero) and PingTTL
 func PingOps(p Ping, b Billing) (RequestOps, PingFacts)
+// PingOperator is the Operator of the one Operation PingOps builds: "keeper". The library sets
+// it, not the host, so a host can recognize a ping's own operation among the ones it reports
+// itself, instead of matching the literal.
+const PingOperator = "keeper"
 // PingWindowID is the one rule for the window id that PingOps uses: "ka:" + thread + ":" + start in
 // RFC 3339 UTC, with "" as "main". A host calls it for a ping that PingOps does not see (a refused
 // one), so the id in its ping event equals the change of the rescue. It does not check start: a zero

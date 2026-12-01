@@ -23,6 +23,9 @@ func TestPingOpsMakesOneSpendWithTheWindowChangeID(t *testing.T) {
 	if len(ops.Ops) != 1 || ops.Ops[0].Kind != KindSpend || ops.Ops[0].Call == nil {
 		t.Fatalf("want one spend with a call, got %+v", ops.Ops)
 	}
+	if ops.Ops[0].Operator != PingOperator {
+		t.Fatalf("Operator = %q, want PingOperator (%q)", ops.Ops[0].Operator, PingOperator)
+	}
 	if c := ops.Ops[0].Call; c.Host != "h" || c.Model != "m" || c.Usage.CacheRead != 1000 || c.Usage.Output != 1 {
 		t.Fatalf("call = %+v", c)
 	}

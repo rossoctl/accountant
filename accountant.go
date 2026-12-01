@@ -92,6 +92,13 @@ func ComputeStandalone(ops RequestOps) Result { return engine.ComputeStandalone(
 // returns the [PingFacts] the thread's next real request passes in [EntryFacts].
 func PingOps(p Ping, b Billing) (RequestOps, PingFacts) { return engine.PingOps(p, b) }
 
+// PingOperator is the Operator of the one Operation [PingOps] builds: the keep-alive ping's
+// spend. The library sets it, not the host, so it carries no host prefix (contrast
+// [Operation].Operator's own doc, "a host-chosen name"). A host that reports its own operations
+// for the same request can use this to recognize a ping's operation among them, instead of
+// matching the literal "keeper".
+const PingOperator = engine.PingOperator
+
 // PingWindowID gives the id of the keep-alive window that starts at start on thread: the ChangeID of
 // the ping's spend, [PingFacts].PingWindow, and the change of the rescue on the thread's next request.
 // The thread "" becomes "main". Use it for a ping that [PingOps] does not see, such as a refused one,
