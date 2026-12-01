@@ -310,7 +310,9 @@ func (r *Request) calc(s ThreadState, usage Usage) (Result, ThreadState) {
 	if !c.skipsPricing() {
 		c.cacheEffects(&res)
 	}
+	c.baselineCompaction()
 	c.price(&res)
+	c.recordCut(&res)
 	if !c.skipsPricing() {
 		res.MessageTokens = c.ratio.between(c.client, c.client.Start[2]-1, len(c.client.Pos)-1)
 		// Only a ratio in range: a hand-built body with no text bytes can pass check 9 with 0 tokens over 0 bytes, a
@@ -615,6 +617,12 @@ type calcState struct {
 	mediaGap int // the ratio's figure for the ranges of operations unpriced for media_tokens (check 6)
 	hostGap  int // saved tokens that come from Size.Tokens beyond the ratio's figure (check 6)
 
+	cutAt      int  // the last client position the baseline summarized (R58), flat in the client body; -1 = none
+	cutPoint   int  // the compaction point of this request, in tokens; 0 = none
+	cutFired   bool // the baseline reached the point on this request
+	cutGap     int  // the ratio's figure for the spans left out because they are in the summarized part (check 6)
+	cutSkipped int  // the saved tokens that those spans would have booked
+
 	client, fwd       Body
 	clientBPs, fwdBPs []bp
 	prevClientBPs     []bp // the previous request's client breakpoints, flat in this client body
@@ -647,7 +655,7 @@ type calcState struct {
 
 func (r *Request) newCalc(s ThreadState, items []*item, usage Usage) *calcState {
 	c := &calcState{r: r, s: s, items: items, usage: usage, client: r.client, fwd: r.forwarded,
-		tailTo: -1, prevExt: -1, bstar: -1, bstarFwd: -1, readEnd: -1, cachedFwd: -1, prevExtCli: -1}
+		tailTo: -1, prevExt: -1, bstar: -1, bstarFwd: -1, readEnd: -1, cachedFwd: -1, prevExtCli: -1, cutAt: -1}
 	c.noUsage = usage == (Usage{})
 	for j, it := range items {
 		if it.op.MessageSplice != nil {
@@ -2362,12 +2370,21 @@ func (c *calcState) price(res *Result) {
 					estimated = true
 				}
 				d := bt - at
-				if !it.op.DryRun {
+				// a span in the part the baseline summarized saves nothing against it (R58)
+				cut := d > 0 && c.inCut(k, sp)
+				switch {
+				case cut && !it.op.DryRun:
+					// the baseline lacks these tokens too: the conservation check takes them out of the bill difference
+					c.cutGap += c.ratio.sizeOf(sp.before.Bytes, bm) - c.ratio.sizeOf(sp.after.Bytes, am)
+					c.cutSkipped += max(c.ratio.sizeOf(sp.before.Bytes, bm)-c.ratio.sizeOf(sp.after.Bytes, am), 0)
+				case !it.op.DryRun:
 					// what the host's tokens add to the saving beyond the ratio's figure: the
 					// conservation check compares at the ratio (check 6)
 					c.hostGap += d - (c.ratio.sizeOf(sp.before.Bytes, bm) - c.ratio.sizeOf(sp.after.Bytes, am))
 				}
-				if d > 0 {
+				if cut {
+					// no saving: see baseline.go
+				} else if d > 0 {
 					// in tools or system the position counts content that earlier changes added (accountant#96)
 					from := c.clientSide(k, sp.from)
 					var got TierTokens
@@ -2400,6 +2417,7 @@ func (c *calcState) price(res *Result) {
 					sb.OpaqueTokens, sa.OpaqueTokens = 0, 0
 					bmr, amr := c.rangeMedia(k, sb, sp, true), c.rangeMedia(k, sa, sp, false)
 					switch dr := c.ratio.sizeOf(sp.before.Bytes, bmr) - c.ratio.sizeOf(sp.after.Bytes, amr); {
+					case dr > 0 && cut:
 					case dr > 0:
 						c.addTier(&p.SavedMessages, c.client, false, mustFlat(c.client, c.clientSide(k, sp.from)), c.bstar, c.clientBPs, dr)
 					case dr < 0:
@@ -2507,6 +2525,7 @@ func (c *calcState) conservation(res *Result) {
 	want := c.ratio.upTo(c.client, len(c.client.Pos)-1) - billed
 	net -= c.hostGap   // the ratio's figure: host tokens are exact and the bodies are not
 	want -= c.mediaGap // those operations are unpriced: their tokens are in the bill difference only
+	want -= c.cutGap   // the baseline compacted: it lacks those tokens too (R58)
 	if d := want - net; d > tol+1 || d < -(tol+1) {
 		res.Checks = append(res.Checks, conservationFailure(want, net))
 	}
@@ -2649,10 +2668,13 @@ func (c *calcState) nextState() ThreadState {
 		next.Cache = CacheState{CachePhase: PhaseHot, Extent: &ext, TTL: ttl, EntryTTL: c.r.facts.TTL}
 	}
 	next.PrevPrint = fp
+	if c.cutAt >= 0 {
+		next.baselineCut = &baselineCut{At: c.cutAt, Hash: c.client.Pos[c.cutAt].Hash}
+	}
 	if p := c.s.PrevPrint; p != nil && !c.seeded && fp.At.Before(p.At) {
 		// An out-of-order request must not replace a newer fingerprint: the next request would be
 		// compared with an older body and a wrong gap (accountant#16).
-		next.PrevPrint, next.Cache = p, c.s.Cache
+		next.PrevPrint, next.Cache, next.baselineCut = p, c.s.Cache, c.s.baselineCut
 	}
 	return next
 }

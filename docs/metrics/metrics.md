@@ -106,6 +106,15 @@ A host adds one method to its `Pricer`:
   on billed usage and on the tokens of the operations. It is exact only as far as those tokens are. When an operation's tokens are an estimate, the operation
   is `Estimated` and the request is already marked. The `estimated` that `PriceAt` returns is used as for `Price`.
 
+## The compaction point of the baseline
+
+A baseline stops at a compaction point (spec R58): the host's `RequestMeta.Window` or `CompactionPoint`, else the default window of a
+listed model (design §6.9). The sink
+does nothing new. It maps the figure as before, and the figure holds less saving once the baseline has compacted: a span that
+a rewrite removed from the old messages books 0 in `saved.tokens`, `saved.usd` and `interaction.usd`. The size without the
+operations (the `SizedPricer` side) is the billed size plus the saved tokens that were booked, so it is the size of the
+compacted baseline. A host that sets neither, with a model that is not listed, gets the same figures as before.
+
 ## Counters
 
 OTel names use dots. The collector converts them to Prometheus names (`llm_savings_saved_tokens_total`).

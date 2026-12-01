@@ -37,6 +37,8 @@ and §6 the `R` numbers are written bare, to keep the comments short; they are t
   - [6.5 Checks](#65-checks)
   - [6.6 The dollar figure](#66-the-dollar-figure)
   - [6.7 When a host books no saving](#67-when-a-host-books-no-saving)
+  - [6.8 Keep-alive costs](#68-keep-alive-costs)
+  - [6.9 The compaction point of the baseline](#69-the-compaction-point-of-the-baseline)
 - [7. Billing plans](#7-billing-plans)
   - [7.1 Billing plans](#71-billing-plans)
 - [8. Errors](#8-errors)
@@ -2040,6 +2042,70 @@ formula itself. All of them are pure and do no I/O. The rate table is the host's
 - **What the host owns.** The size of the ping body (`FreshInput`), its output budget, and the prompt size
   that picks the tier (`PromptTokens`, when it is not `Prefix + FreshInput`) are facts about
   the host's own request. The host gives them. The library only prices them.
+
+### 6.9 The compaction point of the baseline
+
+Spec [R58](spec.md#r58). The baseline is the client body: what the client alone would have sent. A real client cannot
+send a body above its model's window. When its prompt reaches the window, it compacts: it replaces the messages so far
+with a short summary. Without this limit, a rewrite that removes a large span would save that span again on every later
+request, long after the client would have compacted (accountant#151).
+
+**What the host passes.** Two optional fields of `RequestMeta`, on each request:
+
+| Field | Meaning |
+|---|---|
+| `Window` | The model's context window, in tokens. |
+| `CompactionPoint` | The token count at which the client compacts its own body, when that is not the window (for example, a client that compacts at 95% of the window). |
+
+The point is the lower of the two when both are above 0, and the one that is above 0 when only one is. A value of the host replaces
+the default. When both are 0 or negative, the point is the **default window** of the request's model. The library keeps a short
+table of provider windows (`modelwindow.go`). It holds the model's window only, never the point at which some client compacts:
+that is the host's to give in `CompactionPoint`. The table matches one whole normalized id (lower case, no `[1m]` mark, no gateway or
+vendor prefix, no Bedrock version, no date) and never a prefix. It lists claude-opus-5, claude-sonnet-5, claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5 at
+1,000,000, and claude-opus-4-5, claude-sonnet-4-5 and claude-haiku-4-5 at 200,000. A model with a 200k window and a larger one behind a flag is listed
+at 200k: the smaller value can only lower a saving. A host that runs the larger window passes it in `Window`. No OpenAI model is
+listed. A model that is not listed has no point, nothing in this section applies, and every figure is as before.
+
+**The rule.**
+
+1. The baseline size is the client body in tokens (the request's own byte ratio), less the tokens that the spans at or
+   before the cut removed (step 4).
+2. When the baseline size reaches the point (at or above it), the baseline compacts on this request. The cut is the last position of the
+   client body of this request. It is stored with the hash of that position. A hash covers its whole prefix, so an equal hash
+   on a later request proves that the client body still starts with the same messages.
+3. A request keeps the stored cut while the client body still holds it. If the hash differs, or the position is gone (the client
+   compacted for real, or edited the old messages), the cut is dropped, and the client body is the baseline again. A request
+   with no point drops the cut too. A request with no usage keeps the stored cut and makes none.
+4. A `rewrite` span in the **messages** section that starts at or before the cut books no saved tokens and no interaction. It
+   keeps its added tokens (a cost). A span of `tools` or `system` is never cut: the client keeps those. A span that starts
+   before the cut and reaches past it books nothing, as a whole (the doubtful part goes down).
+5. The saved tokens that step 4 left out are taken out of the bill difference in check 6. The baseline lacks them too,
+   so the check still holds. `Result.BaselineCompaction` shows the point, whether this request is the one where the baseline
+   compacted (`Fired`), the cut (`At`) and the tokens left out (`NotBooked`).
+
+**The size of the baseline after its compaction.** The library takes the baseline summary as the same size as the forwarded
+body over the removed span. So the baseline after the cut is the client body less the tokens of the spans in the cut. The
+host does not give a ratio. It is the best estimate the library has: the host's own rewrite is a summary of the same span.
+A host that knows a better size cannot give it today. A larger baseline summary would raise the saving, so the library
+does not take one. The baseline then grows with the same messages as the client body, and
+compacts again when it reaches the point again.
+
+**Forks and the rescue.** A fork does not inherit the cut of its parent: its baseline starts from its own client body, so a
+summary can book again in the fork until the fork's baseline reaches the point. The rescue effect keeps its full value after
+the cut: it credits what the ping read, and the ping read it whatever the baseline holds.
+
+**What the library does not count.** The call that the baseline's client would make to write its summary, and the cold write of
+that summary on the next request, are not counted. The library never sees that call, and a host that could price it has no
+way to tell the library. A baseline that pays them costs more, so a saving against it is larger. Leaving them out can only lower a saving.
+
+**What can only lower a saving.** The cut covers the whole client body of the request on which the baseline reaches the point,
+so a change reported on that very request books nothing. A span that reaches past the cut books nothing. The baseline's
+cold tier is not modeled: the tokens after the cut keep the tier that the client body gives them.
+
+**Example** (accountant#151). Window 1,000,000. A summary at a client body of 900,000 removes 819,800 tokens. That request
+books 819,800 at the cold write tier: the baseline is below the window. The next request, at 950,000, books 819,800 at the read
+tier. The request at 1,000,000 reaches the window: the baseline compacts, the summary books 0, and so does every later
+request, until the baseline (the client body less 819,800) reaches 1,000,000 again, at a client body of 1,819,800.
 
 ## 7. Billing plans
 
