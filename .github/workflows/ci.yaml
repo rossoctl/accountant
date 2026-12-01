@@ -65,3 +65,24 @@ jobs:
         run: go test ./...
       - name: Tidy
         run: go mod tidy -diff
+
+  # host is a nested module too: the shared host runtime (accountant#150), which may import gjson/sjson
+  # to parse a provider's wire bodies. The root job above does not build it.
+  host:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: host
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: host/go.mod
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: Tidy
+        run: go mod tidy -diff
