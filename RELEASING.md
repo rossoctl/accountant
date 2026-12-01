@@ -17,10 +17,13 @@ Go finds a nested module only from a tag that starts with its folder name: `metr
 host must pin a nested module to a commit pseudo-version. Hosts pin tags, never commits. So each
 release has all three tags, with the same version number.
 
-`metrics/go.mod` and `host/go.mod` each require `github.com/rossoctl/accountant v0.0.0` and use
-`replace ... => ../`. Go ignores a `replace` in a dependency. A host must require all three
-modules at the same version. The host's own `require` then wins (MVS picks the highest version),
-and `v0.0.0` is never fetched.
+`metrics/go.mod` requires `github.com/rossoctl/accountant v0.0.0` and uses `replace ... => ../`.
+`host/go.mod` has the same `replace` line, but no `require` yet: nothing in `host/` imports the
+root module today, and `go mod tidy` drops a requirement that nothing uses, so CI's
+`go mod tidy -diff` would fail if one were added now. `host/go.mod` gains the `require` with its
+first package that imports the root module. Go ignores a `replace` in a dependency. A host must
+require all three modules at the same version. The depending host's own `require` then wins (MVS
+picks the highest version), and `v0.0.0` is never fetched.
 
 ## Choose the version
 
@@ -73,6 +76,6 @@ when the nested module's tag is bad.
 
 - `metrics/v0.8.0` did not come from the workflow. A maintainer created it by hand on 2026-11-25, after the fact,
   on commit 52dd9e6 (the commit of `v0.8.0`). Before it, hosts pinned `metrics` to a commit pseudo-version.
-  From the next release, both tags are part of the process.
+  From the next release, the `metrics` tag became part of the process.
 - `host/` was added for accountant#150 (2026-12-01). Its first release follows the same three-tag process
   from the start; there is no pre-`host` history for it to carry.

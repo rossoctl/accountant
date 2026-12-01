@@ -79,6 +79,7 @@ jobs:
             || { echo "::error::Tag $tag is on $have, not on $want. Do not move a published tag. Publish the next PATCH version."; exit 1; }
       - name: The host tag is on the same commit
         run: |
+          git fetch --force --tags origin
           tag="host/$GITHUB_REF_NAME"
           want=$(git rev-parse "$GITHUB_REF_NAME^{commit}")
           if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
