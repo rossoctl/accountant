@@ -545,8 +545,8 @@ func TestAnOlderRequestKeepsTheNewerCut(t *testing.T) {
 }
 
 // A span in the summarized part that added tokens makes the baseline larger, so the next cut fires sooner. The
-// client body is 1650 and the summary took out 780, but a restore of 200 tokens in the same part leaves the
-// baseline at 1070, above the point.
+// client body is 1600 and the summary took out 780, but a restore of 200 tokens in the same part leaves the
+// baseline at 1020, above the point.
 func TestAGrownSpanInTheCutGrowsTheBaseline(t *testing.T) {
 	g := newGrowth(1000, 0)
 	g.msgs, g.fwdSize = []int{800, 50}, []int{800, 50}
