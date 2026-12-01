@@ -196,6 +196,10 @@ difference.)
    becomes `mark_premium`, and `markPayback` becomes `mark_payback`.
 6. **Interaction.** The operations already book `InteractionCaused` (the read). The sink books the difference,
    `Interaction` minus `InteractionCaused`, as `direction=saved` when it is positive and `added` when it is negative.
+   The interaction holds only what no single operator owns (design §6.2). On a rescued request, a span that a change
+   removed on an earlier request, and that the ping never read, is the change's own: it books to `saved.usd` of that
+   operation at the baseline tier (the write price), and not to the interaction. Only a span that the ping did read, and that
+   this request's change removed, is split as before. The net saving does not change: the split moves.
 7. **Component label.** The name is the operator without its prefix (`context-guru.mask` gives `mask`). With
    `WithComponents`, any other name becomes `other`. Without it, the first 64 names are kept and the rest become
    `other`.
