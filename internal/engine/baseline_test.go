@@ -436,3 +436,83 @@ func TestARequestWithNoUsageMakesNoCutAndKeepsTheStoredOne(t *testing.T) {
 		t.Fatalf("a request with no usage dropped the stored cut")
 	}
 }
+
+// A model that the library lists has a default window: a host that passes nothing gets the cap. A host
+// value replaces it, and a model that is not listed keeps the old behavior.
+func TestTheDefaultWindowOfAModelApplies(t *testing.T) {
+	run := func(model string, window, point int) (Result, *Trackers) {
+		ts := NewTrackers()
+		step := func(n int, msgs []blk, fwd []blk, usage Usage, ops ...Operation) Result {
+			r := ts.BeginRequest(RequestMeta{RequestID: "r", Session: "s1", Model: model, At: t0.Add(time.Duration(n) * time.Minute), Window: window, CompactionPoint: point},
+				mk(nil, []blk{b("sys", 100)}, msgs), bps5(sys(0), msg(len(msgs)-1)))
+			for _, o := range ops {
+				r.Add(o)
+			}
+			r.EndRequest(Thread{ID: "main"}, mk(nil, []blk{b("sys", 100)}, fwd), bps5(sys(0), msg(len(fwd)-1)), exact5m)
+			return r.Compute(usage)
+		}
+		// 800k + 50k + 100: below a 1M window; the second request adds 200k and reaches it
+		step(0, []blk{b("m0", 800_000), b("m1", 50_000)}, []blk{b("m0", 20), b("m1", 50_000)}, Usage{CacheWrite: 50_120}, summaryOf(800_000, 20))
+		res := step(1, []blk{b("m0", 800_000), b("m1", 50_000), b("m2", 200_000)}, []blk{b("m0", 20), b("m1", 50_000), b("m2", 200_000)},
+			Usage{CacheRead: 50_120, CacheWrite: 200_000})
+		return res, ts
+	}
+	for _, c := range []struct {
+		name          string
+		model         string
+		window, point int
+		saved         int
+	}{
+		{"listed, default 1M reached", "claude-opus-5-5", 0, 0, 0},
+		{"vendor and date spelling", "us.anthropic.claude-opus-5-5-20251101-v1:0", 0, 0, 0},
+		{"gateway prefix and 1m mark", "aws/claude-opus-5-5[1m]", 0, 0, 0},
+		{"host window replaces the default", "claude-opus-5-5", 2_000_000, 0, 799_980},
+		{"host point replaces the default", "claude-opus-5-5", 0, 2_000_000, 799_980},
+		{"unlisted model, no cap", "claude-future-9", 0, 0, 799_980},
+		{"no model, no cap", "", 0, 0, 799_980},
+		{"200k model", "claude-sonnet-4-5", 0, 0, 0},
+	} {
+		res, _ := run(c.model, c.window, c.point)
+		if got := savedTokens(res); got != c.saved {
+			t.Errorf("%s: saved %d, want %d", c.name, got, c.saved)
+		}
+	}
+}
+
+func summaryOf(before, after int) Operation {
+	return rewrite("sum", "summary", "summary:1", msg(0), before, after)
+}
+
+func TestNormalizeModel(t *testing.T) {
+	for in, want := range map[string]string{
+		"claude-opus-5-5":                      "claude-opus-5-5",
+		"Claude-Opus-5-5[1m]":                  "claude-opus-5-5",
+		"anthropic/claude-sonnet-5-5":          "claude-sonnet-5-5",
+		"us.anthropic.claude-haiku-5-5-v1:0":   "claude-haiku-5-5",
+		"claude-sonnet-4-5-20250929":           "claude-sonnet-4-5",
+		"aws/anthropic.claude-sonnet-4-5-v2:0": "claude-sonnet-4-5",
+	} {
+		if got := normalizeModel(in); got != want {
+			t.Errorf("normalizeModel(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if (RequestMeta{Model: "gpt-5"}).defaultWindow() != 0 || (RequestMeta{Model: "claude-opus-5-5", ModelKey: "claude-future"}).defaultWindow() != 0 {
+		t.Error("an unlisted model, or a ModelKey that is unlisted, must have no default")
+	}
+}
+
+// The listed windows, and the choice for a model with two: the smaller one.
+func TestTheListedDefaultWindows(t *testing.T) {
+	for model, want := range map[string]int{
+		"claude-opus-5-5": 1_000_000, "claude-sonnet-5-5": 1_000_000, "claude-haiku-5-5": 1_000_000,
+		"claude-sonnet-4-5": 200_000, "claude-haiku-4-5": 200_000,
+		"us.anthropic.claude-sonnet-5-5-v1:0": 1_000_000,
+	} {
+		if got := (RequestMeta{Model: model}).compactionPoint(); got != want {
+			t.Errorf("%s: point %d, want %d", model, got, want)
+		}
+	}
+	if got := (RequestMeta{Model: "claude-opus-5-5", Window: 500_000}).compactionPoint(); got != 500_000 {
+		t.Errorf("host window: point %d, want 500000", got)
+	}
+}

@@ -29,9 +29,9 @@ type baselineCut struct {
 	Hash uint64
 }
 
-// compactionPoint is the token count at which the client compacts: the host's CompactionPoint, else its
-// Window. The lower of the two when the host gives both. 0 means no point: the baseline never compacts,
-// as before.
+// compactionPoint is the token count at which the client compacts: what the host gives (CompactionPoint
+// and Window, the lower when it gives both), else the default window of the model (modelwindow.go). 0 means
+// no point: the baseline never compacts, as before.
 func (m RequestMeta) compactionPoint() int {
 	p, w := max(m.CompactionPoint, 0), max(m.Window, 0)
 	switch {
@@ -39,8 +39,10 @@ func (m RequestMeta) compactionPoint() int {
 		return min(p, w)
 	case p > 0:
 		return p
+	case w > 0:
+		return w
 	}
-	return w
+	return m.defaultWindow()
 }
 
 // holds says whether the client body still starts with the messages that the cut summarized.

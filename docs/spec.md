@@ -382,8 +382,9 @@ numbers are not used: those requirements were dropped.
   client cannot send a body above its model's window: it compacts first. Without a limit, a rewrite that removes a large span
   (a summary) would save that span again on every later request. A host gives the limit in `RequestMeta`:
   `Window`, the model's window in tokens, and `CompactionPoint`, the token count at which its client compacts, when that is
-  not the window. When both are set, the lower one applies. When neither is set (0), the baseline never compacts, and
-  no figure changes. The library has no window of its own and does not guess one. When the baseline reaches the point, the
+  not the window. When both are set, the lower one applies, and they replace the default. When the host sets neither, the library
+  uses its default window for the model: a short list of provider windows, with no client fact in it (design §6.9). A model that
+  is not listed has no default, the baseline never compacts, and no figure changes. When the baseline reaches the point, the
   client compacts: the baseline keeps the messages that come after. A span that a rewrite removed from the old messages is not in
   that baseline, so it books no saving, from that request on. The baseline compacts again when it reaches the point again.
   The baseline summary is taken as the same size as the forwarded body over the removed span, so the baseline is the client

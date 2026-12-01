@@ -2057,9 +2057,14 @@ request, long after the client would have compacted (accountant#151).
 | `Window` | The model's context window, in tokens. |
 | `CompactionPoint` | The token count at which the client compacts its own body, when that is not the window (for example, a client that compacts at 95% of the window). |
 
-The point is the lower of the two when both are above 0, the one that is above 0 when only one is, and none when both are 0 or
-negative. With no point, nothing in this section applies, and every figure is as before. The library has no window table. A
-host that wants this limit passes the window of the request's model.
+The point is the lower of the two when both are above 0, and the one that is above 0 when only one is. A value of the host replaces
+the default. When both are 0 or negative, the point is the **default window** of the request's model. The library keeps a short
+table of provider windows (`modelwindow.go`). It holds the model's window only, never the point at which some client compacts:
+that is the host's to give in `CompactionPoint`. The table matches one whole normalized id (lower case, no `[1m]` mark, no gateway or
+vendor prefix, no Bedrock version, no date) and never a prefix. It lists claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5 at
+1,000,000, and claude-sonnet-4-5 and claude-haiku-4-5 at 200,000. A model with a 200k window and a larger one behind a flag is listed
+at 200k: the smaller value can only lower a saving. A host that runs the larger window passes it in `Window`. No OpenAI model is
+listed. A model that is not listed has no point, nothing in this section applies, and every figure is as before.
 
 **The rule.**
 
