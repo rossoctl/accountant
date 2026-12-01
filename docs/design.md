@@ -2061,7 +2061,7 @@ The point is the lower of the two when both are above 0, and the one that is abo
 the default. When both are 0 or negative, the point is the **default window** of the request's model. The library keeps a short
 table of provider windows (`modelwindow.go`). It holds the model's window only, never the point at which some client compacts:
 that is the host's to give in `CompactionPoint`. The table matches one whole normalized id (lower case, no `[1m]` mark, no gateway or
-vendor prefix, no Bedrock version, no date) and never a prefix. It lists claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5 at
+vendor prefix, no Bedrock version, no date) and never a prefix. It lists claude-opus-5, claude-sonnet-5, claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5 at
 1,000,000, and claude-opus-4-5, claude-sonnet-4-5 and claude-haiku-4-5 at 200,000. A model with a 200k window and a larger one behind a flag is listed
 at 200k: the smaller value can only lower a saving. A host that runs the larger window passes it in `Window`. No OpenAI model is
 listed. A model that is not listed has no point, nothing in this section applies, and every figure is as before.

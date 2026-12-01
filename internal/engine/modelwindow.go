@@ -16,10 +16,11 @@ import (
 // value compacts the baseline sooner, and that can only lower a saving (R45). A host that runs the larger
 // window passes it in RequestMeta.Window.
 //
-// Source: the providers' model documentation, the same values as the pinned list of the hosts that use the
-// accountant. No OpenAI model is listed: their windows have a separate input limit and a price line (design
+// Source: the providers' model documentation. The values were confirmed by the owner, 2026-12-01. No OpenAI model is listed: their windows have a separate input limit and a price line (design
 // §6.2), and a wrong window would be a wrong cap.
 var defaultWindows = map[string]int{
+	"claude-opus-5":     1_000_000,
+	"claude-sonnet-5":   1_000_000,
 	"claude-opus-5-5":   1_000_000,
 	"claude-sonnet-5-5": 1_000_000,
 	"claude-haiku-5-5":  1_000_000,

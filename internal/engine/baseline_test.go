@@ -507,7 +507,7 @@ func TestNormalizeModel(t *testing.T) {
 // The listed windows, and the choice for a model with two: the smaller one.
 func TestTheListedDefaultWindows(t *testing.T) {
 	for model, want := range map[string]int{
-		"claude-opus-5-5": 1_000_000, "claude-sonnet-5-5": 1_000_000, "claude-haiku-5-5": 1_000_000,
+		"claude-opus-5": 1_000_000, "claude-sonnet-5": 1_000_000, "claude-opus-5-5": 1_000_000, "claude-sonnet-5-5": 1_000_000, "claude-haiku-5-5": 1_000_000,
 		"claude-opus-4-5": 200_000, "claude-sonnet-4-5": 200_000, "claude-haiku-4-5": 200_000,
 		"us.anthropic.claude-sonnet-5-5-v1:0": 1_000_000,
 	} {
@@ -555,6 +555,6 @@ func TestAGrownSpanInTheCutGrowsTheBaseline(t *testing.T) {
 	g.fwdSize[1] = 250
 	res := g.next(600, 600, rewrite("restore", "restore", "restore:1", msg(1), 50, 250))
 	if rec := res.BaselineCompaction; rec == nil || !rec.Fired {
-		t.Fatalf("record %+v, want the baseline at 1070 to fire", rec)
+		t.Fatalf("record %+v, want the baseline at 1020 to fire", rec)
 	}
 }
