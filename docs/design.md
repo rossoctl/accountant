@@ -133,7 +133,8 @@ type Operation struct {
     Kind      Kind   // rewrite | spend | setting. There is no kind for a cache effect: only the library finds one (§4.4).
                      // setting: a request parameter that changes the cost or the cache and that the body does not show (§4.2)
 
-    Operator  string // "context-guru.mask", "tool-prune"; the first part is set by the framework
+    Operator  string // "context-guru.mask", "tool-prune"; the first part is set by the framework --
+                     // or, for a ping's own spend, PingOperator, which the library sets itself
 
     DryRun    bool // set by the framework: computed but not sent (R12)
 

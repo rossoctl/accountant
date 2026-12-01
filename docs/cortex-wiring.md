@@ -540,18 +540,25 @@ How the proxy books what passes:
   `LifetimeMinimum` when it knows the provider. With `LifetimeExact`, `TTL` is 1h only when every breakpoint
   asks for 1h. When the usage shows that a 1h ask was billed as
   5m, the proxy calls `LowerTTL(5m)` before `Compute` (#919). A store of at most 8192 entries remembers
-  each thread's billed tier (#1078). The rule (`accrec.BilledTTL`):
-  1. A response that wrote to the cache bills its tier on the tokens it wrote: 1h only when all of them are 1h
-     (`CacheWrite1h` = `CacheWrite`; check 8 refuses a larger `CacheWrite1h`). The thread remembers that tier.
-     This step needs a host that fills `CacheWrite1h` from the bill. For a host that never fills it, every write
-     looks like 5m.
+  each thread's billed tier (#1078). The rule is `accountant.HeadLifetimeOneHour` (added for cortex#2259;
+  `accrec.BilledTTL` calls it too, as `keepalive.HeadLifetimeOneHour` before the move):
+  1. A response that wrote to the cache bills its HEAD at the tier of the HEAD's breakpoint: 1h as soon as
+     any of the write is 1h (`CacheWrite1h > 0`), not only when all of it is (`CacheWrite1h` = `CacheWrite`;
+     that stricter test is `keepalive.BilledOneHour`, a different, same-named function the library does not
+     export, used only for dashboard reporting — check 8 still refuses a `CacheWrite1h` larger than
+     `CacheWrite`, which is a different check). A write is sequential: breakpoints apply from the start of
+     the context, so a write that mixes a 1h breakpoint with a 5m one still has a 1h head, the part the next
+     request reads first. The thread remembers that tier. This step needs a host that fills `CacheWrite1h`
+     from the bill. For a host that never fills it, every write looks like 5m.
   2. A response that wrote nothing keeps the thread's last billed tier. Without this step, the read-only turn
      after a downgraded write is priced at 1h again, and a `rescue` on it is too high.
   3. A thread with no write yet keeps the asked tier.
 
   **Cortex** applies the same rule in `Host.Compute` (`core/accounting/host.go`, `billedOneHour`, cortex#2142).
   It keeps the tier in its per-thread `threadBilling` entry, with the 10,000-thread bound, and counts each
-  lowered request in `llm.cache.ttl_downgrades`. Neither host saves the tier in a snapshot.
+  lowered request in `llm.cache.ttl_downgrades`. `billedOneHour` copied the stricter, wrong test above a
+  mixed write for a time (cortex#2259): it lowered a 1h head to 5m where this rule keeps it. Fixed in
+  rossoctl/cortex#2260, which switched it to this section's rule. Neither host saves the tier in a snapshot.
 - **Compaction (R55).** `RequestMeta.Compaction` is `CompactionUnknown` after a compaction that the
   proxy found by phrase match. Otherwise it is empty (`proxy/agentcompaction.go`).
 - **Billing.** The proxy sets `Billing{Mode: BillingAPI}` on every request. It does not tell a
