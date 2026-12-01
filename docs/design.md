@@ -1528,23 +1528,55 @@ at the tier of the client request. A saving that crosses the threshold is marked
 the size of the rate step on the forwarded tokens is not in the saving. That is an understatement,
 the safe direction.
 
-**The interaction.** On a rescued request, the content changes are priced in the hot state (rule
-above). Without the ping they would have been priced cold, which is worth more. The difference is
-neither the ping's nor the content changes' alone. The library reports it as
-`Result.Interaction`, attributed to nobody, so the request total still equals the bill without
-the context operations minus the bill with them.
+**The rescued request.** The client body, with no ping, would have expired. It would have written every
+token of the request cold. So on a rescued request, a span that a content change removed is worth the
+write price against that baseline. Two things can have kept a removed span out of the bill:
 
-**What v0 reports.** With no client breakpoint there is no write tier, so `Interaction` is empty. `Interaction` is the tokens of a saved span that the client body would have
+- **The ping never read the span.** The change was already applied on the previous request. The ping replays
+  that request's forwarded body, which lacks the span. Only the change removed it. The change books the span at
+  the **baseline tier**, the write tier at the entry's TTL. No interaction is left. (accountant#152) A host that reports the
+  same change again on every request, with the same `ChangeID`, is in this case too, whatever sizes the new report has: the
+  whole span is the change's own, and only the split moves. A change that was in observe mode on the previous request is not:
+  it removed nothing then.
+- **The ping did read the span.** This request is the first to apply the change (or the first to enforce a change
+  that was in observe mode). The body that the ping replayed still held the span. Either the ping alone or the change alone would have avoided the cold write,
+  so neither owns the difference.
+
+The rescue effect credits only what the ping read, as before: the smaller of the tokens up to the ping's extent
+and the tokens that the request read (R54). A span that the ping never read is not in it.
+
+**The interaction.** In the second case the change books the span at the read tier, the hot state. Without the
+ping it would have been priced cold, which is worth more. The difference is neither the ping's nor the change's
+alone. The library reports it as `Result.Interaction`, attributed to nobody. In both cases the request total
+equals the bill without the context operations minus the bill with them: only the split between the operators and
+the interaction moves.
+
+**What the library reports.** With no client breakpoint there is no write tier, so `Interaction` is empty. `Interaction` is the tokens of a saved span that the client body would have
 written cold. `Result.InteractionCaused` is the same tokens at the read tier, as the operation
 books them. The host prices `Interaction` minus `InteractionCaused`: for 1,201 tokens on Sonnet,
 1,201 × (3.75 − 0.30)/Mtok = $0.00414. Both are zero unless all of these hold:
 
 - the request has a `rescue` effect, and no `SharedWarm` (R54);
 - the span is a non-`DryRun` `rewrite` that saved tokens;
-- the span is at or before the ping's extent, and the operation books it at the read tier.
+- the span is at or before the ping's extent, and the operation would book it at the read tier;
+- the ping read the span: the change is not applied on the previous request (a reported change, or one
+  enforced after observe mode). A change that was applied on the previous request books the span at the
+  write tier and adds no interaction.
 
-**The limit.** Any other case adds zero: a span after the ping's extent, a span after B\*, and a
-rescue that is a TTL leg. A doubtful figure may only lower a saving (R45), so the library does not
+**Example** (accountant#152). Opus, 5-minute cache. A summary removed 819,794 tokens on the previous request. A
+ping kept the summarized prompt (191,259 tokens) warm. The request after the idle gap books:
+
+| Part | Before | After |
+|---|---|---|
+| Summary: the removed span | $0.12 (read price) | $3.1 (baseline write price) |
+| Rescue: what the ping read, 191,259 tokens | $0.70 | $0.70 |
+| Interaction | $2.99 | 0 |
+| Total | $3.81 | $3.81 |
+
+(The rates are 0.15 for a read and 3.8 for a write, per million tokens.)
+
+**The limit.** Any other case adds zero interaction: a span after the ping's extent, a span after B\*, a span that the
+ping never read, and a rescue that is a TTL leg. A doubtful figure may only lower a saving (R45), so the library does not
 guess. The figure is then too low, the safe direction. Conservation (check 6) counts tokens across
 tiers, so it does not see the difference ([spec Q1](spec.md#q1)).
 

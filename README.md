@@ -87,7 +87,9 @@ Not implemented yet. `Compute` adds no figure for these, and a zero there is not
 
 - `Result.Interaction` beyond the exact case of design §6.2. `Compute` sets it only on a rescued request
   with a client breakpoint and no `SharedWarm`, for a saved span at or before the ping's extent that the
-  operations book at the read tier. Any other case adds zero.
+  operations book at the read tier, when the ping read the span (the change is new on this request). A change
+  that was applied on the previous request books its removed span at the baseline tier, with no interaction.
+  Any other case adds zero.
 - The 20-block lookback (design §5.1), and the long-context tier.
 - A `MessageSplice` for whole tools or system blocks. A splice moves message positions only (design §4.3).
 

@@ -93,7 +93,8 @@
 // recover from a panic: it leaves the ThreadState unchanged, and the host wraps the call to fail open.
 //
 //   - Result.Interaction beyond the exact case (§6.2). Compute reports it only for a saved span at or
-//     before the ping's extent that the ops book at the read tier. Any other case adds zero.
+//     before the ping's extent that the ops book at the read tier, and that the ping read (the change is new
+//     on this request). A change applied on the previous request books its span at the write tier. Any other case adds zero.
 //   - Checks 2 (order) and 5 (attribution) of §6.5 are reserved numbers, not checks. Attribution holds by
 //     construction: a break only takes the ChangeID of an operation of the same request.
 //   - The 20-block lookback (§5.1), and the long-context tier.

@@ -2389,10 +2389,19 @@ func (c *calcState) price(res *Result) {
 					from := c.clientSide(k, sp.from)
 					var got TierTokens
 					c.addTier(&got, c.client, false, mustFlat(c.client, from), c.bstar, c.clientBPs, d)
-					p.Saved = p.Saved.Add(got)
-					if !it.op.DryRun {
-						c.interaction(res, from, d)
+					if !it.op.DryRun && c.rescuedSpan(res, from, d) {
+						if c.pingNeverSaw(it) {
+							// the ping replayed a body that already lacked the span: it read none of it. The baseline
+							// had no entry for it (the client body expired), so it is priced at the baseline's write tier
+							got = TierTokens{}
+							addWrite(&got, ttlName(c.r.facts.TTL), d)
+						} else {
+							// the ping read the span and the change removed it: both own it, so nobody does
+							addWrite(&res.Interaction, ttlName(c.r.facts.TTL), d)
+							res.InteractionCaused.CacheRead += d
+						}
 					}
+					p.Saved = p.Saved.Add(got)
 				} else if d < 0 {
 					fp, _ := c.fwdSide(k, sp.from)
 					if sp.before.Bytes == 0 && it.op.MessageSplice != nil {
@@ -2475,18 +2484,16 @@ func (c *calcState) leaveOutOfConservation(k int, it *item) {
 	}
 }
 
-// interaction adds the tokens of a saved span that the rescue turned from write into read (§6.2).
-// Without the ping the span would have been written cold; with it the span is saved at the read
-// tier. The difference is neither the ping's nor the operator's, so it is attributed to nobody.
-// Only the exact case is counted, and anything doubtful is left out (R45): the request is rescued,
-// no sibling kept the entry warm, the span is at or before the ping's extent, and the span is
-// priced at the read tier.
-func (c *calcState) interaction(res *Result, from Position, d int) {
-	if len(c.clientBPs) == 0 { // no breakpoint, no write tier: the interaction is write -> read, so none (§6.2)
-		return
+// rescuedSpan says whether a saved span of d tokens at from is the exact case of a rescue (§6.2): the
+// request is rescued, no sibling kept the entry warm, the span is at or before the ping's extent, and the
+// span is priced at the read tier. A client body that no ping kept would have expired, so the client body
+// would have written the span cold. Only the exact case is counted, and anything doubtful is left out (R45).
+func (c *calcState) rescuedSpan(res *Result, from Position, d int) bool {
+	if len(c.clientBPs) == 0 { // no breakpoint, no write tier: the baseline writes nothing (§6.2)
+		return false
 	}
 	if !c.pingHot || c.r.facts.SharedWarm != nil || c.pingRead() == nil || c.usage.CacheRead <= 0 {
-		return
+		return false
 	}
 	rescued := false
 	for _, e := range res.CacheEffects {
@@ -2494,15 +2501,27 @@ func (c *calcState) interaction(res *Result, from Position, d int) {
 	}
 	flat := mustFlat(c.client, from)
 	if !rescued || flat > mustFlat(c.client, c.fwdToClient(*c.pingRead())) {
-		return
+		return false
 	}
 	var t TierTokens
 	c.addTier(&t, c.client, false, flat, c.bstar, c.clientBPs, d)
-	if t.CacheRead != d {
-		return
+	return t.CacheRead == d
+}
+
+// pingNeverSaw says whether the ping could not have read the span that item it removed: an earlier request
+// already applied the change, and the ping replays the forwarded body of that request, which lacks the span. That
+// holds for a change that is active, and for a change that the host reports again with the ChangeID of an
+// applied one (the item is then a report, and EndRequest stored it over the active copy). A re-report is read
+// as the earlier application whatever its sizes are: the whole span is the change's own. This moves only the
+// split between the change and the interaction, never the total. A change that this request is the first to
+// apply, and a change that was in observe mode on the earlier request (Request.observed), was in the body that
+// the ping read. Doubt keeps the answer false: the span then stays an overlap (§6.2).
+func (c *calcState) pingNeverSaw(it *item) bool {
+	if it.op.DryRun || c.s.PrevPrint == nil || (!it.active && c.r.observed[it.op.ChangeID]) {
+		return false
 	}
-	addWrite(&res.Interaction, ttlName(c.r.facts.TTL), d)
-	res.InteractionCaused.CacheRead += d
+	first, ok := c.s.FirstApplied[it.op.ChangeID]
+	return ok && first >= 1 && first <= c.s.Requests
 }
 
 // conservation is check 6 (§6.5), in tokens: the tokens the client body would have billed, less the

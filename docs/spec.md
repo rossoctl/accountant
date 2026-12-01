@@ -337,7 +337,8 @@ numbers are not used: those requirements were dropped.
   its own change, in pipeline order.
 - <a id="r51"></a>**R51.** The saving or cost of a request can be attributed to each context operator. The result
   gives tokens per tier for each context operator (R27, R29), and the sum over the context operators and
-  the items attributed to nobody (a cache break with no plugin cause, R31, and the interaction, [§6.2](design.md#62-tier-rule))
+  the items attributed to nobody (a cache break with no plugin cause, R31, and the interaction, [§6.2](design.md#62-tier-rule),
+  which holds only what no single context operator owns)
   equals the request total. A context operation that is applied again on a later request keeps its
   context operator, so its saving stays with the same plugin.
 - <a id="r57"></a>**R57.** A host does not book a saving that the library says is wrong. `Withhold` names the first
@@ -509,8 +510,10 @@ Where a question has test cases, a host that compares them with its own code mar
 - <a id="q1"></a>**Q1. The interaction on a rescued request ([§6.2](design.md#62-tier-rule)).** It is attributed to nobody. An alternative is
    to give it to the keep-alive window, because the window caused the state. That would make the
    keep-alive figure larger on every request with large reductions. A decision is needed before the
-   test cases are frozen. v0 reports the interaction only for a saved span at or before the ping's
-   extent, booked at the read tier ([design §6.2](design.md#62-tier-rule)). Other cases add zero, the safe direction (R45).
+   test cases are frozen. The library reports the interaction only for a saved span at or before the ping's
+   extent, booked at the read tier, that the ping read: a change that this request is the first to apply
+   ([design §6.2](design.md#62-tier-rule)). A span that a change removed on an earlier request, and that the ping never read, is the
+   change's own: it books the baseline tier (accountant#152). Other cases add zero, the safe direction (R45).
 
 - <a id="q2"></a>**Q2. Usage-limit weights.** The provider publishes no weights for each tier, so the defaults ([§7.1](design.md#71-billing-plans))
    are the API rate ratios, an estimate. It is not verified whether a subscription response carries
