@@ -178,7 +178,11 @@ type Request struct {
 	breakpoints []Breakpoint
 	facts       EntryFacts
 	start       ThreadState // the thread's state when EndRequest ran; start.Version is the lock
-	ended       bool
+	// observed holds the ChangeID of each change that was active in observe mode (DryRun) and that a report of this
+	// request replaced: EndRequest stores the report over it, so only this record shows that the earlier request
+	// did not apply the change. Set by EndRequest.
+	observed map[string]bool
+	ended    bool
 }
 
 // BeginRequest opens a record that belongs to no thread yet: the thread is known only at the end of
@@ -275,6 +279,7 @@ func (r *Request) withReported(s ThreadState) ([]Operation, bool) {
 			reported[op.ChangeID] = true
 		}
 	}
+	r.observed = nil
 	if len(reported) == 0 {
 		return nil, false
 	}
@@ -282,6 +287,11 @@ func (r *Request) withReported(s ThreadState) ([]Operation, bool) {
 	for _, op := range s.Active {
 		if !reported[op.ChangeID] {
 			out = append(out, op)
+		} else if op.DryRun {
+			if r.observed == nil {
+				r.observed = map[string]bool{}
+			}
+			r.observed[op.ChangeID] = true
 		}
 	}
 	for _, op := range r.newCalc(s, r.items(s), Usage{}).activeOps() {

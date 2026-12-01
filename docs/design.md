@@ -1534,7 +1534,10 @@ write price against that baseline. Two things can have kept a removed span out o
 
 - **The ping never read the span.** The change was already applied on the previous request. The ping replays
   that request's forwarded body, which lacks the span. Only the change removed it. The change books the span at
-  the **baseline tier**, the write tier at the entry's TTL. No interaction is left. (accountant#152)
+  the **baseline tier**, the write tier at the entry's TTL. No interaction is left. (accountant#152) A host that reports the
+  same change again on every request, with the same `ChangeID`, is in this case too, whatever sizes the new report has: the
+  whole span is the change's own, and only the split moves. A change that was in observe mode on the previous request is not:
+  it removed nothing then.
 - **The ping did read the span.** This request is the first to apply the change (or the first to enforce a change
   that was in observe mode). The body that the ping replayed still held the span. Either the ping alone or the change alone would have avoided the cold write,
   so neither owns the difference.

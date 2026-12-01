@@ -43,7 +43,7 @@ func closeUSD(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 // issue152 is the example of the issue. A summary removed 819,794 tokens on the earlier request, and a
 // ping kept the summarized prompt (191,259 tokens) warm. The request that follows reads it, and the client
 // body would have written everything cold. The summary is active (replayed): the ping never read the span.
-func issue152() (Result, int) {
+func issue152(reReport bool) (Result, int) {
 	sysB := []blk{b("sys", 10_000)}
 	client := mk(nil, sysB, []blk{b("m0", 919_794), b("m1", 81_259), b("m2", 500)})
 	fwd := mk(nil, sysB, []blk{b("m0", 100_000), b("m1", 81_259), b("m2", 500)})
@@ -55,18 +55,31 @@ func issue152() (Result, int) {
 	bps := bps5(sys(0), msg(1))
 	req{at: t0.Add(20 * time.Minute), client: client1, clientBPs: bps, facts: f, fwd: fwd1,
 		ops: []Operation{rewrite("sum", "summary", "summary:1", msg(0), 919_794, 100_000)}, usage: Usage{CacheWrite: 191_259}}.run(ts)
-	res := req{at: t0.Add(28 * time.Minute), client: client, clientBPs: bps5(sys(0), msg(2)), facts: f, fwd: fwd,
-		usage: Usage{CacheRead: 191_259, CacheWrite: 500}}.run(ts)
-	return res, 10_000 + 919_794 + 81_259 + 500
+	second := req{at: t0.Add(28 * time.Minute), client: client, clientBPs: bps5(sys(0), msg(2)), facts: f, fwd: fwd,
+		usage: Usage{CacheRead: 191_259, CacheWrite: 500}}
+	if reReport { // a host that reports its summary again on every request, under the same ChangeID
+		second.ops = []Operation{rewrite("sum2", "summary", "summary:1", msg(0), 919_794, 100_000)}
+	}
+	return second.run(ts), 10_000 + 919_794 + 81_259 + 500
 }
 
 // The example of accountant#152. Before: the rewrite booked $0.12 (the removed span at the read price), the
 // rescue $0.70 and the interaction $2.99. After: the rewrite books the removed span at the price that the
 // client body would have paid, the cold write, and the interaction is 0. The total does not change.
 func TestARescuedSummaryOwnsItsRemovedSpanAtTheBaselineTier(t *testing.T) {
-	res, clientTokens := issue152()
+	for _, reReport := range []bool{false, true} {
+		checkIssue152(t, reReport)
+	}
+}
+
+func checkIssue152(t *testing.T, reReport bool) {
+	res, clientTokens := issue152(reReport)
 	noChecks(t, res)
-	p := findOp(t, res, "active:summary:1")
+	id := "active:summary:1"
+	if reReport {
+		id = "sum2"
+	}
+	p := findOp(t, res, id)
 	if p.Saved != (TierTokens{CacheWrite5m: 819_794}) {
 		t.Fatalf("summary saved %+v, want 819,794 at the write tier", p.Saved)
 	}
@@ -186,5 +199,50 @@ func TestTheSplitMovesButTheTotalDoesNot(t *testing.T) {
 	}
 	if !closeUSD(b.interaction, 0) || closeUSD(a.interaction, 0) {
 		t.Fatalf("interaction: reported %.6f, replayed %.6f, want only the reported case to keep it", a.interaction, b.interaction)
+	}
+}
+
+// The trace of the review: a change applied on request 1, a ping, and request 2 is rescued and reports the same
+// change again under the same ChangeID. The re-report is the earlier application, so the ping never read the
+// span: 1,201 at the write tier and no interaction.
+func TestAReportedAgainChangeOnARescuedRequestOwnsItsSpan(t *testing.T) {
+	c := exactInteraction()
+	c.reports = true
+	sysB := []blk{b("sys", 1255)}
+	client := mk(nil, sysB, []blk{b("m0", 1214), b("m1", 100)})
+	fwd := mk(nil, sysB, []blk{b("m0", 13), b("m1", 100)})
+	ts := NewTrackers()
+	req{at: t0.Add(20 * time.Minute), client: client, clientBPs: c.bps, facts: c.facts, fwd: fwd, ops: []Operation{c.op}, usage: Usage{CacheWrite: 1368}}.run(ts)
+	again := c.op
+	again.ID = "op2"
+	res := req{at: t0.Add(28 * time.Minute), client: client, clientBPs: c.bps, facts: c.facts, fwd: fwd, ops: []Operation{again}, usage: Usage{CacheRead: 1368}}.run(ts)
+	noChecks(t, res)
+	if p := findOp(t, res, "op2"); p.Saved != (TierTokens{CacheWrite5m: 1201}) {
+		t.Fatalf("re-reported mask saved %+v, want 1201 at the write tier", p.Saved)
+	}
+	wantNoInteraction(t, res)
+}
+
+// A re-report with other sizes is read as the earlier application too: the whole span is the change's own. Only
+// the split moves, and the total is the bill difference.
+func TestAReReportWithOtherSizesIsTheChangesOwnWholeSpan(t *testing.T) {
+	c := exactInteraction()
+	sysB := []blk{b("sys", 1255)}
+	client := mk(nil, sysB, []blk{b("m0", 1214), b("m1", 100)})
+	fwd1 := mk(nil, sysB, []blk{b("m0", 13), b("m1", 100)})
+	fwd2 := mk(nil, sysB, []blk{b("m0", 3), b("m1", 100)})
+	ts := NewTrackers()
+	req{at: t0.Add(20 * time.Minute), client: client, clientBPs: c.bps, facts: c.facts, fwd: fwd1, ops: []Operation{c.op}, usage: Usage{CacheWrite: 1368}}.run(ts)
+	more := rewrite("op2", "mask", "mask:1", msg(0), 1214, 3)
+	res := req{at: t0.Add(28 * time.Minute), client: client, clientBPs: c.bps, facts: c.facts, fwd: fwd2, ops: []Operation{more},
+		usage: Usage{CacheRead: 1255, CacheWrite: 103}}.run(ts)
+	noChecks(t, res)
+	if p := findOp(t, res, "op2"); p.Saved != (TierTokens{CacheWrite5m: 1211}) {
+		t.Fatalf("re-reported mask saved %+v, want 1211 at the write tier", p.Saved)
+	}
+	wantNoInteraction(t, res)
+	got := partsOf(res)
+	if want := 2569*rateWrite/1e6 - (1255*rateRead+103*rateWrite)/1e6; !closeUSD(got.total, want) {
+		t.Fatalf("total %.6f, want the bill difference %.6f", got.total, want)
 	}
 }

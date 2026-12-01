@@ -2508,12 +2508,16 @@ func (c *calcState) rescuedSpan(res *Result, from Position, d int) bool {
 	return t.CacheRead == d
 }
 
-// pingNeverSaw says whether the ping could not have read the span that item it removed: the change was
-// already applied on the previous request, and the ping replays that request's forwarded body, which lacks
-// the span. A change that this request is the first to apply, and a change in observe mode, was in the body
-// that the ping read. Doubt keeps the answer false: the span then stays an overlap (§6.2).
+// pingNeverSaw says whether the ping could not have read the span that item it removed: an earlier request
+// already applied the change, and the ping replays the forwarded body of that request, which lacks the span. That
+// holds for a change that is active, and for a change that the host reports again with the ChangeID of an
+// applied one (the item is then a report, and EndRequest stored it over the active copy). A re-report is read
+// as the earlier application whatever its sizes are: the whole span is the change's own. This moves only the
+// split between the change and the interaction, never the total. A change that this request is the first to
+// apply, and a change that was in observe mode on the earlier request (Request.observed), was in the body that
+// the ping read. Doubt keeps the answer false: the span then stays an overlap (§6.2).
 func (c *calcState) pingNeverSaw(it *item) bool {
-	if !it.active || it.op.DryRun || c.s.PrevPrint == nil {
+	if it.op.DryRun || c.s.PrevPrint == nil || (!it.active && c.r.observed[it.op.ChangeID]) {
 		return false
 	}
 	first, ok := c.s.FirstApplied[it.op.ChangeID]
