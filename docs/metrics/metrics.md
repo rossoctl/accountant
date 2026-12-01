@@ -108,11 +108,12 @@ A host adds one method to its `Pricer`:
 
 ## The compaction point of the baseline
 
-A host that sets `RequestMeta.Window` or `CompactionPoint` (spec R58) gets a baseline that stops at that point. The sink
+A baseline stops at a compaction point (spec R58): the host's `RequestMeta.Window` or `CompactionPoint`, else the default window of a
+listed model (design §6.9). The sink
 does nothing new. It maps the figure as before, and the figure holds less saving once the baseline has compacted: a span that
 a rewrite removed from the old messages books 0 in `saved.tokens`, `saved.usd` and `interaction.usd`. The size without the
 operations (the `SizedPricer` side) is the billed size plus the saved tokens that were booked, so it is the size of the
-compacted baseline. A host that sets neither gets the same figures as before.
+compacted baseline. A host that sets neither, with a model that is not listed, gets the same figures as before.
 
 ## Counters
 

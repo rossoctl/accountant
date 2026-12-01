@@ -59,11 +59,10 @@ func (c *calcState) inCut(k int, sp span) bool {
 	return f >= c.client.Start[2] && f <= c.cutAt
 }
 
-// cutDrop is the tokens, by the ratio, that the spans at or before cut took out of the client body.
-func (c *calcState) cutDrop(cut int) int {
-	saved := c.cutAt
-	c.cutAt = cut
-	defer func() { c.cutAt = saved }()
+// cutDrop is the net tokens, by the ratio, that the spans at or before the cut took out of the client body. A
+// span that added tokens counts as a negative drop, so the baseline grows with it: that fires the next cut sooner,
+// and a cut that fires sooner can only lower a saving. The total is never below 0.
+func (c *calcState) cutDrop() int {
 	n := 0
 	for k, it := range c.items {
 		if it.ended || it.bad != "" || it.op.Kind != KindRewrite || it.op.DryRun {
@@ -71,11 +70,11 @@ func (c *calcState) cutDrop(cut int) int {
 		}
 		for _, sp := range it.spans {
 			if c.inCut(k, sp) {
-				n += max(c.spanDrop(k, sp), 0)
+				n += c.spanDrop(k, sp)
 			}
 		}
 	}
-	return n
+	return max(n, 0)
 }
 
 // spanDrop is the ratio's figure for the tokens a span removed: before less after.
@@ -90,21 +89,21 @@ func (c *calcState) spanDrop(k int, sp span) int {
 func (c *calcState) baselineCompaction() {
 	c.cutAt = -1
 	c.cutPoint = c.r.meta.compactionPoint()
-	if c.cutPoint <= 0 || !c.s.baselineCut.holds(c.client) {
-		c.s.baselineCut = nil
-	} else {
+	// c.s is never changed here: nextState restores its cut for an out-of-order request.
+	if c.cutPoint > 0 && c.s.baselineCut.holds(c.client) {
 		c.cutAt = c.s.baselineCut.At
 	}
 	last := len(c.client.Pos) - 1
 	if c.cutPoint <= 0 || c.skipsPricing() || last < c.client.Start[2] {
 		return
 	}
-	if c.ratio.upTo(c.client, last)-c.cutDrop(c.cutAt) >= c.cutPoint {
+	if c.ratio.upTo(c.client, last)-c.cutDrop() >= c.cutPoint {
 		c.cutAt, c.cutFired = last, true
 	}
 }
 
-// record sets the Result's record of the baseline compaction, when a point applies.
+// recordCut sets the Result's record of the baseline compaction, when a point applies. A request that is not
+// priced gets it too, with the stored cut, Fired false and NotBooked 0.
 func (c *calcState) recordCut(res *Result) {
 	if c.cutPoint <= 0 {
 		return

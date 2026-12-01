@@ -2062,7 +2062,7 @@ the default. When both are 0 or negative, the point is the **default window** of
 table of provider windows (`modelwindow.go`). It holds the model's window only, never the point at which some client compacts:
 that is the host's to give in `CompactionPoint`. The table matches one whole normalized id (lower case, no `[1m]` mark, no gateway or
 vendor prefix, no Bedrock version, no date) and never a prefix. It lists claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5 at
-1,000,000, and claude-sonnet-4-5 and claude-haiku-4-5 at 200,000. A model with a 200k window and a larger one behind a flag is listed
+1,000,000, and claude-opus-4-5, claude-sonnet-4-5 and claude-haiku-4-5 at 200,000. A model with a 200k window and a larger one behind a flag is listed
 at 200k: the smaller value can only lower a saving. A host that runs the larger window passes it in `Window`. No OpenAI model is
 listed. A model that is not listed has no point, nothing in this section applies, and every figure is as before.
 
@@ -2089,6 +2089,10 @@ host does not give a ratio. It is the best estimate the library has: the host's 
 A host that knows a better size cannot give it today. A larger baseline summary would raise the saving, so the library
 does not take one. The baseline then grows with the same messages as the client body, and
 compacts again when it reaches the point again.
+
+**Forks and the rescue.** A fork does not inherit the cut of its parent: its baseline starts from its own client body, so a
+summary can book again in the fork until the fork's baseline reaches the point. The rescue effect keeps its full value after
+the cut: it credits what the ping read, and the ping read it whatever the baseline holds.
 
 **What the library does not count.** The call that the baseline's client would make to write its summary, and the cold write of
 that summary on the next request, are not counted. The library never sees that call, and a host that could price it has no

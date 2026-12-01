@@ -22,7 +22,9 @@ type Result struct {
 	// changes no figure.
 	Compaction *CompactionRecord
 	// BaselineCompaction says how the compaction point of the baseline applied to this request (R58). nil
-	// when the host gave no RequestMeta.Window and no CompactionPoint, or when the request was not priced.
+	// when no point applies: the host gave no RequestMeta.Window and no CompactionPoint, and the model has no
+	// default window. It is set on a request that is not priced too, with the stored cut, Fired false and
+	// NotBooked 0.
 	BaselineCompaction *BaselineCompaction
 	// StorageTokens is the tokens this request wrote into a cache that the provider bills by storage
 	// (Provider.StorageBilled). 0 when storage is not billed or nothing was priced. The host prices
@@ -67,7 +69,7 @@ type CompactionRecord struct {
 // BaselineCompaction is the record of the baseline's compaction point on one request (R58).
 type BaselineCompaction struct {
 	// Point is the compaction point in tokens that applied: the lower of the host's CompactionPoint and
-	// Window, whichever the host gave.
+	// Window, whichever the host gave, else the default window of the model.
 	Point int
 	// Fired is true on the request where the baseline reached the point and compacted.
 	Fired bool

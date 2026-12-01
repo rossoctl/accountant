@@ -9,15 +9,14 @@ import (
 // shrinks (a summary): every request forwards it at its short size once the rewrite is reported. The
 // tests bill one token per byte (helpers_test.go).
 type growth struct {
-	ts       *Trackers
-	sys      int
-	msgs     []int // client sizes
-	fwdFirst int   // forwarded size of the first message once the rewrite was reported; 0 = not reported
-	fwdSize  []int // forwarded size of each message, by index
-	prev     int   // forwarded tokens of the previous request
-	n        int
-	window   int
-	point    int
+	ts      *Trackers
+	sys     int
+	msgs    []int // client sizes
+	fwdSize []int // forwarded size of each message, by index
+	prev    int   // forwarded tokens of the previous request
+	n       int
+	window  int
+	point   int
 }
 
 func newGrowth(window, point int) *growth {
@@ -431,9 +430,13 @@ func TestARequestWithNoUsageMakesNoCutAndKeepsTheStoredOne(t *testing.T) {
 	}
 	g.msgs, g.fwdSize = append(g.msgs, 50), append(g.fwdSize, 50)
 	fwd, _ = g.fwd()
-	req{at: t0.Add(5 * time.Minute), client: g.client(), clientBPs: bps5(sys(0), msg(3)), facts: exact5m, fwd: fwd, window: 1000}.run(g.ts)
+	res = req{at: t0.Add(5 * time.Minute), client: g.client(), clientBPs: bps5(sys(0), msg(3)), facts: exact5m, fwd: fwd, window: 1000}.run(g.ts)
 	if s := stateOf(g.ts, "main"); s.baselineCut == nil {
 		t.Fatalf("a request with no usage dropped the stored cut")
+	}
+	// the record is set on a request that is not priced: the stored cut, nothing fired, nothing left out
+	if rec := res.BaselineCompaction; rec == nil || rec.Point != 1000 || rec.Fired || rec.At == nil || *rec.At != msg(2) || rec.NotBooked != 0 {
+		t.Fatalf("record %+v on a request with no usage, want point 1000, the stored cut, not fired, 0 not booked", rec)
 	}
 }
 
@@ -505,7 +508,7 @@ func TestNormalizeModel(t *testing.T) {
 func TestTheListedDefaultWindows(t *testing.T) {
 	for model, want := range map[string]int{
 		"claude-opus-5-5": 1_000_000, "claude-sonnet-5-5": 1_000_000, "claude-haiku-5-5": 1_000_000,
-		"claude-sonnet-4-5": 200_000, "claude-haiku-4-5": 200_000,
+		"claude-opus-4-5": 200_000, "claude-sonnet-4-5": 200_000, "claude-haiku-4-5": 200_000,
 		"us.anthropic.claude-sonnet-5-5-v1:0": 1_000_000,
 	} {
 		if got := (RequestMeta{Model: model}).compactionPoint(); got != want {
@@ -514,5 +517,44 @@ func TestTheListedDefaultWindows(t *testing.T) {
 	}
 	if got := (RequestMeta{Model: "claude-opus-5-5", Window: 500_000}).compactionPoint(); got != 500_000 {
 		t.Errorf("host window: point %d, want 500000", got)
+	}
+}
+
+// A request that is older than the stored one (R53) must not erase the stored cut. Without the guard, its
+// client body, which does not hold the cut, would clear it, and the next request would book the summary again.
+func TestAnOlderRequestKeepsTheNewerCut(t *testing.T) {
+	g := newGrowth(1000, 0)
+	g.msgs, g.fwdSize = []int{800, 50}, []int{800, 50}
+	g.run(summary(20))
+	g.next(50, 50) // request 2 fires the cut at messages[2]
+	if s := stateOf(g.ts, "main"); s.baselineCut == nil {
+		t.Fatalf("setup: no cut")
+	}
+	// request B started before request 2 and has a shorter body: it does not hold the cut
+	short := mk(nil, []blk{b("sys", 100)}, []blk{b("m0", 800), b("m1", 50)})
+	fwd := mk(nil, []blk{b("sys", 100)}, []blk{b("m0", 20), b("m1", 50)})
+	req{at: t0.Add(30 * time.Second), client: short, clientBPs: bps5(sys(0), msg(1)), facts: exact5m, fwd: fwd, window: 1000,
+		usage: Usage{CacheWrite: 170}}.run(g.ts)
+	if s := stateOf(g.ts, "main"); s.baselineCut == nil {
+		t.Fatalf("an older request erased the newer cut")
+	}
+	res := g.next(50, 50) // request 3
+	if got := savedTokens(res); got != 0 {
+		t.Fatalf("request 3 saved %d, want 0: the cut must hold", got)
+	}
+}
+
+// A span in the summarized part that added tokens makes the baseline larger, so the next cut fires sooner. The
+// client body is 1650 and the summary took out 780, but a restore of 200 tokens in the same part leaves the
+// baseline at 1070, above the point.
+func TestAGrownSpanInTheCutGrowsTheBaseline(t *testing.T) {
+	g := newGrowth(1000, 0)
+	g.msgs, g.fwdSize = []int{800, 50}, []int{800, 50}
+	g.run(summary(20))
+	g.next(50, 50)
+	g.fwdSize[1] = 250
+	res := g.next(600, 600, rewrite("restore", "restore", "restore:1", msg(1), 50, 250))
+	if rec := res.BaselineCompaction; rec == nil || !rec.Fired {
+		t.Fatalf("record %+v, want the baseline at 1070 to fire", rec)
 	}
 }

@@ -23,6 +23,7 @@ var defaultWindows = map[string]int{
 	"claude-opus-5-5":   1_000_000,
 	"claude-sonnet-5-5": 1_000_000,
 	"claude-haiku-5-5":  1_000_000,
+	"claude-opus-4-5":   200_000,
 	"claude-sonnet-4-5": 200_000, // 1M behind an opt-in flag: the smaller value is the safe one
 	"claude-haiku-4-5":  200_000,
 }
