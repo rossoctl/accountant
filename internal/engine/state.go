@@ -23,6 +23,8 @@ type ThreadState struct {
 	// keeps the first value, so a change that the host reports again does not look new. Code makes a
 	// new map for each new state and never changes a stored one.
 	FirstApplied map[string]uint64
+	// baselineCut is where the baseline compacted (R58); nil when it has not. Not part of the API.
+	baselineCut *baselineCut
 }
 
 // withFirstApplied returns the FirstApplied map for active: the value in prev for a ChangeID that

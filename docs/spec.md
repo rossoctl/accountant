@@ -378,6 +378,18 @@ numbers are not used: those requirements were dropped.
   verdict and it does not detect a compaction: a compaction and any other client edit at or before a change end
   the change in the same way ([§4.3](design.md#43-why-positions-are-section-index)). A host that reports nothing gets no
   record. The host closes its own epoch from the record.
+- <a id="r58"></a>**R58.** The baseline stops at the client's compaction point. The baseline is the client body, and a real
+  client cannot send a body above its model's window: it compacts first. Without a limit, a rewrite that removes a large span
+  (a summary) would save that span again on every later request. A host gives the limit in `RequestMeta`:
+  `Window`, the model's window in tokens, and `CompactionPoint`, the token count at which its client compacts, when that is
+  not the window. When both are set, the lower one applies. When neither is set (0), the baseline never compacts, and
+  no figure changes. The library has no window of its own and does not guess one. When the baseline reaches the point, the
+  client compacts: the baseline keeps the messages that come after. A span that a rewrite removed from the old messages is not in
+  that baseline, so it books no saving, from that request on. The baseline compacts again when it reaches the point again.
+  The baseline summary is taken as the same size as the forwarded body over the removed span, so the baseline is the client
+  body less the tokens of those spans. The library does not count the baseline's own compaction call, or the cold write of
+  its summary: it never sees that call and has no price for it. Each of these choices can only lower a saving (R45). See
+  [design §6.9](design.md#69-the-compaction-point-of-the-baseline).
 - <a id="r54"></a>**R54.** A rescue credits only what the ping kept alive. Another thread of the same session can keep
   a shared prefix warm: subagents start with the same `system` and `tools`, and each request of one
   refreshes that entry for the others. The host reports the longest prefix of the request that another thread

@@ -48,6 +48,15 @@ type RequestMeta struct {
 	// the first difference (§4.3). Empty means the host says nothing. The library records the verdict
 	// in Result.Compaction and never reads it for pricing.
 	Compaction CompactionTrigger `json:"compaction,omitempty"`
+	// Window is the model's context window in tokens: the most that a prompt can hold. The client cannot
+	// send a body above it, so the baseline compacts when it reaches it (R58). 0 means the host does not
+	// say: the library has no window of its own and guesses none.
+	Window int `json:"window,omitempty"`
+	// CompactionPoint is the token count at which the client compacts its own body, when the host knows it
+	// and it is not the window (for example, 95% of the window). It is used instead of Window. When both are
+	// set, the lower one applies. 0 means the host does not say. When both are 0, the baseline never
+	// compacts (R58).
+	CompactionPoint int `json:"compactionPoint,omitempty"`
 }
 
 // CompactionTrigger says how a client compaction started, as the host knows it.

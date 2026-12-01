@@ -287,6 +287,8 @@ type (
 	Unpriced         = engine.Unpriced
 	CheckFailure     = engine.CheckFailure
 	CompactionRecord = engine.CompactionRecord
+	// BaselineCompaction is Result.BaselineCompaction: how the compaction point of the baseline applied (spec R58).
+	BaselineCompaction = engine.BaselineCompaction
 )
 
 const (
