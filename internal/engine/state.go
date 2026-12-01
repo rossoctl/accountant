@@ -228,6 +228,32 @@ func (r *Request) EndRequest(thread Thread, forwarded Body, breakpoints []Breakp
 	}
 }
 
+// HeadLifetimeOneHour reports whether a cache write billed its HEAD at the one-hour tier, from
+// cacheWrite (the tokens the response wrote, as the provider reports them) and cacheWrite1h (the
+// subset of cacheWrite billed at the one-hour tier, never an addition to it, matching
+// Usage.CacheWrite1h's own doc). A write is sequential -- breakpoints apply from the start of the
+// context -- so a write
+// that mixes a one-hour breakpoint with a five-minute one has a one-hour HEAD and a five-minute
+// tail: the tokens before the later breakpoint, which the next request that reads this entry
+// reads first, were written at one hour regardless of what the tail got. So cacheWrite1h > 0 is
+// enough, not cacheWrite1h == cacheWrite.
+//
+// A response that wrote nothing (cacheWrite == 0) has no tier of its own to report: it answers
+// prev, the lifetime the host itself remembers from the thread's last write, or true when the
+// host has no earlier write to remember (a read-only turn before any write keeps the asked
+// tier). The host decides what prev means; this function only applies the rule once cacheWrite
+// and cacheWrite1h are known.
+//
+// A host uses this, together with its own memory of the thread's last write, to decide what to
+// pass [Request.LowerTTL]: HeadLifetimeOneHour(cacheWrite, cacheWrite1h, prev) == false means a
+// one-hour ask billed at five minutes, so the host calls LowerTTL(5 * time.Minute).
+func HeadLifetimeOneHour(cacheWrite, cacheWrite1h int, prev bool) bool {
+	if cacheWrite > 0 {
+		return cacheWrite1h > 0
+	}
+	return prev
+}
+
 // LowerTTL tells the library that the response billed a shorter cache lifetime than the request asked
 // for, when the host learns it after EndRequest: a gateway that bills a 1h ask as 5m. Call it before
 // Compute. It lowers EntryFacts.TTL to ttl and, for a ttl below one hour, sets every 1h breakpoint to

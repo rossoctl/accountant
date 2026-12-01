@@ -547,6 +547,14 @@ proved. A turn that wrote nothing has no tier of its own in the bill, so the hos
 (wiring document, W6.6). The engine knows only 5m and 1h, so a `ttl` between them sets the breakpoints to 5m.
 `LowerTTL` leaves `EntryFacts.Lifetime` alone.
 
+`HeadLifetimeOneHour(cacheWrite, cacheWrite1h, prev)` is the one rule for deciding what to pass `LowerTTL`, so two
+hosts (or two code paths in one host) do not each write their own and drift (cortex#2259, found live: one host's
+copy answered the opposite of the other's for the same mixed write). A write is sequential, so a write that mixes a
+1h breakpoint with a 5m one still bills its HEAD -- the tokens before the later breakpoint, which the next request
+to read this entry reads first -- at 1h: `cacheWrite1h > 0` is the test, not `cacheWrite1h == cacheWrite`. A turn
+that wrote nothing answers `prev`, the tier the host remembers from the thread's last write (`true` with no earlier
+write to remember, so a read-only turn before any write keeps the asked tier).
+
 **A TTL that is too long is wrong in both directions, not only high (cortex#2136).** A host that does not lower a
 downgraded 1h ask gives the library an entry that lives 1h where the provider kept it 5m:
 
