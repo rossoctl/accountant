@@ -35,8 +35,8 @@ func (p PingFacts) Apply(f *EntryFacts) {
 
 // PingOperator is PingOps's Operation.Operator: the keep-alive ping's spend. It has no host
 // prefix, because the library sets it itself, not a host (contrast Operation.Operator's own doc,
-// "a host-chosen name"). Exported so a host can recognize a ping's own operation among the ones
-// it reports itself, instead of hardcoding the literal.
+// "a host-chosen name"). Exported so a host matches it against a computed result's own
+// operations to recognize which one is the ping's spend, instead of hardcoding the literal.
 const PingOperator = "keeper"
 
 // pingThread gives the thread a ping is recorded on. The thread "" is the primary thread and

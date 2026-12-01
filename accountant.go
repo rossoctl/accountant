@@ -94,9 +94,9 @@ func PingOps(p Ping, b Billing) (RequestOps, PingFacts) { return engine.PingOps(
 
 // PingOperator is the Operator of the one Operation [PingOps] builds: the keep-alive ping's
 // spend. The library sets it, not the host, so it carries no host prefix (contrast
-// [Operation].Operator's own doc, "a host-chosen name"). A host that reports its own operations
-// for the same request can use this to recognize a ping's operation among them, instead of
-// matching the literal "keeper".
+// [Operation].Operator's own doc, "a host-chosen name"). A host matches it against a computed
+// result's own operations to recognize which one is the ping's spend, instead of matching the
+// literal "keeper".
 const PingOperator = engine.PingOperator
 
 // PingWindowID gives the id of the keep-alive window that starts at start on thread: the ChangeID of
