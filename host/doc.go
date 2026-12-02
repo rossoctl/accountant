@@ -39,4 +39,11 @@
 // a body rewrite could not be placed. Whether the usage is priceable, and a library panic, stay with
 // the host: a different axis each host orders its own way, and a result of the call, not a fact
 // before it.
+//
+// usage/ reads the billed token tiers out of a provider's usage block (usage.Parse into
+// usage.Tiers), and merges those tiers across a stream's events into one set (usage.Merger). It
+// reads the Anthropic and OpenAI (Responses and chat) dialects. The merge replaces the fresh-input
+// count with the last event that reported a nonzero one, and takes the maximum of each cache tier and the
+// output, which is what a streamed response needs. A host keeps its own miss classification and
+// request-lifecycle wiring: this package gives the neutral tiers and the merge only.
 package host

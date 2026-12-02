@@ -545,6 +545,23 @@ How the proxy books what passes:
 
 ### W6.6 Keep-alive pings, shared warmth and billed lifetime
 
+- **Reading the usage block.** `host/usage` (accountant#150) now holds the shared tiers type
+  (`usage.Tiers`), the dialect parser (`usage.Parse`) and the stream-merge (`usage.Merger`). It reads
+  the Anthropic and OpenAI (Responses and chat) dialects into `FreshInput`, `CacheRead`, `CacheWrite`,
+  `CacheWrite1h` and `Output`. A host feeds each stream event through `Parse`, then `Merger.Add`: the
+  merge replaces `FreshInput` with the last event that reported a nonzero input count, and takes the
+  maximum of each cache tier and of `Output`. It fixes a real bug in context-guru's `ParseSSEUsage`
+  (filed as context-guru#1610): on the Anthropic `?beta=true` path the cache split is deferred from
+  `message_start` to a later event that repeats no `input_tokens`, and `ParseSSEUsage` dropped that
+  event's cache counts, so `CacheWrite`/`CacheRead` read as a silent zero. `host/usage` reads the
+  cache fields on the output-only branch too, so the deferred split lands. The merge was checked
+  against Cortex's `foldAnthropicFrame`/`mergeAnthropicUsageMaxSeen`, the proven-correct reference:
+  7 representative Anthropic streaming sequences (plain path, `?beta=true` deferred cache, the
+  cortex#2253 total-then-split case, the 1h fits/oversized cases, all-zero, a later zero) all agreed.
+  Each host keeps its own miss classification and request-lifecycle wiring: context-guru's
+  `respfacts.Miss` (the classification-with-reasons system, #200) and Cortex's `InferenceExtension`
+  filling depend on each host's own concepts, so they stay host-specific, as the "the accountant is
+  generic" rule requires. This package gives the neutral `Tiers`/`Parse`/`Merger` primitives only.
 - **Pings** (`proxy/accountant_ping.go`). The proxy refuses a ping that has a zero `Window`, a status that
   is not 2xx, or zero usage. `Ping.At` is the ping's start (`TS − DurationMs`). `Billing` is always
   `BillingAPI`.
