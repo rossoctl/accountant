@@ -25,8 +25,8 @@ func benchThinkStream(n int) []byte {
 	return []byte(b.String())
 }
 
-// BenchmarkFromJSON measures FromJSON over a response with many thinking blocks, up to near
-// maxBlocks. The ForEach over content scales with the block count.
+// BenchmarkFromJSON measures FromJSON over a response with many thinking blocks, up to a sizable
+// fraction of maxBlocks (4096). The ForEach over content scales with the block count.
 func BenchmarkFromJSON(b *testing.B) {
 	for _, n := range []int{1, 64, 1000} {
 		raw := thinkingBlocksJSON(n, 300)
@@ -72,9 +72,14 @@ func batchResponse(base int) Response {
 // busy host drives.
 func BenchmarkTableRecord(b *testing.B) {
 	t := NewTable(DefaultMax)
+	batches := make([]Response, b.N)
+	for i := range batches {
+		batches[i] = batchResponse(i)
+	}
 	b.ReportAllocs()
+	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		t.Record(batchResponse(i))
+		t.Record(batches[i])
 	}
 }
 
@@ -85,15 +90,15 @@ func BenchmarkTableLookup(b *testing.B) {
 	for i := 0; i < DefaultMax/maxRecord+1; i++ {
 		t.Record(batchResponse(i))
 	}
-	key := fmtKey(t)
+	key := anyKey(t)
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		t.Lookup(key)
 	}
 }
 
-// fmtKey returns some key present in t, so Lookup measures a hit.
-func fmtKey(t *Table) uint64 {
+// anyKey returns some key present in t, so Lookup measures a hit.
+func anyKey(t *Table) uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for k := range t.m {
