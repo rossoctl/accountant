@@ -1,7 +1,7 @@
 # Events spec implementation plan
 
 Cross-repo plan for implementing `docs/events/events.md`. Phase 1 (the `events` module in this repo) is
-nearly done; Phases 2-4 (the other repos and the collector) have not started. Update checkboxes as work
+done; Phases 2-4 (the other repos and the collector) have not started. Update checkboxes as work
 lands.
 
 ## Status check
@@ -9,7 +9,8 @@ lands.
 - Accountant prerequisites from §10 are already done on `main`: `PingWindowID` exported, `CheckFailure`
   typed number fields, `Result.ActiveOps`/`OldestActiveTurns`.
 - Cortex does **not** yet import `accountant`. The wiring in `cortex-wiring.md` has not landed, so all
-  Cortex-side event work (Phase 3) is blocked on that first.
+  Cortex-side event work (Phase 2, reordered ahead of the `context-guru` proxy integration) is
+  blocked on that first.
 
 ## Phase 1 — `accountant` repo: build the `events` submodule
 
@@ -105,7 +106,11 @@ the root module (R3, `boundary_test.go`). Precedent: `metrics/` already does thi
 - [x] `docs/events/events.md`: flip §8 from "proposed" to implemented; record the left-to-builder
       decisions actually made. Done in PR #171 (`docs/events-flip-s8`, merged `46f45a8`).
 
-## Phase 2 — `context-guru` repo
+## Phase 2 — `cortex` repo (blocked on `cortex-wiring.md` landing + accountant import)
+
+Reordered ahead of the `context-guru` proxy integration (was Phase 3): Cortex is the priority
+host. The blocker has not cleared yet — Cortex does not import `accountant` as of this writing
+(no `cortex-wiring.md` wiring has landed) — so this phase cannot start until that import lands.
 
 - [ ] Config: `events.enabled`, `events.endpoint`, `events.token`, `events.hash_key_file`,
       `events.hash_key_id`.
@@ -114,22 +119,32 @@ the root module (R3, `boundary_test.go`). Precedent: `metrics/` already does thi
       and per-thread memory of previous `t0`/response end for the §6.4 gaps.
 - [ ] Build `LoggerProvider` + OTLP/HTTP exporter + `events.NewProducer`/`ResourceAttributes`, construct
       the `Emitter`.
-- [ ] Fill `HostFacts` from the proxy's request/response parsing and the engine's components/keeper.
-- [ ] Emit `Ping` from the keeper's keep-alive decisions, `Signal` from `POST /signal`.
-- [ ] Declare `Names` (operators, components, plugins, builtin tools, presets, per-component/plugin
-      reasons, host enums) and the §6.12 extras (open question 7's `booked.*` dollar figures land here,
-      as extras, for now).
-- [ ] Hook `Close` into shutdown.
-
-## Phase 3 — `cortex` repo (blocked on `cortex-wiring.md` landing + accountant import)
-
-- [ ] Same config/timing/thread-memory scaffolding as Phase 2.
 - [ ] Fill the schema from `SessionEvent` per the mapping table in §10 (session/request hashes, identity,
       client, route, timing, response, inference, tokens).
 - [ ] `plugins` from `Invocations`, ping decisions from the `context-guru` plugin's keep-alive logic.
 - [ ] No `Signal` events (no client-signal route today).
 - [ ] Depends on open question 6: does the context-guru engine run inside Cortex via plugin (does Cortex
       send `cg.*` at all).
+
+## Phase 3 — `context-guru` repo
+
+A scoped sub-plan for this phase, mapped onto concrete context-guru files, is in context-guru's
+own `docs/accountant/events-integration-plan.md` (written while this phase was still numbered
+Phase 2; the phase number in that doc's text is now stale, the technical content is not).
+
+- [ ] Config: `events.enabled`, `events.endpoint`, `events.token`, `events.hash_key_file`,
+      `events.hash_key_id`.
+- [ ] Persisted `service.instance.id` on first start.
+- [ ] Monotonic timing points (same shape as Phase 2's) and per-thread memory of previous
+      `t0`/response end for the §6.4 gaps.
+- [ ] Build `LoggerProvider` + OTLP/HTTP exporter + `events.NewProducer`/`ResourceAttributes`, construct
+      the `Emitter`.
+- [ ] Fill `HostFacts` from the proxy's request/response parsing and the engine's components/keeper.
+- [ ] Emit `Ping` from the keeper's keep-alive decisions, `Signal` from `POST /signal`.
+- [ ] Declare `Names` (operators, components, plugins, builtin tools, presets, per-component/plugin
+      reasons, host enums) and the §6.12 extras (open question 7's `booked.*` dollar figures land here,
+      as extras, for now).
+- [ ] Hook `Close` into shutdown.
 
 ## Phase 4 — Central collector infra
 
