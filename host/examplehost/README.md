@@ -41,6 +41,6 @@ the full prose description of the lifecycle, read `docs/cortex-wiring.md`, secti
   `accountant.Operation` instead.
 - Turning saved tokens into money: a host does that with `accountant.Figure` and its own rate table.
 - Any real provider wire format, streamed usage merge (`usage.Merger`), or thinking-block counts.
-- `accountant.Withhold` and `Result.Reliable`: W6.5 says a host only books a figure once both are
-  clear. The example prints `Result.Saved` straight from `Price`, with no such gate, to keep the
-  demo to one path; a real host must add it before it trusts a figure.
+- `accountant.Withhold`: W6.5 books a figure only once it returns empty. The example prints
+  `Result.Ops[0].Saved` straight from `Price`, with no such gate, to keep the demo to one path; a
+  real host must add it before it trusts a figure.
