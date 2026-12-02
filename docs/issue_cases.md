@@ -335,42 +335,19 @@ so there is nothing for the library to test.
 
 ## 7. Operators that report success but achieve nothing
 
-### Case 14: `cachesplit` reports a split but the breakpoint still covers the churn (#45)
+### Case 14: removed (#45)
 
-*ID proposal:* `split/reported-not-delivered`. *Related:* E1, E2. *Status:* ready.
+*Status:* **removed.** The library no longer prices a split cache effect, so the case has nothing to test.
 
-**Situation.** On Bedrock Converse the breakpoint is its own array entry placed after the block. The
-operator inserts the volatile half **before** that entry, so the breakpoint still covers the volatile
-text. The operator reports a `rewrite` and `cachesplit` shows as active. The volatile half changes on
-the next turn.
+### Case 15: a volatile block inside message 0 (#567)
 
-| Step | What happens |
-|---|---|
-| 1 | The system block (stable 3,000 tokens, volatile 300) is written: 3,300 written. |
-| 2 | The volatile half changed. The breakpoint still covers it. The provider reads 0 of those 3,300 and writes them again. |
-
-**Expected.** **No `split` effect.** The library sees from the usage and the forwarded breakpoint
-position that the stable half was not read. The result shows a break (the volatile edit) and no saving
-credited to `cachesplit`. Compare E1, where the breakpoint lands after the stable half and the usage
-shows 3,000 read: there the effect is `split`, 3,000 tokens write to read.
-
-**Why.** The library prices from usage and breakpoints, not from what an operator says it did. #45 is the
-class "reports acting, achieves nothing", and this is the case that the library does not repeat it.
-
-### Case 15: `cachesplit` has nothing to split in the new request shape (#567)
-
-*ID proposal:* `split/marker-not-in-system`. *Related:* E2. *Status:* ready.
+*ID proposal:* `break/volatile-in-first-message`. *Status:* ready.
 
 **Situation.** The volatile snapshot sits in the second text block of `messages[0]`, after both `system`
-breakpoints. `cachesplit` finds no marker in `system` and reports no operation.
+breakpoints. A `messages[0]` breakpoint hashes it. Step 2 changes only that block.
 
-**Expected.** No operation, no `split` effect, an empty `Ops`. The thread total is 0 on every step. Both
-`system` breakpoints cover stable text, so the prefix is read on every hot turn.
-
-**Variant, and the open point of #567.** The volatile block lies **inside** a span that a `messages[0]`
-breakpoint hashes. Step 2 changes only that block. Expected: a break from `messages[0]` with an empty
-`ChangeID` (a client-made change, case 4). This variant is the measurement #567 says it did not make:
-it shows what an operator would save if it moved that breakpoint.
+**Expected.** A break from `messages[0]` with an empty `ChangeID` (a client-made change, case 4). B\* is the
+`system` breakpoint before it, so the break moves no tokens. The thread total is 0.
 
 ---
 
@@ -461,8 +438,8 @@ check either way. A content class would add a second expected column.
 | 11 | #555 | Client size from billed + saved − caused | needs decision |
 | 12 | #175 | Session isolation | ready |
 | 13 | #501 | Tenant collision on `ThreadKey` | removed: the host keeps session IDs unique |
-| 14 | #45 | No `split` effect when the breakpoint does not move | ready |
-| 15 | #567 | Marker absent from `system` | ready |
+| 14 | #45 | Removed with the split effect | removed |
+| 15 | #567 | A volatile block inside message 0 | ready |
 | 16 | #481 | A restore that grows the body | ready |
 | 17 | #584 | A client-made shrink credits nobody | ready |
 | 18 | #696 | Estimated size against billed | needs decision (Q3) |
@@ -477,8 +454,8 @@ catches a fault that an issue reported. Then 13 and 2, which are the likely desi
 ## 9a. Cases from the review of context-guru#768
 
 A review of rossoctl/context-guru#768 found library faults. They are issues #9 to #21 of this repository.
-Four of them are written here as cases. Each case stated the figure the spec requires and failed until its
-fix landed. **All of them pass now** (accountant#9, #14, #20 and #21 are fixed). The last column says what the
+Three of them are written here as cases. Each case stated the figure the spec requires and failed until its
+fix landed. **All of them pass now** (accountant#9, #14 and #21 are fixed). The last column says what the
 library did before the fix.
 
 | Case ID | Issue | What the spec requires | What the library did before the fix |
@@ -488,27 +465,12 @@ library did before the fix.
 | `keepalive/ping-rescue-ping-fresh-input-300/5m` | #14 | The ping read 3,051 tokens. Its 300 tokens of fresh input are not in the previous body, so the rescue is still 3,051. | 1,775 when the host passes only the ping's usage (`PingUsage`). It passed when the host passed `PingRead`. |
 | `keepalive/ping-rescue-ping-fresh-input-0/5m` | #14 | The same, with no fresh input. | Passed. It is the guard. |
 | `rewrite/prefix-hash-differs-usage-shows-read/hot/5m` | #21 | The provider read the whole previous body. B\* is at the end of what it read, so a cut after it is a write. | B\* is the start of the system block. |
-| `split/tail-unchanged-hash-differs/no-effect` | #20 | The volatile tail did not change, so the split saved nothing: no split effect. | A split effect of 2,500 tokens. |
-| `split/tail-unchanged/no-effect-same-request` | #20 | The same request is sent twice and nothing changed. The client body would have read the tail too, so the split saved nothing: no split effect. | A split effect for the tail. |
 
-**Why the hash differs.** A host that hashes a message with its `cache_control` field sees a new hash when the
-client moves the mark. The text did not change. These cases model it as a message with a new content id. #20 and #21
-have this one cause. #21 asks the library to take B\* from the usage when the hashes disagree. #20 asks it to credit a
-split only when the client body would have written the tokens.
-
-### Cases from context-guru#909 (`cachesplit` on a short conversation)
-
-The split must be credited on a short conversation, and must not be credited when only a hash moved. Design
-§5.1 states the rule. Two cases pin the two sides.
+### Case from accountant#135 (the split effect is removed)
 
 | Case ID | What happens | Result |
 |---|---|---|
-| `split/short-conversation/tail-changed` | The entry is 3,170 tokens: 3,000 stable, 150 volatile, 20 and 50 in messages. The client changes its system block. The provider reads 3,000 and writes 220. | The read is within the tolerance (3,000 + 128 + 60 = 3,188 >= 3,170) of the whole extent, but it stops at the split. B* stays before the system block. Split effect: 3,000 x ($3.75 - $0.30) = +$0.01035. |
-| `split/tail-unchanged-hash-differs-system/no-effect` | The same shape. The system text is the same, but a cache mark moved onto it, so its hash differs. The provider reads all 3,170 and writes 50. | The read (3,170) passes the forwarded first difference (3,000). The hash difference moved no content. B* is the end of the extent. No split effect: the client body would have read 3,170 too. |
-
-Before the fix for #909, the first case lost its effect: the B\* rule took the read as proof that nothing broke.
-A first version of the fix booked a phantom 3,000-token effect (+$0.01035) in the second case. The guard case
-pins that.
+| `break/two-system-blocks-client-edit/hot/5m` | The forwarded system is two blocks, the client's is one. The client changes its system text. The provider reads the 3,000-token stable block of a 3,120-token entry, which is within the read tolerance. No operation names the split. | No split effect. B\* is the end of the extent. The searchfold saving of 200 tokens replays at the read tier. |
 
 ### Cases from accountant#42 and #43
 
@@ -638,8 +600,6 @@ Not covered by a case: a removed client breakpoint (the inverse). It is out of s
 | `check/size-before-at-client-body/priced` | `SizeBefore` equals the client body: priced, no check fails (#54). |
 | `check/size-before-one-byte-above-client-body/unpriced` | One byte above: `size_range`. The honest operation beside it stays priced (#54). |
 | `check/size-before-negative/unpriced`, `check/size-after-negative/unpriced` | A negative size is `negative_size` on `Unpriced`, with no check (design §6.5) (#54). |
-| `split/both-halves-change/no-effect` | The stable half and the tail both change: no split effect (#55). |
-| `split/mark-moves-after-first-request/no-effect` | Only a mark moves after a first-request miss: no split effect (#55). |
 | `media/over-rewrite-tokens-one-side/unpriced` | A rewrite over media with `Size.Tokens` on one side: `media_tokens`, unpriced (#55). |
 | `rewrite/no-cache-control/input/5m` | An explicit-marks provider, no `cache_control`, `MinCacheable` above the body: nothing is cached, no break, the cut saves 2,400 x $3.00/M = +$0.00720 (#55). |
 | `ttl/1h-entry-prefix-changes/hot/1h` | A 1h entry alive at 20 minutes, the client edits message 0: hot, a break nobody caused (#56). |

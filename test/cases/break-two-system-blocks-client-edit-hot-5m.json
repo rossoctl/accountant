@@ -1,14 +1,14 @@
 {
- "id": "split/tail-unchanged/no-effect-same-request",
- "description": "The same request is sent twice, 30 seconds apart. cachesplit has split the system block into a stable half (2,500 tokens) and a volatile half (500). Nothing changed, so the client body, with its one system block, would have read all 5,000 tokens too. The split saved nothing: no split effect.",
- "source": "issue_cases.md#accountant-20",
+ "id": "break/two-system-blocks-client-edit/hot/5m",
+ "description": "The forwarded body holds the system text as a stable block (3,000 tokens) and a volatile block (20). The client body holds it as one block. The client changes its system text, so the hashes differ from block 0 of system on. The provider reads the 3,000-token stable block. The previous entry is 3,120 tokens, so the read is within the read tolerance (128 tokens plus 2%) of it: a full read. The library books no split effect, because it has none. B* is the end of the extent, and the searchfold saving of 200 tokens replays at the read tier.",
+ "source": "issue_cases.md#135",
  "dims": {
-  "kind": "setting-breakpoint",
+  "kind": "rewrite",
   "position": "system",
-  "cache": "no-effect",
+  "cache": "hit",
   "ttl": "5m",
   "lifetime": "exact",
-  "hash": "same"
+  "hash": "differs"
  },
  "rates": "fixture-v1",
  "steps": [
@@ -32,11 +32,11 @@
      "pos": [
       {
        "hash": 885571863807092659,
-       "bytes": 12000
+       "bytes": 12080
       },
       {
        "hash": 9528295941040901530,
-       "bytes": 8000
+       "bytes": 1200
       }
      ]
     },
@@ -47,6 +47,13 @@
        "index": 0
       },
       "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 0
+      },
+      "ttl": "5m"
      }
     ]
    },
@@ -54,18 +61,18 @@
     {
      "id": "o1",
      "kind": "rewrite",
-     "operator": "context-guru.cachesplit",
+     "operator": "context-guru.searchfold",
      "at": {
-      "section": "system",
+      "section": "messages",
       "index": 0
      },
      "sizeBefore": {
-      "bytes": 12000
+      "bytes": 1200
      },
      "sizeAfter": {
-      "bytes": 12000
+      "bytes": 400
      },
-     "changeId": "cg:cachesplit:r20b"
+     "changeId": "cg:searchfold:i135"
     }
    ],
    "end": {
@@ -81,15 +88,15 @@
      "pos": [
       {
        "hash": 2865962820075549315,
-       "bytes": 10000
+       "bytes": 12000
       },
       {
        "hash": 10381131768827026075,
-       "bytes": 2000
+       "bytes": 80
       },
       {
        "hash": 564924536860814850,
-       "bytes": 8000
+       "bytes": 400
       }
      ]
     },
@@ -97,6 +104,13 @@
      {
       "pos": {
        "section": "system",
+       "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
        "index": 0
       },
       "ttl": "5m"
@@ -110,7 +124,7 @@
    "usage": {
     "input": 0,
     "cacheRead": 0,
-    "cacheWrite": 5000,
+    "cacheWrite": 3120,
     "cacheWrite1h": 0
    },
    "expected": {
@@ -118,10 +132,19 @@
     "baselineUsage": {
      "input": 0,
      "cacheRead": 0,
-     "cacheWrite": 5000,
+     "cacheWrite": 3320,
      "cacheWrite1h": 0
     },
-    "ops": [],
+    "ops": [
+     {
+      "changeId": "cg:searchfold:i135",
+      "saved": {
+       "cacheWrite5m": 200
+      },
+      "caused": {},
+      "estimated": true
+     }
+    ],
     "unpriced": [
      {
       "reason": "penalty_unknown"
@@ -135,7 +158,7 @@
      "requestId": "r1",
      "session": "s1",
      "model": "agent-model",
-     "at": "2026-03-02T09:00:30Z",
+     "at": "2026-03-02T09:00:40Z",
      "billing": {
       "mode": "api"
      }
@@ -148,12 +171,16 @@
      ],
      "pos": [
       {
-       "hash": 885571863807092659,
-       "bytes": 12000
+       "hash": 3467587440105460523,
+       "bytes": 12080
       },
       {
-       "hash": 9528295941040901530,
-       "bytes": 8000
+       "hash": 6838060351443844114,
+       "bytes": 1200
+      },
+      {
+       "hash": 6673563090433941340,
+       "bytes": 200
       }
      ]
     },
@@ -164,6 +191,13 @@
        "index": 0
       },
       "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 1
+      },
+      "ttl": "5m"
      }
     ]
    },
@@ -171,18 +205,18 @@
     {
      "id": "o1",
      "kind": "rewrite",
-     "operator": "context-guru.cachesplit",
+     "operator": "context-guru.searchfold",
      "at": {
-      "section": "system",
+      "section": "messages",
       "index": 0
      },
      "sizeBefore": {
-      "bytes": 12000
+      "bytes": 1200
      },
      "sizeAfter": {
-      "bytes": 12000
+      "bytes": 400
      },
-     "changeId": "cg:cachesplit:r20b"
+     "changeId": "cg:searchfold:i135"
     }
    ],
    "end": {
@@ -198,15 +232,19 @@
      "pos": [
       {
        "hash": 2865962820075549315,
-       "bytes": 10000
+       "bytes": 12000
       },
       {
-       "hash": 10381131768827026075,
-       "bytes": 2000
+       "hash": 4734246201698247683,
+       "bytes": 80
       },
       {
-       "hash": 564924536860814850,
-       "bytes": 8000
+       "hash": 12203232428117526250,
+       "bytes": 400
+      },
+      {
+       "hash": 1883204665323108468,
+       "bytes": 200
       }
      ]
     },
@@ -215,6 +253,13 @@
       "pos": {
        "section": "system",
        "index": 0
+      },
+      "ttl": "5m"
+     },
+     {
+      "pos": {
+       "section": "messages",
+       "index": 1
       },
       "ttl": "5m"
      }
@@ -226,21 +271,40 @@
    },
    "usage": {
     "input": 0,
-    "cacheRead": 5000,
-    "cacheWrite": 0,
+    "cacheRead": 3000,
+    "cacheWrite": 170,
     "cacheWrite1h": 0
    },
    "expected": {
     "phase": "hot",
     "baselineUsage": {
      "input": 0,
-     "cacheRead": 5000,
-     "cacheWrite": 0,
+     "cacheRead": 3200,
+     "cacheWrite": 170,
      "cacheWrite1h": 0
     },
-    "ops": [],
+    "ops": [
+     {
+      "changeId": "cg:searchfold:i135",
+      "saved": {
+       "cacheRead": 200
+      },
+      "caused": {},
+      "estimated": true
+     }
+    ],
+    "effects": [
+     {
+      "kind": "break",
+      "changeId": "",
+      "saved": {},
+      "caused": {},
+      "inBaseline": true,
+      "note": "the client changed its own system text: a break with no ChangeID, in the client body's bill too, so it cancels out"
+     }
+    ],
     "boundary": {
-     "section": "system",
+     "section": "messages",
      "index": 0
     }
    }

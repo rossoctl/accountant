@@ -107,9 +107,9 @@ type USDFigure struct {
 	// lower bound of a figure it cannot trust uses the two.
 	ByComponentSaved, ByComponentSavedAsRead map[string]float64
 
-	// KeepAliveSavedUSD is the rescue effects. SplitUSD is the split effects. TTLUSD is the premium
+	// KeepAliveSavedUSD is the rescue effects. TTLUSD is the premium
 	// (negative) and the rescue of the head TTL.
-	KeepAliveSavedUSD, SplitUSD, TTLUSD float64
+	KeepAliveSavedUSD, TTLUSD float64
 	// EndedBreakUSD is the break that an ended change left behind. No operation owns it, but the client
 	// body would have read that prefix, so it is part of the bill difference. Negative: a cost.
 	EndedBreakUSD float64
@@ -130,7 +130,7 @@ type USDFigure struct {
 	CallUSD float64
 
 	// DeltaUSD is the sum of ByComponent, EndedBreakUSD, UnownedMarkUSD and UnownedReRateUSD. It leaves
-	// out KeepAliveSavedUSD, SplitUSD, TTLUSD, InteractionUSD and UnattributedBreakUSD.
+	// out KeepAliveSavedUSD, TTLUSD, InteractionUSD and UnattributedBreakUSD.
 	DeltaUSD float64
 
 	// Unpriced lists "opID:reason" for each operation the library did not price. Every entry has this
@@ -145,10 +145,10 @@ type USDFigure struct {
 // TotalUSD is the whole bill difference of the request: the bill without the operations minus the bill
 // as sent. It is DeltaUSD plus the effects and the interaction.
 func (f USDFigure) TotalUSD() float64 {
-	return f.DeltaUSD + f.KeepAliveSavedUSD + f.SplitUSD + f.TTLUSD + f.InteractionUSD
+	return f.DeltaUSD + f.KeepAliveSavedUSD + f.TTLUSD + f.InteractionUSD
 }
 
-// CountedUSD is DeltaUSD plus InteractionUSD. A host that shows the keep-alive, split and TTL effects
+// CountedUSD is DeltaUSD plus InteractionUSD. A host that shows the keep-alive and TTL effects
 // on their own rows counts this figure as the savings of the operations. TotalUSD adds those effects.
 func (f USDFigure) CountedUSD() float64 { return f.DeltaUSD + f.InteractionUSD }
 
@@ -281,15 +281,13 @@ func Figure(in FigureInput, p SizedPricer) USDFigure {
 				counted = false
 				f.UnattributedBreakUSD -= value
 			}
-		case EffectRescue, EffectSplit, EffectTTLPremium, EffectTTLRescue, EffectMarkPremium, EffectMarkPayback:
+		case EffectRescue, EffectTTLPremium, EffectTTLRescue, EffectMarkPremium, EffectMarkPayback:
 			if ce.InBaseline {
 				break
 			}
 			switch ce.Kind {
 			case EffectRescue:
 				f.KeepAliveSavedUSD += value
-			case EffectSplit:
-				f.SplitUSD += value
 			case EffectTTLPremium, EffectTTLRescue:
 				f.TTLUSD += value
 			default: // a mark effect: charged to the operation whose change it is, else to nobody
@@ -336,7 +334,7 @@ func Figure(in FigureInput, p SizedPricer) USDFigure {
 
 func knownEffect(k CacheEffectKind) bool {
 	switch k {
-	case EffectBreak, EffectRescue, EffectSplit, EffectTTLPremium, EffectTTLRescue, EffectMarkPremium, EffectMarkPayback:
+	case EffectBreak, EffectRescue, EffectTTLPremium, EffectTTLRescue, EffectMarkPremium, EffectMarkPayback:
 		return true
 	}
 	return false

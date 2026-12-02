@@ -508,7 +508,6 @@ def ex8():
           "keepalive-ping-rescue")
 
 
-
 # ---------------------------------------------------------------------------------------------
 # accountant#105: a read sets the TTL of the entry (Provider.ReadSetsTTL, AWS Bedrock). The ping asks 1h on a
 # 5m entry. It is a read and writes nothing, and the entry then lives 1 hour from the ping.
@@ -701,7 +700,7 @@ def DIMS(kind, position, cache, **kw):
 SNAP_CASES = {"rewrite/searchfold-inside-prefix/hot/5m", "rewrite/decision-flips-inside-prefix/hot/5m",
               "rewrite/replay-at-new-position/hot/5m", "rewrite/break-then-payback-turns/hot/5m",
               "rewrite/restore-in-place/hot/5m", "state/session-isolation",
-              "split/marker-not-in-system", "check/changeid-shared-between-operators"}
+              "check/changeid-shared-between-operators"}
 
 
 def write_issue(cid, issue, description, dims, steps, open_=None):
@@ -710,8 +709,6 @@ def write_issue(cid, issue, description, dims, steps, open_=None):
     if cid == "break/client-edit-inside-prefix/hot/5m":  # B* is messages[9] under either reading
         open_ = [o for o in (open_ or []) if o != BSTAR_SNAP] or None
     write(case(cid, description, f"{ISSUES}#{issue}", dims, steps, open_=open_), cid.replace("/", "-").replace("+", "-"))
-
-
 
 
 # Case 1 (#580): a ping that missed and wrote the entry restarts the clock.
@@ -1732,94 +1729,10 @@ def c_mix():
                 DIMS("rewrite", "afterBStarToL", "hit", sessions="2", threads="4"), steps)
 
 
-# Cases 14 (#45) and 15 (#567): breakpoint operators that report success.
-SPL = "cg:cachesplit:e4d1"
-
-
-def c14():
-    msgs0 = [("m0", 5000)]
-    msgs1 = msgs0 + [("m1", 1000)]
-    op = rewrite("o1", "context-guru.cachesplit", "system", 0, 3300, 3300, SPL)
-    for cid, delivered in (("split/reported-not-delivered", False), ("split/delivered/stable-half-read", True)):
-        fb_idx = 0 if delivered else 1
-        s0 = sim(0, "r0", ([], [("sysblk", 3300)], msgs0), ([], [("sysstable", 3000), ("sysvol", 300)], msgs0), [],
-                 "unknown", add=[op], cbp=BP(("system", 0), ("messages", 0)), fbp=BP(("system", fb_idx), ("messages", 0)))
-        brk = effect("break", "", note="the client changed its own system block: B* is before it, so the range is "
-                     "empty (To nil) and the break moves no tokens (§4.4, §5.1, §6.2)")
-        if delivered:
-            usage = U(read=3000, write=6300)
-            effects = [effect("split", SPL, saved=TT(cacheWrite5m=3000), caused=TT(cacheRead=3000), to=P("system", 0),
-                              note="the stable half is read, not written"), brk]
-            ops = []
-        else:
-            usage = U(write=9300)
-            effects = [brk]
-            ops = []
-        # cachesplit runs on every request, so it reports again; the client edit of system[0] ended the active one
-        s1 = sim(40, "r1", ([], [("sysblk2", 3300)], msgs1), ([], [("sysstable", 3000), ("sysvol2", 300)], msgs1), ops,
-                 "hot", prev=(8300, 8300), usage=usage, base=U(write=9300), add=[op],
-                 cbp=BP(("system", 0), ("messages", 1)), fbp=BP(("system", fb_idx), ("messages", 1)),
-                 effects=effects)
-        if delivered:
-            desc = ("On Anthropic the breakpoint follows the stable half: cachesplit moves it there. The client changes "
-                    "the volatile 300 tokens, so the client body would write all 9,300 tokens, and the forwarded body "
-                    "reads the stable 3,000 and writes 6,300. A split effect credits 3,000 x ($3.75 - $0.30) = +$0.01035. "
-                    "The contrast case of reported-not-delivered.")
-        else:
-            desc = ("On Bedrock Converse the cachePoint is its own entry after the block, and the split put the volatile "
-                    "half before it, so the breakpoint still covers the churn. cachesplit reported a rewrite of equal "
-                    "size and shows as active. The volatile text changes: the forwarded body reads nothing, like the "
-                    "client body. The library prices from usage and breakpoints: no split effect, no saving, and the "
-                    "operator is credited nothing.")
-        write_issue(cid, 45, desc, DIMS("setting-breakpoint", "system", "split" if delivered else "no-effect"),
-                    [s0, s1],
-                    open_=["design §5.2 rows 1 and 2: the client changed its own system block, and the split moved that "
-                           "change one block later in forwarded space. Which row names the break (and so whether the "
-                           "empty-ChangeID break is added beside the split effect) is not stated"])
-
-
-# context-guru#909: a split on a short conversation. The volatile tail is a large part of the entry, so the
-# stable half the provider read is within the read tolerance (128 tokens plus 2%) of the whole previous entry.
-# The B* rule then took the read as proof that nothing broke and set B* to the end of the extent. The split
-# effect needs B* before the changed system block, so it was lost.
-def s909():
-    SPL9 = "cg:cachesplit:s909"
-    m0 = [("m0", 20)]
-    m1 = m0 + [("m1", 50)]
-    op = rewrite("o1", "context-guru.cachesplit", "system", 0, 3150, 3150, SPL9)
-    s0 = sim(0, "r0", ([], [("sysblk", 3150)], m0), ([], [("sysstable", 3000), ("sysvol", 150)], m0), [],
-             "unknown", add=[op], cbp=BP(("system", 0), ("messages", 0)), fbp=BP(("system", 0), ("messages", 0)))
-    brk = effect("break", "", note="the client changed its own system block: B* is before it, so the range is "
-                 "empty (To nil) and the break moves no tokens")
-    split = effect("split", SPL9, saved=TT(cacheWrite5m=3000), caused=TT(cacheRead=3000), to=P("system", 0),
-                   note="the stable half is read, not written")
-    s1 = sim(40, "r1", ([], [("sysblk2", 3150)], m1), ([], [("sysstable", 3000), ("sysvol2", 150)], m1), [],
-             "hot", prev=(3170, 3170), usage=U(read=3000, write=220), base=U(write=3220), add=[op],
-             cbp=BP(("system", 0), ("messages", 1)), fbp=BP(("system", 0), ("messages", 1)),
-             effects=[split, brk])
-    write_issue("split/short-conversation/tail-changed", "context-guru-909",
-               "cachesplit on a short conversation. The volatile tail is 150 tokens of a 3,170-token entry. The tail "
-               "changes and the turn adds 50 tokens. The provider reads the 3,000-token stable half. That read is "
-               "within the read tolerance (128 tokens plus 2%) of the whole previous entry, but it is not proof that "
-               "nothing broke: the client changed its system block. B* stays before that block. The client body would "
-               "write all 3,220 tokens, so the split saves 3,000 x ($3.75 - $0.30) = +$0.01035.",
-               DIMS("setting-breakpoint", "system", "split"), [s0, s1],
-               open_=["design §5.2 rows 1 and 2: which row names the break beside the split effect is not stated"])
-
-
+# Case 15 (#567): a volatile block inside message 0.
 def c15():
     sysb = [("s0", 200), ("s1", 800), ("s2", 1500)]
     m = [("m0", 5000), ("m1", 2000)]
-    bp = lambda last: BP(("system", 1), ("system", 2), ("messages", last))
-    s0 = sim(0, "r0", ([], sysb, m), ([], sysb, m), [], "unknown", cbp=bp(1), fbp=bp(1))
-    m2 = m + [("m2", 1000)]
-    s1 = sim(40, "r1", ([], sysb, m2), ([], sysb, m2), [], "hot", prev=(9500, 9500), cbp=bp(2), fbp=bp(2),
-             boundary=P("messages", 1))
-    write_issue("split/marker-not-in-system", 567,
-                "On Claude Code 2.1.299 the git snapshot sits in the first user message, after both system breakpoints, "
-                "and does not change during the session. cachesplit finds no marker and reports no operation. The thread "
-                "reads the whole prefix on a hot turn: no operation, no effect, a zero total.",
-                DIMS("none", "none", "hit"), [s0, s1])
     bp2 = lambda last: BP(("system", 2), ("messages", 0), ("messages", last))
     s0 = sim(0, "r0", ([], sysb, m), ([], sysb, m), [], "unknown", cbp=bp2(1), fbp=bp2(1))
     m3 = [("m0b", 5000), ("m1", 2000), ("m2", 1000)]
@@ -1828,8 +1741,8 @@ def c15():
              effects=[effect("break", "", to=P("system", 2),
                              note="a volatile block inside the span a messages[0] breakpoint hashes: B* is the "
                                   "system breakpoint before it, so the break moves no tokens")])
-    write_issue("split/volatile-in-first-message", 567,
-                "The variant issue 567 could not measure: the volatile snapshot changes inside message 0, which a "
+    write_issue("break/volatile-in-first-message", 567,
+                "On Claude Code 2.1.299 the git snapshot sits in the first user message. It changes inside message 0, which a "
                 "messages[0] breakpoint hashes. The provider reads through system (2,500 tokens) and writes the other "
                 "8,000. The client made the change, so the break has an empty ChangeID and, with B* at the system "
                 "breakpoint, no priced tokens. The 8,000 written tokens are the room an operator that moved that "
@@ -2355,24 +2268,6 @@ def d6():
                [s0, {"standalone": ask, "usage": U(), "expected": {"ops": [eop(SUC, call=call)]}}, s1])
 
 
-# E2: cachesplit, the volatile tail unchanged.
-def e2():
-    SPL2 = "cg:cachesplit:e2a8"
-    msgs0 = [("m0", 5000)]
-    op = rewrite("o1", "context-guru.cachesplit", "system", 0, 3300, 3300, SPL2)
-    fsys = [("sysstable", 3000), ("sysvol", 300)]
-    s0 = sim(0, "r0", ([], [("sysblk", 3300)], msgs0), ([], fsys, msgs0), [], "unknown", add=[op],
-             cbp=BP(("system", 0), ("messages", 0)), fbp=BP(("system", 0), ("messages", 0)))
-    m1 = msgs0 + [("m1", 1000)]
-    s1 = sim(40, "r1", ([], [("sysblk", 3300)], m1), ([], fsys, m1), [], "hot", prev=(8300, 8300),
-             cbp=BP(("system", 0), ("messages", 1)), fbp=BP(("system", 0), ("messages", 1)), boundary=P("messages", 0))
-    write_more("split/tail-unchanged/no-effect", "E2",
-               "cachesplit moved the breakpoint to the end of the stable half of the system block, but the volatile tail "
-               "does not change between the two requests. The client body would be read in full, and so is the "
-               "forwarded one: no split effect, no saving, a zero total. The split costs nothing when it is not needed.",
-               DIMS("setting-breakpoint", "system", "no-effect"), [s0, s1])
-
-
 # E3, E4, E5: headttl.
 def head_steps(second):
     HT = "headttl:main:sys3a1c"
@@ -2759,41 +2654,6 @@ def i56():
                [s0, ping_step(59 * 60, ses + "f", KAW, ping_call(cacheRead=6000, input=5)), s1])
 
 
-# accountant#55 rows 4 and 5: the split with both halves changed, and a mark that moves after a first-request miss.
-def i55_split():
-    SPL = "cg:cachesplit:i55a"
-    msgs = [("m0", 2000), ("m1", 2000)]
-    op = rewrite("o1", "context-guru.cachesplit", "system", 0, 3000, 3000, SPL)
-    bp = lambda last: BP(("system", 0), ("messages", last))
-    # Row 4: the stable half and the volatile tail both change. The provider reads nothing of the system block.
-    fsys0 = [("sysstable", 2500), ("sysvol", 500)]
-    fsys1 = [("sysstable2", 2500), ("sysvol2", 500)]
-    s0 = sim(0, "r0", ([], [("sysblk", 3000)], msgs), ([], fsys0, msgs), [], "unknown", add=[op],
-             cbp=bp(1), fbp=bp(1))
-    s1 = sim(30, "r1", ([], [("sysblk2", 3000)], msgs), ([], fsys1, msgs), [], "hot", add=[op], prev=(7000, 7000),
-             usage=U(write=7000), base=U(write=7000), cbp=bp(1), fbp=bp(1),
-             effects=[effect("break", "", note="the client changed its own system block; the break moves no tokens")])
-    write_issue("split/both-halves-change/no-effect", 55,
-                "cachesplit splits the system block into a stable half (2,500 tokens) and a volatile half (500). On the "
-                "next request the stable half changes too, so the provider reads nothing and writes all 7,000. The client "
-                "body would have done the same: the split saved nothing. No split effect. The break is the client's own "
-                "and moves no tokens.",
-                DIMS("setting-breakpoint", "system", "no-effect", hash="both-change"), [s0, s1])
-
-    # Row 5: only a mark moves; the tail text is the same; the previous request was a first-request miss.
-    m1 = [("m0", 2000), ("m1", 2000), ("m2", 500)]
-    s0 = sim(0, "r0", ([], [("sysblk", 3000)], msgs), ([], fsys0, msgs), [], "unknown", add=[op],
-             cbp=bp(1), fbp=bp(1))
-    s1 = sim(30, "r1", ([], [("sysblk", 3000)], m1), ([], fsys0, m1), [], "hot", add=[op], prev=(7000, 7000),
-             cbp=bp(2), fbp=bp(2), boundary=P("messages", 1))
-    write_issue("split/mark-moves-after-first-request/no-effect", 55,
-                "The first request (phase unknown) writes 7,000 tokens. On the second the client appends a message and "
-                "moves its last mark from messages[1] to messages[2]. The system block and its tail are the same. The "
-                "provider reads the 7,000 tokens of the first body. The client body would have read them too: no split "
-                "effect.",
-                DIMS("setting-breakpoint", "system", "no-effect", hash="same", mark="moved"), [s0, s1])
-
-
 # accountant#55 row 3: a rewrite over media where the host gives Size.Tokens on one side only. The bill is below the
 # media price (capped), so the range is not exact and the operation is unpriced (media_tokens, design §6.5 check 11).
 def i55_media_one_side():
@@ -2884,74 +2744,33 @@ def r21():
                  DIMS("rewrite", "afterBStar", "hit", hash="differs"), [s0, s1])
 
 
-# accountant#20, the plain form: nothing moved, and the previous request cached only part of the body. B* is
-# the end of system, so the unchanged tail would have been read by the client body too. The split saved nothing.
-def r20b():
-    SPL = "cg:cachesplit:r20b"
-    msgs = [("m0", 2000)]
-    op = rewrite("o1", "context-guru.cachesplit", "system", 0, 3000, 3000, SPL)
-    fsys = [("sysstable", 2500), ("sysvol", 500)]
-    cb, fb = BP(("system", 0)), BP(("system", 0))
-    s0 = sim(0, "r0", ([], [("sysblk", 3000)], msgs), ([], fsys, msgs), [], "unknown", add=[op], cbp=cb, fbp=fb,
-             usage=U(write=5000))
-    s1 = sim(30, "r1", ([], [("sysblk", 3000)], msgs), ([], fsys, msgs), [], "hot", add=[op], prev=(5000, 5000),
-             usage=U(read=5000), base=U(read=5000), cbp=cb, fbp=fb, boundary=P("system", 0))
-    write_review("split/tail-unchanged/no-effect-same-request", 20,
-                 "The same request is sent twice, 30 seconds apart. cachesplit has split the system block into a stable "
-                 "half (2,500 tokens) and a volatile half (500). Nothing changed, so the client body, with its one "
-                 "system block, would have read all 5,000 tokens too. The split saved nothing: no split effect.",
-                 DIMS("setting-breakpoint", "system", "no-effect", hash="same"), [s0, s1])
+# accountant#135: the client system block changes, and the forwarded body holds the system block as two blocks
+# (the shape a cache split made). No operation names the split, so the library prices from the usage. The stable
+# half is within the read tolerance (128 tokens plus 2%) of the whole previous entry, so the read is a full read:
+# B* is the end of the extent, and no split effect exists. The searchfold saving replays at the read tier.
+def i135_two_system_blocks():
+    SF = "cg:searchfold:i135"
+    op = rewrite("o1", "context-guru.searchfold", "messages", 0, 300, 100, SF)
+    m0c, m0f = [("m0", 300)], [("m0", 100)]
+    cbp = BP(("system", 0), ("messages", 0))
+    s0 = sim(0, "r0", ([], [("sysblk", 3020)], m0c), ([], [("sysstable", 3000), ("sysvol", 20)], m0f),
+             [eop(SF, saved=TT(cacheWrite5m=200))], "unknown", add=[op], cbp=cbp, fbp=cbp)
+    m1c, m1f = m0c + [("m1", 50)], m0f + [("m1", 50)]
+    cbp1 = BP(("system", 0), ("messages", 1))
+    s1 = sim(40, "r1", ([], [("sysblk2", 3020)], m1c), ([], [("sysstable", 3000), ("sysvol2", 20)], m1f),
+             [eop(SF, saved=TT(cacheRead=200))], "hot", prev=(3120, 3120), usage=U(read=3000, write=170),
+             base=U(read=3200, write=170), add=[op], cbp=cbp1, fbp=cbp1, boundary=P("messages", 0),
+             effects=[effect("break", "", note="the client changed its own system text: a break with no ChangeID, "
+                             "in the client body's bill too, so it cancels out")])
+    write_issue("break/two-system-blocks-client-edit/hot/5m", 135,
+                "The forwarded body holds the system text as a stable block (3,000 tokens) and a volatile block (20). "
+                "The client body holds it as one block. The client changes its system text, so the hashes differ from "
+                "block 0 of system on. The provider reads the 3,000-token stable block. The previous entry is 3,120 "
+                "tokens, so the read is within the read tolerance (128 tokens plus 2%) of it: a full read. The library "
+                "books no split effect, because it has none. B* is the end of the extent, and the searchfold saving of "
+                "200 tokens replays at the read tier.",
+                DIMS("rewrite", "system", "hit", hash="differs"), [s0, s1])
 
-
-def r20():
-    SPL = "cg:cachesplit:r20a"
-    msgs0 = [("m0", 2000), ("m1", 2000)]
-    op = rewrite("o1", "context-guru.cachesplit", "system", 0, 3000, 3000, SPL)
-    fsys = [("sysstable", 2500), ("sysvol", 500)]
-    s0 = sim(0, "r0", ([], [("sysblk", 3000)], msgs0), ([], fsys, msgs0), [], "unknown", add=[op],
-             cbp=BP(("system", 0), ("messages", 1)), fbp=BP(("system", 0), ("messages", 1)))
-    msgs1 = [("m0", 2000), ("m1x", 2000)]  # same text, different hash: a mark moved
-    s1 = sim(30, "r1", ([], [("sysblk", 3000)], msgs1), ([], fsys, msgs1), [], "hot", add=[op], prev=(7000, 7000),
-             usage=U(read=7000), base=U(read=7000), boundary=P("messages", 1),
-             cbp=BP(("system", 0), ("messages", 1)), fbp=BP(("system", 0), ("messages", 1)),
-             effects=[effect("break", "", frm=P("messages", 1), to=P("messages", 1),
-                             note="a message the client did not change has a new hash; the provider read all 7,000 "
-                                  "tokens, so B* is the end of what it read and no token moves")])
-    write_review("split/tail-unchanged-hash-differs/no-effect", 20,
-                 "cachesplit moved the breakpoint onto the stable half of the system block. The volatile tail does not "
-                 "change between the two requests, so the client body would be read in full too: the split saved nothing. "
-                 "The host's hash of message 1 differs on turn 1 (a cache mark moved onto it) although its text is the same, "
-                 "and the provider read the whole 7,000 tokens. A split is credited only when the client body would have "
-                 "written what the forwarded body read (design §4.4). Here it would not: no split effect, a zero total.",
-                 DIMS("setting-breakpoint", "system", "no-effect", hash="differs"), [s0, s1])
-
-
-
-# context-guru#909 guard: the s909 shape, but the system text did not change. The host moved a cache mark onto
-# the system block, so the client hash and the volatile half's hash differ. The provider read the whole
-# previous entry, so nothing broke and the client body would have read it in full too: no split effect.
-def r909_system_hash():
-    SPL = "cg:cachesplit:g909"
-    m0 = [("m0", 20)]
-    m1 = m0 + [("m1", 50)]
-    op = rewrite("o1", "context-guru.cachesplit", "system", 0, 3150, 3150, SPL)
-    bps = BP(("system", 0), ("messages", 0))
-    s0 = sim(0, "r0", ([], [("sysblk", 3150)], m0), ([], [("sysstable", 3000), ("sysvol", 150)], m0), [],
-             "unknown", add=[op], cbp=bps, fbp=bps)
-    s1 = sim(40, "r1", ([], [("sysblk2", 3150)], m1), ([], [("sysstable", 3000), ("sysvol2", 150)], m1), [],
-             "hot", add=[op], prev=(3170, 3170), usage=U(read=3170, write=50), base=U(read=3170, write=50),
-             cbp=BP(("system", 0), ("messages", 1)), fbp=BP(("system", 0), ("messages", 1)),
-             boundary=P("messages", 0),
-             effects=[effect("break", "", frm=P("messages", 1), to=P("messages", 0),
-                             note="the system block has a new hash; the provider read the whole 3,170 tokens, so B* "
-                                  "is the end of what it read and no token moves")])
-    write_issue("split/tail-unchanged-hash-differs-system/no-effect", "context-guru-909",
-                "The s909 shape with one change: the system text is the same, but a cache mark moved onto the system "
-                "block, so its hash and the hash of the volatile half differ. The entry is 3,170 tokens. The provider "
-                "reads all 3,170 and writes the 50 new tokens. Nothing changed in content, so the client body, with one "
-                "system block, would have read 3,170 too. The read passes the first forwarded difference, so the hash "
-                "difference moved no content. No split effect: 3,170 x $0.30 + 50 x $3.75 on both sides, a zero total.",
-                DIMS("setting-breakpoint", "system", "no-effect", hash="differs"), [s0, s1])
 
 # ---------------------------------------------------------------------------------------------
 # accountant#42 and #43: media in the ratio, and a long body with no breakpoint.
@@ -3795,7 +3614,6 @@ def d60_loaded():
                 DIMS("rewrite", "tools", "unknown-hit-miss", spans="true"), [s0, s1, s2])
 
 
-
 # accountant#73: thinking signatures are opaque bytes. They stay out of the text ratio and have a fixed
 # price of 1 token for each 250 bytes (design §4.2 rule 7), as media does.
 OPAQUE_PER_TOKEN = 250
@@ -4001,6 +3819,6 @@ if __name__ == "__main__":
         if old.endswith(".json"):
             os.remove(os.path.join(OUT, old))
     for f in (ex12, ex3, ex4, ex5, ex67, ex8, c105, shared_prefix_cases, ex9, c01, c02, c03_04, c05, c06, c07, c08, c09, c10, c11, c12, c_threads, c_client_compaction, c_client_trim_keeps_head, c_client_rewrite_in_place_ends_replay, c_client_compaction_before_any_change, c_inplace_taken_over_by_another_operator, c_inplace_deleted_by_a_later_change, c_client_tail_edit_keeps_replay, c_client_tail_compaction_ends_replay, c_client_two_compactions, c_clock, c_ttl, c_mix,
-              c14, s909, r909_system_hash, c15, c16, c17, c18, a1, a2, a3, a4_b3, b1_b2, b4, b5, c1_, c2_, c2b, c3_, c5, d2, d3, d4,
-              d5, d6, e2, e345, f245, h2, h5, r9, i53, i54, i56, i55_split, i55_no_cache, i55_media_one_side, r14, r21, r20, r20b, c42, c42b, c42c, c42d, c70d, c43, c73, c77, c77_more, c77_capped, i44, c49, i52_all, i136, d60, d60_1h, d60_loaded):
+              c15, c16, c17, c18, a1, a2, a3, a4_b3, b1_b2, b4, b5, c1_, c2_, c2b, c3_, c5, d2, d3, d4,
+              d5, d6, e345, f245, h2, h5, r9, i53, i54, i56, i135_two_system_blocks, i55_no_cache, i55_media_one_side, r14, r21, c42, c42b, c42c, c42d, c70d, c43, c73, c77, c77_more, c77_capped, i44, c49, i52_all, i136, d60, d60_1h, d60_loaded):
         f()

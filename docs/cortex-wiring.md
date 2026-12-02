@@ -343,9 +343,8 @@ it. From then on the two threads are separate. A change that ends in one does no
 An earlier draft matched each request against the last 4 fingerprints of the session by longest
 common prefix. That answered a weaker question. After interleaved subagent requests the best prefix
 match can be an older request, and a main thread whose previous turn is more than 4 requests back
-drops out of the window. `cachesplit`'s saving depends on comparing the volatile tail with **this
-thread's immediately previous request** (`cachesplitSavedUSD`, `TailChanged`), so a stale match
-would misattribute it. Keying by thread gives the right baseline for every rule that needs one.
+drops out of the window. A saving that depends on comparing a block with **this
+thread's immediately previous request** would be misattributed by a stale match. Keying by thread gives the right baseline for every rule that needs one.
 
 ### W5.3 Limits
 
@@ -476,7 +475,6 @@ observe mode. The only `spend` operations come from `PingOps`. The proxy adds th
 | Tool declarations removed, added or rewritten | `cg:<component>:decl-removed:…`, `decl-added:…`, `decl-rewritten:…`. Removed declarations are one operation with `Spans` in `SectionTools`. | `proxy/accountant_envelope.go` |
 | The system prompt rewritten | `cg:<component>:system-rewritten:…` | `proxy/accountant_envelope.go` |
 | A cache mark relabelled in place to another lifetime (`headttl`) | `headttl:<hash>` on the proxy; `wire.EnvelopeOps` keys a tools declaration's relabel the same way, but a system block's relabel carries its block index too, `headttl:<index>:<hash>` (two system blocks with the same text need two ChangeIDs). No `cg:` prefix either way. It is its own operation, so the library can book its premium (W7.1). | `proxy/accountant_envelope.go` |
-| The cache split | `cg:cachesplit:<hash>` | `proxy/accountant_envelope.go` |
 | A message inserted or rewritten by the tool deferral | `cg:tooldefer:msg-inserted:<i>`, `cg:tooldefer:msg-rewritten:<i>:<hash>`. Operator `context-guru.tooldefer`. | `proxy/accountant_envelope.go`, `proxy/accountant_wire.go` |
 
 **The envelope diff now lives in `host/wire`** (`wire.EnvelopeOps`, accountant#150). It holds the rows
@@ -620,10 +618,13 @@ How the proxy books what passes:
 - **Ping facts.** A `PingStore` holds them, at most 4096 entries keyed by session and thread. The request
   reads the facts, and after `Compute` it drops them only if their `PingWindow` is the one it read. The
   proxy counts `cg_keepalive_rescue_facts_missing_total` when a request ended a gap with pings but found
-  no facts.
+  no facts. `host/record` (accountant#150) now holds this store (`record.PingStore`), with the same 4096
+  bound, the same arbitrary (map-order) eviction, and the same peek-then-drop-on-price rule.
 - **Shared warmth (R54)** (`proxy/accountant_shared.go`). The proxy keeps the last forwarded `Body` and
   breakpoints of each thread: at most 4096 sessions, at most 64 threads each. The siblings are the other
-  threads of the session, inside the TTL and not later than this request.
+  threads of the session, inside the TTL and not later than this request. `host/record.SiblingStore`
+  (accountant#150) now holds this store, with the same two-level bound (4096 sessions, LRU by a use
+  counter; 64 threads each, oldest `at` first) and the same `SharedWarmFrom` call.
 - **Billed lifetime** (`proxy/accountant_wire.go`, `proxy/accountant_tier.go`). `EntryFacts` starts as
   `TTL` 5m and `LifetimeUnknown`. `apply.CacheLifetime` (the cold gate's rule) sets `LifetimeExact` or
   `LifetimeMinimum` when it knows the provider. The provider-to-lifetime table itself (Anthropic's two
@@ -639,7 +640,10 @@ How the proxy books what passes:
   With `LifetimeExact`, `TTL` is 1h only when every breakpoint asks for 1h. When the usage shows that a
   1h ask was billed as
   5m, the proxy calls `LowerTTL(5m)` before `Compute` (#919). A store of at most 8192 entries remembers
-  each thread's billed tier (#1078). The rule is `accountant.HeadLifetimeOneHour` (added for cortex#2259;
+  each thread's billed tier (#1078); `host/record.TierStore` (accountant#150) now holds that store, keyed
+  with `record.PingKey` like the ping store, with the same 8192 bound and the same whole-map reset when it
+  is full and a new key arrives (not LRU). The `BilledTTL` rule that reads it stays with the host: it
+  depends on the host's own billed-tier split. The rule is `accountant.HeadLifetimeOneHour` (added for cortex#2259;
   `accrec.BilledTTL` calls it too, as `keepalive.HeadLifetimeOneHour` before the move):
   1. A response that wrote to the cache bills its HEAD at the tier of the HEAD's breakpoint: 1h as soon as
      any of the write is 1h (`CacheWrite1h > 0`), not only when all of it is (`CacheWrite1h` = `CacheWrite`;
@@ -658,6 +662,18 @@ How the proxy books what passes:
   lowered request in `llm.cache.ttl_downgrades`. `billedOneHour` copied the stricter, wrong test above a
   mixed write for a time (cortex#2259): it lowered a 1h head to 5m where this rule keeps it. Fixed in
   rossoctl/cortex#2260, which switched it to this section's rule. Neither host saves the tier in a snapshot.
+- **The shared stores (`host/record`, accountant#150).** `host/record` now holds the three stores above as
+  one package: `record.PingStore`, `record.SiblingStore` and `record.TierStore`. The code moved from
+  context-guru's own copy, unchanged in bound and eviction. The stores stay key-agnostic: `PingStore` and
+  `TierStore` take a plain string key, and `record.PingKey(session, threadID)` gives the one format both
+  expect (session and thread joined by a NUL byte). The host still maps its own primary-thread name onto
+  the library's first thread ("main") and passes the mapped id to `PingKey`: that mapping depends on the
+  host's own thread ids, so it stays with the host. For **Cortex this is a shared concept, not a drop-in
+  dedup.** Cortex keeps its own equivalents (`core/accounting/ping.go`, `sibling.go`, and the
+  `threadBilling` store in `host.go`) with different bounds (10,000 entries, trimmed to 9,000 by age) and
+  host-specific features these ported stores do not have: a JSON snapshot of the siblings, and a
+  per-breakpoint "own lifetime" 1h TTL (cortex#1603). A later move to `host/record` would need the host to
+  keep those features itself. Neither host has switched to `host/record` yet.
 - **Compaction (R55).** `RequestMeta.Compaction` is `CompactionUnknown` after a compaction that the
   proxy found by phrase match. Otherwise it is empty (`proxy/agentcompaction.go`).
 - **Billing.** The proxy sets `Billing{Mode: BillingAPI}` on every request. It does not tell a
@@ -787,11 +803,11 @@ The proxy computes its dollar savings from `accountant.Compute`. This is built (
    request's model (`dash/accountant_price.go`). `dash.Event.PriceMode` then accepts the figure, or
    falls back to the proxy's own rules (`uniqueRate`, `repeatRate`) and logs the reason (W6.5).
 6. The dashboard reads `ComponentSavedUSD` for each component, `BaselineCostUSD` (`CostUSD` plus the
-   library's delta), `KeepAliveSavedUSD` (rescues), `CachesplitSavedUSD` (splits), `DeferNetUSD`
+   library's delta), `KeepAliveSavedUSD` (rescues), `DeferNetUSD`
    (tool deferral), `AccTokens` (tokens per tier) and `EstimatedSavedUSD` (W6.5).
 
-The `cachesplit` and keep-alive savings are cache effects now (§4.4), found by the library, so the proxy
-prices them through `accountant.Compute` too. Their old rules (`cachesplitSavedUSD`, `keepaliveSavedUSD`)
+The keep-alive saving is a cache effect now (§4.4), found by the library, so the proxy
+prices it through `accountant.Compute` too. Its old rule (`keepaliveSavedUSD`)
 and `baselineDeltaUSD` are removed. `uniqueRate` and `repeatRate` stay, as the fallback when the proxy
 does not accept the library's figure.
 
@@ -848,7 +864,7 @@ Each step merges alone and leaves the totals correct.
 | 7 | Cortex | **The Cortex use of the Tracker.** `pctx.ReportOps` calls `Add`; the context-guru plugin passes `apply.Result.Ops` through it; one Tracker per `thread.Key`; `cgModel` fills `ModelCall`; `pingEmitter` converts each `KeepAliveReport` with the library; a detached call reaches the host through `pipeline.LateOpsAccountant` (W4.8 B). `plugins.Deps.Costs` and `core/cost/spend` are removed. No pricing change. | The cache cases (design §5.2) pass through the Cortex Tracker. | Not started |
 | 8 | Cortex | tool-prune and context-guru report context operations beside their current events. `settle` computes both figures, writes the current one, logs the difference. | Each logged difference matches a `differs` entry; also the Cortex / cg proxy / control comparison test (`62333ee9` on `feat/contextguru-keepalive`). | Not started |
 | 9 | Cortex | `settle` switches to `accountant.Compute`. The new event fields. | Ledger totals before and after on the same replay. | Not started |
-| 10 | both | Remove the current events, `saving.go`, `unique.go`, the per-operator draft functions, and the proxy's rules that `accountant` replaced (`uniqueRate`, `repeatRate`, the reduction part of `baselineDeltaUSD`, `cachesplitSavedUSD`, `keepaliveSavedUSD`). **Do not remove a rule that a `notCovered` entry still uses, nor any path spec §9.1 keeps** (gates, events, tool inventory, holdout replay, `KeepAliveReport`). **Done in the proxy:** `cachesplitSavedUSD`, `keepaliveSavedUSD` and `baselineDeltaUSD` are removed. `uniqueRate` and `repeatRate` stay, as the fallback of W6.5. | `go mod tidy -diff` in every module. All cases pass in both repos. | Partly done in the proxy |
+| 10 | both | Remove the current events, `saving.go`, `unique.go`, the per-operator draft functions, and the proxy's rules that `accountant` replaced (`uniqueRate`, `repeatRate`, the reduction part of `baselineDeltaUSD`, `keepaliveSavedUSD`). **Do not remove a rule that a `notCovered` entry still uses, nor any path spec §9.1 keeps** (gates, events, tool inventory, holdout replay, `KeepAliveReport`). **Done in the proxy:** `keepaliveSavedUSD` and `baselineDeltaUSD` are removed. The split saving (`cachesplitSavedUSD`) was removed with the split effect, and no host prices it now. `uniqueRate` and `repeatRate` stay, as the fallback of W6.5. | `go mod tidy -diff` in every module. All cases pass in both repos. | Partly done in the proxy |
 | 11 | Cortex | agentop's per-change view. | TUI tests. | Not started |
 
 **Where Cortex is (2026-11-17).** Cortex `main` imports `accountant` only indirectly, through

@@ -3,7 +3,9 @@ package events
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/rossoctl/accountant"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/log/embedded"
@@ -104,6 +106,67 @@ func TestEmitterRequestEmitsEnvelope(t *testing.T) {
 		if got, ok := stringAttr(r, "hash_key_id"); !ok || got != "study1" {
 			t.Errorf("record %d: hash_key_id = %q, %v, want %q, true", i, got, ok, "study1")
 		}
+	}
+}
+
+// TestEmitterRequestTimestampIsRequestTimeNotEmitTime checks §6: Timestamp is the wall time the event
+// describes (a request's t0, Request.Meta.At), not the time Emitter.Request runs, which can be much
+// later (the host calls Request after the response finishes). ObservedTimestamp is the emit time.
+func TestEmitterRequestTimestampIsRequestTimeNotEmitTime(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l)
+
+	t0 := time.Now().Add(-5 * time.Minute) // the request started 5 minutes before the response finished
+	before := time.Now()
+	e.Request(Request{Meta: accountant.RequestMeta{At: t0}})
+	after := time.Now()
+
+	rec := l.records[0]
+	if !rec.Timestamp().Equal(t0) {
+		t.Errorf("Timestamp() = %v, want %v (Request.Meta.At)", rec.Timestamp(), t0)
+	}
+	if rec.ObservedTimestamp().Before(before) || rec.ObservedTimestamp().After(after) {
+		t.Errorf("ObservedTimestamp() = %v, want between %v and %v (the emit time)", rec.ObservedTimestamp(), before, after)
+	}
+}
+
+// TestEmitterPingTimestampIsPingTime checks the same rule as the request test above, for a ping:
+// Timestamp is Ping.Ping.At (when the ping started), not the time Emitter.Ping runs.
+func TestEmitterPingTimestampIsPingTime(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l)
+
+	at := time.Now().Add(-1 * time.Minute)
+	e.Ping(Ping{Ping: accountant.Ping{At: at}})
+
+	rec := l.records[0]
+	if !rec.Timestamp().Equal(at) {
+		t.Errorf("Timestamp() = %v, want %v (Ping.Ping.At)", rec.Timestamp(), at)
+	}
+}
+
+// TestEmitterRequestDeniedSkipsBodyOutAndThreadState checks §6.5/§6.6: a denied response (the request
+// did not go upstream) skips body.out, common_prefix and the per-thread state update.
+func TestEmitterRequestDeniedSkipsBodyOutAndThreadState(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l)
+
+	denied := "denied"
+	e.Request(Request{
+		Meta:      accountant.RequestMeta{Session: "s1"},
+		Thread:    accountant.Thread{ID: "main"},
+		Forwarded: accountant.NewBody(nil, nil, [][]byte{[]byte("would have been forwarded")}),
+		Host:      HostFacts{Response: ResponseFacts{ErrorKind: &denied}},
+	})
+
+	rec := l.records[0]
+	for _, key := range []string{"body.out.tools.count", "body.out.common_prefix.section"} {
+		if hasAttr(rec, key) {
+			t.Errorf("%s present on a denied request, want absent", key)
+		}
+	}
+	if e.threads.get(threadKey("s1", "main")) != nil {
+		t.Errorf("thread state was updated for a denied request, want untouched")
 	}
 }
 
