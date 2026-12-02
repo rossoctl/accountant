@@ -717,6 +717,52 @@ The proxy uses `github.com/rossoctl/accountant/metrics` ([metrics.md](metrics/me
   empty `RequestID`.
 - The OTel push runs only with `--dashboard` and `--metrics-push-url` (`proxyapp/metricspush.go`).
 
+### W6.8 Saving and restoring the state
+
+W5.3 ("Restart") says why a host saves the state: without a save, every restart drops the active
+changes of every live thread. `host/snapshot` (accountant#150) now holds the shared file I/O both
+hosts wrote on their own: `proxy/accountant_state.go` and `core/accounting/snapshot.go`. A host calls
+it instead of writing the save/restore code again. Neither host has switched to it yet.
+
+What the package holds:
+
+- **`snapshot.Payload`** carries `SavedAt time.Time`, the opaque library blob `State []byte`
+  (`accountant.Trackers.Snapshot`'s output), an optional host-defined `Format int`, and
+  `Extra map[string]json.RawMessage` for any further opaque payload a host keeps beside the state.
+  The proxy's extra is its thinking-count table; the Cortex extra is its sibling-store export. The
+  package reads neither: the host marshals and unmarshals its own.
+- **`snapshot.Save(path, Payload)`** writes atomically: `MkdirAll`, a temp file in the same
+  directory, `Write`, `Sync`, `Close`, `Chmod(0600)`, then `Rename`. A crash before the rename leaves
+  the previous file untouched. This is the pattern both hosts already share.
+- **`snapshot.Load(path)`** reads it back and removes a temp file a crash left beside `path`
+  (the proxy's `removeStaleTemps`). It returns the error as-is, so a host tells a first start from a
+  real failure with `errors.Is(err, fs.ErrNotExist)`.
+- **`Payload.Age(now)`** gives the age from the embedded `SavedAt`, **not** the file's mtime. This is
+  the one place the proxy's design was wrong: an mtime age is corrupted by a copy, a backup or a
+  restore (filed as context-guru#1618). Cortex already uses an embedded timestamp; the shared package
+  takes Cortex's design. The proxy also had no `MkdirAll`, so its first save failed without the
+  directory (context-guru#1617); the shared `Save` always does `MkdirAll`.
+- **`snapshot.Keep(ctx, path, period, build)`** is the one-goroutine periodic saver. On each tick it
+  calls `build`, which returns the payload and whether anything changed. If nothing changed, `Keep`
+  skips the tick entirely, so a host avoids the tracker lock and the marshal on an idle tick (Cortex's
+  `dirty` flag; the proxy's byte-dedup is a weaker form that still marshals). On `ctx` cancellation
+  `Keep` does one final save, so the freshest state lands at shutdown.
+
+What stays with the host, by one decision each:
+
+- **The max age.** No provider cache outlives the longest TTL, so a host refuses a too-old file. The
+  exact limit, and whether a part of the payload survives past it (the proxy keeps its thinking counts
+  for 24h after the snapshot's 1h), is a host rule. `Load` returns the age; the host decides. W5.3
+  warns against copying the proxy's 1h limit without a reason.
+- **Any version or hash gate.** `Trackers.Restore` already rejects a blob whose internal version it
+  does not know, so `Payload.Format` is only for the host's own payload format -- the proxy's
+  body-hash scheme, which it bumps by hand (`cgStateVersion`, W6.3). The package round-trips `Format`
+  and never reads it; a host with no such gate leaves it zero.
+- **Any size bound.** Cortex caps the file at 20 MiB and trims the oldest entries first. Trimming
+  means understanding the payload's internal shape, which the generic package does not have, so a host
+  that needs a cap trims its own blobs before it builds the `Payload`. The package stays small and
+  truly opaque.
+
 ## W7. Recording and totals
 
 ### W7.1 From `Result` to `event.Saving`
