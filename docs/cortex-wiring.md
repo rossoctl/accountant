@@ -423,6 +423,10 @@ are context-guru issues.
 
 ### W6.3 How the proxy builds a `Body`
 
+This section describes the rule. The shared implementation now lives in `host/wire`
+(`wire.Parse`, `wire.AllMarksAsk1h`, accountant#150) -- a host calls it instead of writing this
+again; the proxy still does, until it switches (accountant#157).
+
 - **Sections.** The order is tools, system, messages. A string system prompt is one position. On the
   Responses wire, `instructions` is the system section and each `input` item is one message position
   (`proxy/accountant_savings_body.go`, #899).

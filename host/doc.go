@@ -11,4 +11,9 @@
 // A host still keeps anything that depends on its own concepts: its own operator names, its own operation
 // attribution for a change a host-specific component made, its own dashboard or event output. See the
 // wiring document in docs/ for what a host built on this package still has to do itself.
+//
+// wire/ reads a provider's inference request body into accountant.Body and []accountant.Breakpoint
+// (wire.Parse), and answers whether every cache_control mark in a body asks for the one-hour tier
+// (wire.AllMarksAsk1h). A host's own endpoint-to-wire-format mapping stays with the host: Parse does not
+// need it, since it detects the body's own shape.
 package host
