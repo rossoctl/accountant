@@ -22,7 +22,7 @@ type Tiers struct {
 
 // Zero reports whether every count is zero.
 func (t Tiers) Zero() bool {
-	return t.FreshInput|t.CacheRead|t.CacheWrite|t.Output == 0
+	return t.FreshInput|t.CacheRead|t.CacheWrite|t.CacheWrite1h|t.Output == 0
 }
 
 // Parse reads a `usage` object. ok is false when the object has no field of a known dialect.
@@ -36,7 +36,8 @@ func (t Tiers) Zero() bool {
 //	                 cache_creation_input_tokens, cache_creation.ephemeral_1h_input_tokens
 //	OpenAI Responses input_tokens (includes cache), input_tokens_details.{cached_tokens,
 //	                 cache_write_tokens}
-//	OpenAI chat      prompt_tokens (includes cache), prompt_tokens_details.cached_tokens
+//	OpenAI chat      prompt_tokens (includes cache), prompt_tokens_details.{cached_tokens,
+//	                 cache_write_tokens}
 //	Output only      output_tokens alone, or together with the Anthropic cache fields above with
 //	                 no input_tokens: Anthropic's streaming message_delta carries exactly this on
 //	                 the plain path (output_tokens alone), and the split cache counts on the
@@ -67,7 +68,12 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 		hasInput = prompt != 0
 		t.Output = u.Get("completion_tokens").Int()
 		t.CacheRead = u.Get("prompt_tokens_details.cached_tokens").Int()
-		t.FreshInput = max(prompt-t.CacheRead, 0)
+		// cache_write_tokens (GPT-5.6 and later; 0 before) is reported the same way as on the
+		// Responses path (accountant.go's documented OpenAI conversion treats prompt_tokens and
+		// input_tokens as one rule): a write is still inside the prompt total and must come out of
+		// FreshInput, or it bills at the fresh rate instead of the write rate.
+		t.CacheWrite = u.Get("prompt_tokens_details.cache_write_tokens").Int()
+		t.FreshInput = max(prompt-t.CacheRead-t.CacheWrite, 0)
 	case u.Get("output_tokens").Exists() || u.Get("cache_read_input_tokens").Exists() || u.Get("cache_creation_input_tokens").Exists():
 		// No input_tokens: an output-only event (the Anthropic plain streaming path), or the
 		// Anthropic ?beta=true path's deferred cache split, or both together. Either way there is

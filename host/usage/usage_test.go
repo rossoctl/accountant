@@ -33,6 +33,12 @@ func TestParse(t *testing.T) {
 			Tiers{FreshInput: 20, CacheRead: 80, Output: 7}, true, true},
 		"chat clamps": {`{"prompt_tokens":10,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80}}`,
 			Tiers{CacheRead: 80, Output: 7}, true, true},
+		// cache_write_tokens is reported the same way on the chat dialect as on Responses
+		// (accountant.go's OpenAI conversion treats prompt_tokens and input_tokens as one rule): a
+		// write is still inside prompt_tokens and must come out of FreshInput, or it bills at the
+		// fresh rate instead of the write rate.
+		"chat with cache write": {`{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":10}}`,
+			Tiers{FreshInput: 10, CacheRead: 80, CacheWrite: 10, Output: 7}, true, true},
 		// Anthropic's plain streaming message_delta: output only, no input count.
 		"output only": {`{"output_tokens":42}`, Tiers{Output: 42}, false, true},
 		// A zero input count is not a reported input: hasInput stays false so a merge does not
@@ -140,6 +146,54 @@ func TestMergerDropsA1hCountAboveItsOwnFrameTotal(t *testing.T) {
 					got.CacheWrite, got.CacheWrite1h, c.want1h)
 			}
 		})
+	}
+}
+
+// TestZero covers every field, including CacheWrite1h: Zero's doc says "every count", and the
+// bitwise OR must name all five fields or a hand-built Tiers (not just one that came through
+// Parse, which keeps CacheWrite1h <= CacheWrite) can report Zero()==true with a real 1h count.
+func TestZero(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   Tiers
+		want bool
+	}{
+		"all zero":            {Tiers{}, true},
+		"fresh input":         {Tiers{FreshInput: 1}, false},
+		"cache read":          {Tiers{CacheRead: 1}, false},
+		"cache write":         {Tiers{CacheWrite: 1}, false},
+		"output":              {Tiers{Output: 1}, false},
+		"1h only, hand-built": {Tiers{CacheWrite1h: 5}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := tc.in.Zero(); got != tc.want {
+				t.Errorf("Zero() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestMergerAllZeroStream covers a stream whose every event is benign-zero: Result must still
+// report any=true (an event was seen), with every tier at 0.
+func TestMergerAllZeroStream(t *testing.T) {
+	got := merge(t, `{"input_tokens":0,"output_tokens":0}`, `{"output_tokens":0}`)
+	if got != (Tiers{}) {
+		t.Fatalf("merge = %+v, want the zero Tiers", got)
+	}
+}
+
+// TestMergerLaterZeroInputDoesNotClobber pins the "a reported zero cannot [clobber]" half of
+// Add's contract: a real FreshInput, followed by an event whose input_tokens reads 0 (hasInput
+// false), must leave FreshInput at the real value.
+func TestMergerLaterZeroInputDoesNotClobber(t *testing.T) {
+	got := merge(t,
+		`{"input_tokens":717,"cache_read_input_tokens":6656}`,
+		`{"input_tokens":0,"output_tokens":5}`,
+	)
+	if got.FreshInput != 717 {
+		t.Fatalf("FreshInput = %d, want 717 (a later reported zero must not clobber it)", got.FreshInput)
+	}
+	if got.Output != 5 {
+		t.Fatalf("Output = %d, want 5", got.Output)
 	}
 }
 
