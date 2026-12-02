@@ -337,7 +337,8 @@ numbers are not used: those requirements were dropped.
   its own change, in pipeline order.
 - <a id="r51"></a>**R51.** The saving or cost of a request can be attributed to each context operator. The result
   gives tokens per tier for each context operator (R27, R29), and the sum over the context operators and
-  the items attributed to nobody (a cache break with no plugin cause, R31, and the interaction, [§6.2](design.md#62-tier-rule))
+  the items attributed to nobody (a cache break with no plugin cause, R31, and the interaction, [§6.2](design.md#62-tier-rule),
+  which holds only what no single context operator owns)
   equals the request total. A context operation that is applied again on a later request keeps its
   context operator, so its saving stays with the same plugin.
 - <a id="r57"></a>**R57.** A host does not book a saving that the library says is wrong. `Withhold` names the first
@@ -378,6 +379,19 @@ numbers are not used: those requirements were dropped.
   verdict and it does not detect a compaction: a compaction and any other client edit at or before a change end
   the change in the same way ([§4.3](design.md#43-why-positions-are-section-index)). A host that reports nothing gets no
   record. The host closes its own epoch from the record.
+- <a id="r58"></a>**R58.** The baseline stops at the client's compaction point. The baseline is the client body, and a real
+  client cannot send a body above its model's window: it compacts first. Without a limit, a rewrite that removes a large span
+  (a summary) would save that span again on every later request. A host gives the limit in `RequestMeta`:
+  `Window`, the model's window in tokens, and `CompactionPoint`, the token count at which its client compacts, when that is
+  not the window. When both are set, the lower one applies, and they replace the default. When the host sets neither, the library
+  uses its default window for the model: a short list of provider windows, with no client fact in it (design §6.9). A model that
+  is not listed has no default, the baseline never compacts, and no figure changes. When the baseline reaches the point, the
+  client compacts: the baseline keeps the messages that come after. A span that a rewrite removed from the old messages is not in
+  that baseline, so it books no saving, from that request on. The baseline compacts again when it reaches the point again.
+  The baseline summary is taken as the same size as the forwarded body over the removed span, so the baseline is the client
+  body less the tokens of those spans. The library does not count the baseline's own compaction call, or the cold write of
+  its summary: it never sees that call and has no price for it. Each of these choices can only lower a saving (R45). See
+  [design §6.9](design.md#69-the-compaction-point-of-the-baseline).
 - <a id="r54"></a>**R54.** A rescue credits only what the ping kept alive. Another thread of the same session can keep
   a shared prefix warm: subagents start with the same `system` and `tools`, and each request of one
   refreshes that entry for the others. The host reports the longest prefix of the request that another thread
@@ -496,8 +510,10 @@ Where a question has test cases, a host that compares them with its own code mar
 - <a id="q1"></a>**Q1. The interaction on a rescued request ([§6.2](design.md#62-tier-rule)).** It is attributed to nobody. An alternative is
    to give it to the keep-alive window, because the window caused the state. That would make the
    keep-alive figure larger on every request with large reductions. A decision is needed before the
-   test cases are frozen. v0 reports the interaction only for a saved span at or before the ping's
-   extent, booked at the read tier ([design §6.2](design.md#62-tier-rule)). Other cases add zero, the safe direction (R45).
+   test cases are frozen. The library reports the interaction only for a saved span at or before the ping's
+   extent, booked at the read tier, that the ping read: a change that this request is the first to apply
+   ([design §6.2](design.md#62-tier-rule)). A span that a change removed on an earlier request, and that the ping never read, is the
+   change's own: it books the baseline tier (accountant#152). Other cases add zero, the safe direction (R45).
 
 - <a id="q2"></a>**Q2. Usage-limit weights.** The provider publishes no weights for each tier, so the defaults ([§7.1](design.md#71-billing-plans))
    are the API rate ratios, an estimate. It is not verified whether a subscription response carries

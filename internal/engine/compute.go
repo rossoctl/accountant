@@ -310,7 +310,9 @@ func (r *Request) calc(s ThreadState, usage Usage) (Result, ThreadState) {
 	if !c.skipsPricing() {
 		c.cacheEffects(&res)
 	}
+	c.baselineCompaction()
 	c.price(&res)
+	c.recordCut(&res)
 	if !c.skipsPricing() {
 		res.MessageTokens = c.ratio.between(c.client, c.client.Start[2]-1, len(c.client.Pos)-1)
 		// Only a ratio in range: a hand-built body with no text bytes can pass check 9 with 0 tokens over 0 bytes, a
@@ -498,6 +500,14 @@ func (c *calcState) rangeMedia(k int, s Size, sp span, isBefore bool) nonText {
 func (c *calcState) rangeBody(k int, sp span, isBefore bool) (nt nonText, text int, ok bool) {
 	// In tools or system the range counts content that earlier changes added: clientSide and fwdSide take
 	// it out (accountant#96).
+	if isBefore {
+		// A splice with no Spans: the range comes from the splice, so it is found before the span is tested. The
+		// span of a pure removal at the tail of the list maps past the last message and does not exist in the body.
+		if fs, fe, ok := c.removedRange(k, sp); ok {
+			p := c.client.between(fs-1, fe)
+			return p.nonText, p.bytes - p.media - p.opaque, true
+		}
+	}
 	body, from, to := c.client, c.clientSide(k, sp.from), c.clientSide(k, sp.to)
 	if !isBefore {
 		body = c.fwd
@@ -518,8 +528,65 @@ func (c *calcState) rangeBody(k int, sp span, isBefore bool) (nt nonText, text i
 	if !ok1 || !ok2 || t < f {
 		return nonText{}, 0, false
 	}
+	if !isBefore {
+		f, t = c.insertedRange(k, sp, body, f, t)
+	}
 	p := body.between(f-1, t)
 	return p.nonText, p.bytes - p.media - p.opaque, true
+}
+
+// removedRange is the flat range, in the client body, of the messages the before size of a splice covers
+// (accountant#147). The size of a splice with no Spans covers every message the splice removed, but its span
+// holds one position (opSpans). The marks must come from the whole range, or a thinking signature or an image
+// in another message of it is priced as text. ok is false for every other operation.
+//
+// Both ends come from the splice itself, not from the span. s.At and s.Removed are in the input of the splice,
+// so the splices before it are undone, as items does. The span is no help: undo maps a pure removal past the
+// removed range, and at the tail of the list past the last message. The same computation serves a reported
+// and an active splice (the next request), because activeOps keeps the MessageSplice as it was reported and
+// the items before an active item are the earlier active splices, in pipeline order. So a change reads the
+// same range on every request while the earlier splices stay active, in the same order.
+//
+// ok is also false when the range does not map onto the body: the splice removes more than the body holds. The
+// sizes cannot be right either, and the sum check reports it. The caller reads the span, as before the fix.
+func (c *calcState) removedRange(k int, sp span) (fs, fe int, ok bool) {
+	if k < 0 || k >= len(c.items) {
+		return 0, 0, false
+	}
+	it := c.items[k]
+	s := it.op.MessageSplice
+	if s == nil || len(it.op.Spans) != 0 || sp.from.Section != SectionMessages || s.Removed <= 0 {
+		return 0, 0, false
+	}
+	start := Position{Section: SectionMessages, Index: s.At}
+	end := Position{Section: SectionMessages, Index: s.At + s.Removed - 1}
+	for j := k - 1; j >= 0; j-- {
+		if o := c.items[j]; !o.op.DryRun && o.bad == "" {
+			start, end = undo(start, o.op.MessageSplice), undo(end, o.op.MessageSplice)
+		}
+	}
+	fs, ok1 := c.client.flat(start)
+	fe, ok2 := c.client.flat(end)
+	if !ok1 || !ok2 || fe < fs {
+		return 0, 0, false
+	}
+	return fs, fe, true
+}
+
+// insertedRange is the flat range, in the forwarded body, of the messages the after size of a splice covers:
+// the Inserted messages from the span's start f (accountant#147). t is returned for every other operation.
+// This assumes that no later splice removes a message inside them. If one does, the range reads past them;
+// rangeMedia clamps the error to the marks the body holds, and the sum check reports a gross one.
+func (c *calcState) insertedRange(k int, sp span, body Body, f, t int) (int, int) {
+	if k < 0 || k >= len(c.items) {
+		return f, t
+	}
+	it := c.items[k]
+	s := it.op.MessageSplice
+	if s == nil || len(it.op.Spans) != 0 || sp.from.Section != SectionMessages || s.Inserted <= 1 {
+		return f, t
+	}
+	return f, min(f+s.Inserted-1, len(body.Pos)-1)
 }
 
 // sizeTokens converts one reported size to tokens. A plausible size the host counted (Tokens > 0) is
@@ -549,6 +616,12 @@ type calcState struct {
 	ratio    ratio
 	mediaGap int // the ratio's figure for the ranges of operations unpriced for media_tokens (check 6)
 	hostGap  int // saved tokens that come from Size.Tokens beyond the ratio's figure (check 6)
+
+	cutAt      int  // the last client position the baseline summarized (R58), flat in the client body; -1 = none
+	cutPoint   int  // the compaction point of this request, in tokens; 0 = none
+	cutFired   bool // the baseline reached the point on this request
+	cutGap     int  // the ratio's figure for the spans left out because they are in the summarized part (check 6)
+	cutSkipped int  // the saved tokens that those spans would have booked
 
 	client, fwd       Body
 	clientBPs, fwdBPs []bp
@@ -582,7 +655,7 @@ type calcState struct {
 
 func (r *Request) newCalc(s ThreadState, items []*item, usage Usage) *calcState {
 	c := &calcState{r: r, s: s, items: items, usage: usage, client: r.client, fwd: r.forwarded,
-		tailTo: -1, prevExt: -1, bstar: -1, bstarFwd: -1, readEnd: -1, cachedFwd: -1, prevExtCli: -1}
+		tailTo: -1, prevExt: -1, bstar: -1, bstarFwd: -1, readEnd: -1, cachedFwd: -1, prevExtCli: -1, cutAt: -1}
 	c.noUsage = usage == (Usage{})
 	for j, it := range items {
 		if it.op.MessageSplice != nil {
@@ -2265,20 +2338,38 @@ func (c *calcState) price(res *Result) {
 					estimated = true
 				}
 				d := bt - at
-				if !it.op.DryRun {
+				// a span in the part the baseline summarized saves nothing against it (R58)
+				cut := d > 0 && c.inCut(k, sp)
+				switch {
+				case cut && !it.op.DryRun:
+					// the baseline lacks these tokens too: the conservation check takes them out of the bill difference
+					c.cutGap += c.ratio.sizeOf(sp.before.Bytes, bm) - c.ratio.sizeOf(sp.after.Bytes, am)
+					c.cutSkipped += max(c.ratio.sizeOf(sp.before.Bytes, bm)-c.ratio.sizeOf(sp.after.Bytes, am), 0)
+				case !it.op.DryRun:
 					// what the host's tokens add to the saving beyond the ratio's figure: the
 					// conservation check compares at the ratio (check 6)
 					c.hostGap += d - (c.ratio.sizeOf(sp.before.Bytes, bm) - c.ratio.sizeOf(sp.after.Bytes, am))
 				}
-				if d > 0 {
+				if cut {
+					// no saving: see baseline.go
+				} else if d > 0 {
 					// in tools or system the position counts content that earlier changes added (accountant#96)
 					from := c.clientSide(k, sp.from)
 					var got TierTokens
 					c.addTier(&got, c.client, false, mustFlat(c.client, from), c.bstar, c.clientBPs, d)
-					p.Saved = p.Saved.Add(got)
-					if !it.op.DryRun {
-						c.interaction(res, from, d)
+					if !it.op.DryRun && c.rescuedSpan(res, from, d) {
+						if c.pingNeverSaw(it) {
+							// the ping replayed a body that already lacked the span: it read none of it. The baseline
+							// had no entry for it (the client body expired), so it is priced at the baseline's write tier
+							got = TierTokens{}
+							addWrite(&got, ttlName(c.r.facts.TTL), d)
+						} else {
+							// the ping read the span and the change removed it: both own it, so nobody does
+							addWrite(&res.Interaction, ttlName(c.r.facts.TTL), d)
+							res.InteractionCaused.CacheRead += d
+						}
 					}
+					p.Saved = p.Saved.Add(got)
 				} else if d < 0 {
 					fp, _ := c.fwdSide(k, sp.from)
 					if sp.before.Bytes == 0 && it.op.MessageSplice != nil {
@@ -2303,6 +2394,7 @@ func (c *calcState) price(res *Result) {
 					sb.OpaqueTokens, sa.OpaqueTokens = 0, 0
 					bmr, amr := c.rangeMedia(k, sb, sp, true), c.rangeMedia(k, sa, sp, false)
 					switch dr := c.ratio.sizeOf(sp.before.Bytes, bmr) - c.ratio.sizeOf(sp.after.Bytes, amr); {
+					case dr > 0 && cut:
 					case dr > 0:
 						c.addTier(&p.SavedMessages, c.client, false, mustFlat(c.client, c.clientSide(k, sp.from)), c.bstar, c.clientBPs, dr)
 					case dr < 0:
@@ -2360,18 +2452,16 @@ func (c *calcState) leaveOutOfConservation(k int, it *item) {
 	}
 }
 
-// interaction adds the tokens of a saved span that the rescue turned from write into read (§6.2).
-// Without the ping the span would have been written cold; with it the span is saved at the read
-// tier. The difference is neither the ping's nor the operator's, so it is attributed to nobody.
-// Only the exact case is counted, and anything doubtful is left out (R45): the request is rescued,
-// no sibling kept the entry warm, the span is at or before the ping's extent, and the span is
-// priced at the read tier.
-func (c *calcState) interaction(res *Result, from Position, d int) {
-	if len(c.clientBPs) == 0 { // no breakpoint, no write tier: the interaction is write -> read, so none (§6.2)
-		return
+// rescuedSpan says whether a saved span of d tokens at from is the exact case of a rescue (§6.2): the
+// request is rescued, no sibling kept the entry warm, the span is at or before the ping's extent, and the
+// span is priced at the read tier. A client body that no ping kept would have expired, so the client body
+// would have written the span cold. Only the exact case is counted, and anything doubtful is left out (R45).
+func (c *calcState) rescuedSpan(res *Result, from Position, d int) bool {
+	if len(c.clientBPs) == 0 { // no breakpoint, no write tier: the baseline writes nothing (§6.2)
+		return false
 	}
 	if !c.pingHot || c.r.facts.SharedWarm != nil || c.pingRead() == nil || c.usage.CacheRead <= 0 {
-		return
+		return false
 	}
 	rescued := false
 	for _, e := range res.CacheEffects {
@@ -2379,15 +2469,27 @@ func (c *calcState) interaction(res *Result, from Position, d int) {
 	}
 	flat := mustFlat(c.client, from)
 	if !rescued || flat > mustFlat(c.client, c.fwdToClient(*c.pingRead())) {
-		return
+		return false
 	}
 	var t TierTokens
 	c.addTier(&t, c.client, false, flat, c.bstar, c.clientBPs, d)
-	if t.CacheRead != d {
-		return
+	return t.CacheRead == d
+}
+
+// pingNeverSaw says whether the ping could not have read the span that item it removed: an earlier request
+// already applied the change, and the ping replays the forwarded body of that request, which lacks the span. That
+// holds for a change that is active, and for a change that the host reports again with the ChangeID of an
+// applied one (the item is then a report, and EndRequest stored it over the active copy). A re-report is read
+// as the earlier application whatever its sizes are: the whole span is the change's own. This moves only the
+// split between the change and the interaction, never the total. A change that this request is the first to
+// apply, and a change that was in observe mode on the earlier request (Request.observed), was in the body that
+// the ping read. Doubt keeps the answer false: the span then stays an overlap (§6.2).
+func (c *calcState) pingNeverSaw(it *item) bool {
+	if it.op.DryRun || c.s.PrevPrint == nil || (!it.active && c.r.observed[it.op.ChangeID]) {
+		return false
 	}
-	addWrite(&res.Interaction, ttlName(c.r.facts.TTL), d)
-	res.InteractionCaused.CacheRead += d
+	first, ok := c.s.FirstApplied[it.op.ChangeID]
+	return ok && first >= 1 && first <= c.s.Requests
 }
 
 // conservation is check 6 (§6.5), in tokens: the tokens the client body would have billed, less the
@@ -2410,6 +2512,7 @@ func (c *calcState) conservation(res *Result) {
 	want := c.ratio.upTo(c.client, len(c.client.Pos)-1) - billed
 	net -= c.hostGap   // the ratio's figure: host tokens are exact and the bodies are not
 	want -= c.mediaGap // those operations are unpriced: their tokens are in the bill difference only
+	want -= c.cutGap   // the baseline compacted: it lacks those tokens too (R58)
 	if d := want - net; d > tol+1 || d < -(tol+1) {
 		res.Checks = append(res.Checks, conservationFailure(want, net))
 	}
@@ -2552,10 +2655,13 @@ func (c *calcState) nextState() ThreadState {
 		next.Cache = CacheState{CachePhase: PhaseHot, Extent: &ext, TTL: ttl, EntryTTL: c.r.facts.TTL}
 	}
 	next.PrevPrint = fp
+	if c.cutAt >= 0 {
+		next.baselineCut = &baselineCut{At: c.cutAt, Hash: c.client.Pos[c.cutAt].Hash}
+	}
 	if p := c.s.PrevPrint; p != nil && !c.seeded && fp.At.Before(p.At) {
 		// An out-of-order request must not replace a newer fingerprint: the next request would be
 		// compared with an older body and a wrong gap (accountant#16).
-		next.PrevPrint, next.Cache = p, c.s.Cache
+		next.PrevPrint, next.Cache, next.baselineCut = p, c.s.Cache, c.s.baselineCut
 	}
 	return next
 }

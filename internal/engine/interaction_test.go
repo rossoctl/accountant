@@ -184,16 +184,19 @@ func TestNoInteractionOnATTLRescueWithNoPing(t *testing.T) {
 }
 
 // An active mask, replayed from an earlier request, is priced like a reported one (price loops the
-// active items too). It removes the same 1201 tokens that a rescued request would have written
-// cold, so the interaction is 1201, as for a reported mask.
-func TestAnActiveMaskOnARescuedRequestHasTheInteraction(t *testing.T) {
+// active items too). The earlier request already forwarded the body without the 1201 tokens, and the ping
+// replayed that body, so the ping never read them. The client body would have written them cold, and the
+// mask alone removed them: it books them at the write tier, and no interaction is left (accountant#152).
+// The total is the one that the read price and the interaction gave: 1201 write.
+func TestAnActiveMaskOnARescuedRequestIsPricedAtTheBaselineTier(t *testing.T) {
 	c := exactInteraction()
 	c.reports = true
 	res := c.run()
-	if p := findOp(t, res, "active:mask:1"); p.Saved != (TierTokens{CacheRead: 1201}) {
-		t.Fatalf("setup: active mask saved %+v", p.Saved)
+	if p := findOp(t, res, "active:mask:1"); p.Saved != (TierTokens{CacheWrite5m: 1201}) {
+		t.Fatalf("active mask saved %+v, want 1201 at the write tier", p.Saved)
 	}
-	if res.Interaction != (TierTokens{CacheWrite5m: 1201}) || res.InteractionCaused != (TierTokens{CacheRead: 1201}) {
-		t.Fatalf("interaction %+v caused %+v, want 1201 write -> read", res.Interaction, res.InteractionCaused)
+	wantNoInteraction(t, res)
+	if e := effect(t, res, EffectRescue); e.Saved != (TierTokens{CacheWrite5m: 1368}) || e.Caused != (TierTokens{CacheRead: 1368}) {
+		t.Fatalf("rescue %+v, want the 1368 tokens that the ping read, write -> read", e)
 	}
 }

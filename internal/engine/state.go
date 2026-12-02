@@ -23,6 +23,8 @@ type ThreadState struct {
 	// keeps the first value, so a change that the host reports again does not look new. Code makes a
 	// new map for each new state and never changes a stored one.
 	FirstApplied map[string]uint64
+	// baselineCut is where the baseline compacted (R58); nil when it has not. Not part of the API.
+	baselineCut *baselineCut
 }
 
 // withFirstApplied returns the FirstApplied map for active: the value in prev for a ChangeID that
@@ -176,7 +178,11 @@ type Request struct {
 	breakpoints []Breakpoint
 	facts       EntryFacts
 	start       ThreadState // the thread's state when EndRequest ran; start.Version is the lock
-	ended       bool
+	// observed holds the ChangeID of each change that was active in observe mode (DryRun) and that a report of this
+	// request replaced: EndRequest stores the report over it, so only this record shows that the earlier request
+	// did not apply the change. Set by EndRequest.
+	observed map[string]bool
+	ended    bool
 }
 
 // BeginRequest opens a record that belongs to no thread yet: the thread is known only at the end of
@@ -228,6 +234,32 @@ func (r *Request) EndRequest(thread Thread, forwarded Body, breakpoints []Breakp
 	}
 }
 
+// HeadLifetimeOneHour reports whether a cache write billed its HEAD at the one-hour tier, from
+// cacheWrite (the tokens the response wrote, as the provider reports them) and cacheWrite1h (the
+// subset of cacheWrite billed at the one-hour tier, never an addition to it, matching
+// Usage.CacheWrite1h's own doc). On a write, this is the same test HeadTier uses (CacheWrite1h >
+// 0); if this rule ever needs to change, change that one with it. A write is sequential --
+// breakpoints apply from the start of the context -- so a write that mixes a one-hour breakpoint
+// with a five-minute one has a one-hour HEAD and a five-minute tail: the tokens before the later
+// breakpoint, which the next request that reads this entry reads first, were written at one hour
+// regardless of what the tail got. So cacheWrite1h > 0 is enough, not cacheWrite1h == cacheWrite.
+//
+// A response that wrote nothing (cacheWrite == 0) has no tier of its own to report: it answers
+// prev, the lifetime the host itself remembers from the thread's last write, or true when the
+// host has no earlier write to remember (a read-only turn before any write keeps the asked
+// tier). The host decides what prev means; this function only applies the rule once cacheWrite
+// and cacheWrite1h are known.
+//
+// A host uses this, together with its own memory of the thread's last write, to decide what to
+// pass [Request.LowerTTL]: HeadLifetimeOneHour(cacheWrite, cacheWrite1h, prev) == false means a
+// one-hour ask billed at five minutes, so the host calls LowerTTL(5 * time.Minute).
+func HeadLifetimeOneHour(cacheWrite, cacheWrite1h int, prev bool) bool {
+	if cacheWrite > 0 {
+		return cacheWrite1h > 0
+	}
+	return prev
+}
+
 // LowerTTL tells the library that the response billed a shorter cache lifetime than the request asked
 // for, when the host learns it after EndRequest: a gateway that bills a 1h ask as 5m. Call it before
 // Compute. It lowers EntryFacts.TTL to ttl and, for a ttl below one hour, sets every 1h breakpoint to
@@ -273,6 +305,7 @@ func (r *Request) withReported(s ThreadState) ([]Operation, bool) {
 			reported[op.ChangeID] = true
 		}
 	}
+	r.observed = nil
 	if len(reported) == 0 {
 		return nil, false
 	}
@@ -280,6 +313,11 @@ func (r *Request) withReported(s ThreadState) ([]Operation, bool) {
 	for _, op := range s.Active {
 		if !reported[op.ChangeID] {
 			out = append(out, op)
+		} else if op.DryRun {
+			if r.observed == nil {
+				r.observed = map[string]bool{}
+			}
+			r.observed[op.ChangeID] = true
 		}
 	}
 	for _, op := range r.newCalc(s, r.items(s), Usage{}).activeOps() {

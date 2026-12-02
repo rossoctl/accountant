@@ -11,7 +11,9 @@ import (
 //
 // Why 1h on a mixed write: the provider's constraint is that longer lifetimes come before shorter ones in
 // prompt order (tools, system, messages; docs/cached-prefix.md). So when any 1h tokens were written,
-// the first breakpoint, which ends the head, is 1h. See docs/design.md §6.6.
+// the first breakpoint, which ends the head, is 1h. See docs/design.md §6.6. HeadLifetimeOneHour answers
+// the same question about a write (CacheWrite1h > 0), for a host deciding what to pass Request.LowerTTL;
+// if this rule ever needs to change, change that one with it.
 //
 // A change that takes tokens out of the head, such as a tool declaration, saves them at this tier.
 func HeadTier(u Usage) Tier {

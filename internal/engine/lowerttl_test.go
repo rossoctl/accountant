@@ -85,3 +85,25 @@ func TestLowerTTLGivesTheWholeResultOfTheLowerTTLUpFront(t *testing.T) {
 		t.Fatalf("LowerTTL differs from the TTL given up front:\n up   %+v\n late %+v", up, late)
 	}
 }
+
+// HeadLifetimeOneHour, case by case: a mixed write (part 1h, part 5m) keeps the 1-hour head,
+// because a write is sequential and the head's tier does not depend on the tail's.
+func TestHeadLifetimeOneHour(t *testing.T) {
+	for _, c := range []struct {
+		name                string
+		cacheWrite, cache1h int
+		prev, want          bool
+	}{
+		{"no write, prev true (asked 1h, nothing written yet)", 0, 0, true, true},
+		{"no write, prev false (asked 5m, or the thread's last write was 5m)", 0, 0, false, false},
+		{"write billed entirely at 5m", 100, 0, true, false},
+		{"write billed entirely at 1h", 100, 100, false, true},
+		{"mixed write keeps the 1h head", 100, 40, false, true},
+		{"mixed write, prev does not matter once there is a write", 100, 40, true, true},
+	} {
+		if got := HeadLifetimeOneHour(c.cacheWrite, c.cache1h, c.prev); got != c.want {
+			t.Errorf("%s: HeadLifetimeOneHour(%d, %d, %v) = %v, want %v",
+				c.name, c.cacheWrite, c.cache1h, c.prev, got, c.want)
+		}
+	}
+}

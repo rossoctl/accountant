@@ -48,6 +48,15 @@ type RequestMeta struct {
 	// the first difference (§4.3). Empty means the host says nothing. The library records the verdict
 	// in Result.Compaction and never reads it for pricing.
 	Compaction CompactionTrigger `json:"compaction,omitempty"`
+	// Window is the model's context window in tokens: the most that a prompt can hold. The client cannot
+	// send a body above it, so the baseline compacts when it reaches it (R58). 0 means the host does not
+	// say: the library then uses its default window for the model, and none for a model it does not list.
+	Window int `json:"window,omitempty"`
+	// CompactionPoint is the token count at which the client compacts its own body, when the host knows it
+	// and it is not the window (for example, 95% of the window). It is used instead of Window. When both are
+	// set, the lower one applies. 0 means the host does not say. A value of the host replaces the default
+	// window of the model. With no value and no default, the baseline never compacts (R58).
+	CompactionPoint int `json:"compactionPoint,omitempty"`
 }
 
 // CompactionTrigger says how a client compaction started, as the host knows it.
@@ -102,7 +111,7 @@ type Thread struct {
 type Operation struct {
 	ID       string `json:"id,omitempty"` // unique inside the request only; across requests, use ChangeID (R6)
 	Kind     Kind   `json:"kind"`
-	Operator string `json:"operator,omitempty"` // a host-chosen name, for example "acme.mask" or "tool-prune"
+	Operator string `json:"operator,omitempty"` // a host-chosen name, for example "acme.mask" or "tool-prune" -- or, for a ping's own spend, PingOperator, which the library sets itself
 	DryRun   bool   `json:"dryRun,omitempty"`   // set by the framework: computed but not sent (R12)
 
 	At         Position `json:"at"`              // first position touched, in this operator's output

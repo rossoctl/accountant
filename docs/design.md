@@ -37,6 +37,8 @@ and §6 the `R` numbers are written bare, to keep the comments short; they are t
   - [6.5 Checks](#65-checks)
   - [6.6 The dollar figure](#66-the-dollar-figure)
   - [6.7 When a host books no saving](#67-when-a-host-books-no-saving)
+  - [6.8 Keep-alive costs](#68-keep-alive-costs)
+  - [6.9 The compaction point of the baseline](#69-the-compaction-point-of-the-baseline)
 - [7. Billing plans](#7-billing-plans)
   - [7.1 Billing plans](#71-billing-plans)
 - [8. Errors](#8-errors)
@@ -133,7 +135,8 @@ type Operation struct {
     Kind      Kind   // rewrite | spend | setting. There is no kind for a cache effect: only the library finds one (§4.4).
                      // setting: a request parameter that changes the cost or the cache and that the body does not show (§4.2)
 
-    Operator  string // "context-guru.mask", "tool-prune"; the first part is set by the framework
+    Operator  string // "context-guru.mask", "tool-prune"; the first part is set by the framework --
+                     // or, for a ping's own spend, PingOperator, which the library sets itself
 
     DryRun    bool // set by the framework: computed but not sent (R12)
 
@@ -328,6 +331,16 @@ and can be reported as unpriced ([R19](spec.md#r19)).
      size's bytes beyond the range's text and beyond the host's mark, clamped to what the body holds of that kind.
      So a host that marks only `MediaBytes`, as hosts did before `OpaqueBytes`, still gets the opaque price for a
      signature in the range, and the size agrees with check 6, which takes the opaque bytes from the body.
+     **The range of a splice.** A splice with no `Spans` has one size over every message it removed (`SizeBefore`)
+     or inserted (`SizeAfter`). The library reads the body marks over that whole range (accountant#147). Before
+     size: from `At` to `At+Removed-1` in the input of the splice, with the splices before it undone. Both ends
+     come from the splice, not from its span, so a splice that only removes messages (`Inserted` 0) is read
+     over the removed messages and not past them. The same holds at the tail of the list and for the whole list,
+     where the span maps to no message. An active splice reads the same range on every later request while the
+     earlier splices stay in `Active`, in the same order. After size: the `Inserted` messages in the forwarded body. This assumes that no later splice
+     removes a message inside them. An operation with `Spans` is read over its spans, as before. Before this
+     rule, the library read one message only, and a signature or an image in another message of the range was
+     priced as text.
    - **A thinking block can carry its own count** (D16, accountant#77). `NewBodyCounted` takes a lookup function. For
      each opaque string it calls the function with the string's `OpaqueKey` (the 64-bit FNV-1a hash of the string as
      JSON decodes it). A known count adds the string's bytes to `PosHash.OpaqueCounted` and the count to
@@ -532,6 +545,14 @@ usage, the host's call still lowers, where the inferred rule would not. The host
 proved. A turn that wrote nothing has no tier of its own in the bill, so the host uses the thread's last billed tier
 (wiring document, W6.6). The engine knows only 5m and 1h, so a `ttl` between them sets the breakpoints to 5m.
 `LowerTTL` leaves `EntryFacts.Lifetime` alone.
+
+`HeadLifetimeOneHour(cacheWrite, cacheWrite1h, prev)` is the one rule for deciding what to pass `LowerTTL`, so two
+hosts (or two code paths in one host) do not each write their own and drift (cortex#2259, found live: one host's
+copy answered the opposite of the other's for the same mixed write). A write is sequential, so a write that mixes a
+1h breakpoint with a 5m one still bills its HEAD -- the tokens before the later breakpoint, which the next request
+to read this entry reads first -- at 1h: `cacheWrite1h > 0` is the test, not `cacheWrite1h == cacheWrite`. A turn
+that wrote nothing answers `prev`, the tier the host remembers from the thread's last write (`true` with no earlier
+write to remember, so a read-only turn before any write keeps the asked tier).
 
 **A TTL that is too long is wrong in both directions, not only high (cortex#2136).** A host that does not lower a
 downgraded 1h ask gives the library an entry that lives 1h where the provider kept it 5m:
@@ -1339,6 +1360,10 @@ type PingFacts struct {
 }
 func (p PingFacts) Apply(f *EntryFacts) // copies LastPing, PingWindow, PingUsage (nil when zero) and PingTTL
 func PingOps(p Ping, b Billing) (RequestOps, PingFacts)
+// PingOperator is the Operator of the one Operation PingOps builds: "keeper". The library sets
+// it, not the host, so a host can recognize a ping's own operation among the ones it reports
+// itself, instead of matching the literal.
+const PingOperator = "keeper"
 // PingWindowID is the one rule for the window id that PingOps uses: "ka:" + thread + ":" + start in
 // RFC 3339 UTC, with "" as "main". A host calls it for a ping that PingOps does not see (a refused
 // one), so the id in its ping event equals the change of the rescue. It does not check start: a zero
@@ -1497,23 +1522,55 @@ at the tier of the client request. A saving that crosses the threshold is marked
 the size of the rate step on the forwarded tokens is not in the saving. That is an understatement,
 the safe direction.
 
-**The interaction.** On a rescued request, the content changes are priced in the hot state (rule
-above). Without the ping they would have been priced cold, which is worth more. The difference is
-neither the ping's nor the content changes' alone. The library reports it as
-`Result.Interaction`, attributed to nobody, so the request total still equals the bill without
-the context operations minus the bill with them.
+**The rescued request.** The client body, with no ping, would have expired. It would have written every
+token of the request cold. So on a rescued request, a span that a content change removed is worth the
+write price against that baseline. Two things can have kept a removed span out of the bill:
 
-**What v0 reports.** With no client breakpoint there is no write tier, so `Interaction` is empty. `Interaction` is the tokens of a saved span that the client body would have
+- **The ping never read the span.** The change was already applied on the previous request. The ping replays
+  that request's forwarded body, which lacks the span. Only the change removed it. The change books the span at
+  the **baseline tier**, the write tier at the entry's TTL. No interaction is left. (accountant#152) A host that reports the
+  same change again on every request, with the same `ChangeID`, is in this case too, whatever sizes the new report has: the
+  whole span is the change's own, and only the split moves. A change that was in observe mode on the previous request is not:
+  it removed nothing then.
+- **The ping did read the span.** This request is the first to apply the change (or the first to enforce a change
+  that was in observe mode). The body that the ping replayed still held the span. Either the ping alone or the change alone would have avoided the cold write,
+  so neither owns the difference.
+
+The rescue effect credits only what the ping read, as before: the smaller of the tokens up to the ping's extent
+and the tokens that the request read (R54). A span that the ping never read is not in it.
+
+**The interaction.** In the second case the change books the span at the read tier, the hot state. Without the
+ping it would have been priced cold, which is worth more. The difference is neither the ping's nor the change's
+alone. The library reports it as `Result.Interaction`, attributed to nobody. In both cases the request total
+equals the bill without the context operations minus the bill with them: only the split between the operators and
+the interaction moves.
+
+**What the library reports.** With no client breakpoint there is no write tier, so `Interaction` is empty. `Interaction` is the tokens of a saved span that the client body would have
 written cold. `Result.InteractionCaused` is the same tokens at the read tier, as the operation
 books them. The host prices `Interaction` minus `InteractionCaused`: for 1,201 tokens on Sonnet,
 1,201 × (3.75 − 0.30)/Mtok = $0.00414. Both are zero unless all of these hold:
 
 - the request has a `rescue` effect, and no `SharedWarm` (R54);
 - the span is a non-`DryRun` `rewrite` that saved tokens;
-- the span is at or before the ping's extent, and the operation books it at the read tier.
+- the span is at or before the ping's extent, and the operation would book it at the read tier;
+- the ping read the span: the change is not applied on the previous request (a reported change, or one
+  enforced after observe mode). A change that was applied on the previous request books the span at the
+  write tier and adds no interaction.
 
-**The limit.** Any other case adds zero: a span after the ping's extent, a span after B\*, and a
-rescue that is a TTL leg. A doubtful figure may only lower a saving (R45), so the library does not
+**Example** (accountant#152). Opus, 5-minute cache. A summary removed 819,794 tokens on the previous request. A
+ping kept the summarized prompt (191,259 tokens) warm. The request after the idle gap books:
+
+| Part | Before | After |
+|---|---|---|
+| Summary: the removed span | $0.12 (read price) | $3.1 (baseline write price) |
+| Rescue: what the ping read, 191,259 tokens | $0.70 | $0.70 |
+| Interaction | $2.99 | 0 |
+| Total | $3.81 | $3.81 |
+
+(The rates are 0.15 for a read and 3.8 for a write, per million tokens.)
+
+**The limit.** Any other case adds zero interaction: a span after the ping's extent, a span after B\*, a span that the
+ping never read, and a rescue that is a TTL leg. A doubtful figure may only lower a saving (R45), so the library does not
 guess. The figure is then too low, the safe direction. Conservation (check 6) counts tokens across
 tiers, so it does not see the difference ([spec Q1](spec.md#q1)).
 
@@ -1983,8 +2040,8 @@ Example: `retrieve` inserts 25,000 tokens into an 8,000-token body of messages, 
 removes 20,000 of them. 20,000 is above 8,000, but not above 8,000 + 25,000, so the request passes.
 
 **The size argument was removed.** Earlier releases let a host pass its own prompt size to `Withhold`, with the
-constant `SizeNotGiven`, and the `metrics` field `Observation.TokensBefore`. This release removes all three (rossoctl/context-guru#1523).
-A call with a size is now a compile error. `Withhold` no longer returns `size_unknown`. The constant `WithheldSizeUnknown` stays, deprecated, because a host can still re-export it (Cortex does today). It is the name of a value in old log lines.
+constant `SizeNotGiven`, and the `metrics` field `Observation.TokensBefore`. v0.14.0 removed the size argument, `SizeNotGiven` and `Observation.TokensBefore` (rossoctl/context-guru#1523).
+A call with a size is a compile error. `Withhold` no longer returns `size_unknown`. v0.14.0 kept `WithheldSizeUnknown`, deprecated, for one more release, and this release removes it (#144). A host that names it gets a compile error. Old log lines can still hold the value `size_unknown`.
 
 **What a host books for a withheld request.** No saved or caused tokens of an operation, no cache effect and
 no interaction. The call of each `spend` is real cost, so the host books it. A host can have more gates of
@@ -2011,6 +2068,70 @@ formula itself. All of them are pure and do no I/O. The rate table is the host's
 - **What the host owns.** The size of the ping body (`FreshInput`), its output budget, and the prompt size
   that picks the tier (`PromptTokens`, when it is not `Prefix + FreshInput`) are facts about
   the host's own request. The host gives them. The library only prices them.
+
+### 6.9 The compaction point of the baseline
+
+Spec [R58](spec.md#r58). The baseline is the client body: what the client alone would have sent. A real client cannot
+send a body above its model's window. When its prompt reaches the window, it compacts: it replaces the messages so far
+with a short summary. Without this limit, a rewrite that removes a large span would save that span again on every later
+request, long after the client would have compacted (accountant#151).
+
+**What the host passes.** Two optional fields of `RequestMeta`, on each request:
+
+| Field | Meaning |
+|---|---|
+| `Window` | The model's context window, in tokens. |
+| `CompactionPoint` | The token count at which the client compacts its own body, when that is not the window (for example, a client that compacts at 95% of the window). |
+
+The point is the lower of the two when both are above 0, and the one that is above 0 when only one is. A value of the host replaces
+the default. When both are 0 or negative, the point is the **default window** of the request's model. The library keeps a short
+table of provider windows (`modelwindow.go`). It holds the model's window only, never the point at which some client compacts:
+that is the host's to give in `CompactionPoint`. The table matches one whole normalized id (lower case, no `[1m]` mark, no gateway or
+vendor prefix, no Bedrock version, no date) and never a prefix. It lists claude-opus-5, claude-sonnet-5, claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5 at
+1,000,000, and claude-opus-4-5, claude-sonnet-4-5 and claude-haiku-4-5 at 200,000. A model with a 200k window and a larger one behind a flag is listed
+at 200k: the smaller value can only lower a saving. A host that runs the larger window passes it in `Window`. No OpenAI model is
+listed. A model that is not listed has no point, nothing in this section applies, and every figure is as before.
+
+**The rule.**
+
+1. The baseline size is the client body in tokens (the request's own byte ratio), less the tokens that the spans at or
+   before the cut removed (step 4).
+2. When the baseline size reaches the point (at or above it), the baseline compacts on this request. The cut is the last position of the
+   client body of this request. It is stored with the hash of that position. A hash covers its whole prefix, so an equal hash
+   on a later request proves that the client body still starts with the same messages.
+3. A request keeps the stored cut while the client body still holds it. If the hash differs, or the position is gone (the client
+   compacted for real, or edited the old messages), the cut is dropped, and the client body is the baseline again. A request
+   with no point drops the cut too. A request with no usage keeps the stored cut and makes none.
+4. A `rewrite` span in the **messages** section that starts at or before the cut books no saved tokens and no interaction. It
+   keeps its added tokens (a cost). A span of `tools` or `system` is never cut: the client keeps those. A span that starts
+   before the cut and reaches past it books nothing, as a whole (the doubtful part goes down).
+5. The saved tokens that step 4 left out are taken out of the bill difference in check 6. The baseline lacks them too,
+   so the check still holds. `Result.BaselineCompaction` shows the point, whether this request is the one where the baseline
+   compacted (`Fired`), the cut (`At`) and the tokens left out (`NotBooked`).
+
+**The size of the baseline after its compaction.** The library takes the baseline summary as the same size as the forwarded
+body over the removed span. So the baseline after the cut is the client body less the tokens of the spans in the cut. The
+host does not give a ratio. It is the best estimate the library has: the host's own rewrite is a summary of the same span.
+A host that knows a better size cannot give it today. A larger baseline summary would raise the saving, so the library
+does not take one. The baseline then grows with the same messages as the client body, and
+compacts again when it reaches the point again.
+
+**Forks and the rescue.** A fork does not inherit the cut of its parent: its baseline starts from its own client body, so a
+summary can book again in the fork until the fork's baseline reaches the point. The rescue effect keeps its full value after
+the cut: it credits what the ping read, and the ping read it whatever the baseline holds.
+
+**What the library does not count.** The call that the baseline's client would make to write its summary, and the cold write of
+that summary on the next request, are not counted. The library never sees that call, and a host that could price it has no
+way to tell the library. A baseline that pays them costs more, so a saving against it is larger. Leaving them out can only lower a saving.
+
+**What can only lower a saving.** The cut covers the whole client body of the request on which the baseline reaches the point,
+so a change reported on that very request books nothing. A span that reaches past the cut books nothing. The baseline's
+cold tier is not modeled: the tokens after the cut keep the tier that the client body gives them.
+
+**Example** (accountant#151). Window 1,000,000. A summary at a client body of 900,000 removes 819,800 tokens. That request
+books 819,800 at the cold write tier: the baseline is below the window. The next request, at 950,000, books 819,800 at the read
+tier. The request at 1,000,000 reaches the window: the baseline compacts, the summary books 0, and so does every later
+request, until the baseline (the client body less 819,800) reaches 1,000,000 again, at a client body of 1,819,800.
 
 ## 7. Billing plans
 

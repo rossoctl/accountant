@@ -407,6 +407,21 @@ are context-guru issues.
 | A panic before the forward | `drop` the open record. | A record that never ends must not stay in memory. | `proxy/proxy.go` (`accDrop`) |
 | A panic in `Compute` or in ping pricing | Recover, log, book no figure. The fallback reason is `no_result`; the log names `compute_panicked`. | The keeper runs pings in its own goroutine, so a panic would end the process (#918). | `proxy/accountant_savings.go` (`computeSafe`), `proxy/accountant_ping.go` |
 
+`host/skip` (accountant#150) now holds five of this table's seven rows: `skip.Reason` over
+`skip.Input` returns `no_record`, `server_held_history`, `rejected_status`, `deferral_unplaced` or
+`upstream_rounds=N`, in this order; `skip.Rejected` is the status rule; `skip.ServerHeldHistory` reads
+the body. Three things stay with the host, by one decision each:
+
+- **The panic-before-the-forward row.** Not in `skip.Reason`: that record is dropped before any
+  `Compute` call is even considered, so there is no reason string to decide.
+- **`compute_panicked`.** Not in `skip.Input`. A library panic is the result of the `Compute` call,
+  caught by the host's own recover wrapper, not a fact known before the call.
+- **The usage check.** Not a row of this table at all: whether the usage is priceable is W6.5 gate 1
+  (`unpriced`), a separate axis the two hosts order differently against these structural reasons. One
+  host checks usage before this table's rows (W6.5 lists `unpriced` first); the other checks usage
+  only after `skip.Reason` passes. So each host runs its own usage check around the shared answer, and
+  `skip.Reason` stays structural.
+
 ### W6.2 When the calls run
 
 1. **Before the pipeline**, the proxy keeps the client body. The session is known only after the
@@ -421,6 +436,10 @@ are context-guru issues.
    §6.1, R53).
 
 ### W6.3 How the proxy builds a `Body`
+
+This section describes the rule. The shared implementation now lives in `host/wire`
+(`wire.Parse`, `wire.AllMarksAsk1h`, accountant#150) -- a host calls it instead of writing this
+again; the proxy still does, until it switches (accountant#157).
 
 - **Sections.** The order is tools, system, messages. A string system prompt is one position. On the
   Responses wire, `instructions` is the system section and each `input` item is one message position
@@ -437,6 +456,10 @@ are context-guru issues.
 - **Breakpoints.** One for each position. If one position has two marks, 1h wins over 5m.
 - **The body hash is versioned.** The state file has a wrapper version (W5.3). Change it whenever the
   body hash changes. Otherwise a restored state compares bodies hashed in two ways.
+- **A thinking block's own token count** (design D16) is `accountant.NewBodyCounted`'s `count` lookup.
+  `host/thinkcount` (accountant#150) now holds the shared table (`Table`, `FromBody`, `Collector`) and the
+  SSE-payload reader it reads a stream with (`host/sse`); the proxy's own `thinkcount` package still does,
+  until it switches.
 
 ### W6.4 Which operations the host builds
 
@@ -520,6 +543,23 @@ How the proxy books what passes:
 
 ### W6.6 Keep-alive pings, shared warmth and billed lifetime
 
+- **Reading the usage block.** `host/usage` (accountant#150) now holds the shared tiers type
+  (`usage.Tiers`), the dialect parser (`usage.Parse`) and the stream-merge (`usage.Merger`). It reads
+  the Anthropic and OpenAI (Responses and chat) dialects into `FreshInput`, `CacheRead`, `CacheWrite`,
+  `CacheWrite1h` and `Output`. A host feeds each stream event through `Parse`, then `Merger.Add`: the
+  merge replaces `FreshInput` with the last event that reported a nonzero input count, and takes the
+  maximum of each cache tier and of `Output`. It fixes a real bug in context-guru's `ParseSSEUsage`
+  (filed as context-guru#1610): on the Anthropic `?beta=true` path the cache split is deferred from
+  `message_start` to a later event that repeats no `input_tokens`, and `ParseSSEUsage` dropped that
+  event's cache counts, so `CacheWrite`/`CacheRead` read as a silent zero. `host/usage` reads the
+  cache fields on the output-only branch too, so the deferred split lands. The merge was checked
+  against Cortex's `foldAnthropicFrame`/`mergeAnthropicUsageMaxSeen`, the proven-correct reference:
+  7 representative Anthropic streaming sequences (plain path, `?beta=true` deferred cache, the
+  cortex#2253 total-then-split case, the 1h fits/oversized cases, all-zero, a later zero) all agreed.
+  Each host keeps its own miss classification and request-lifecycle wiring: context-guru's
+  `respfacts.Miss` (the classification-with-reasons system, #200) and Cortex's `InferenceExtension`
+  filling depend on each host's own concepts, so they stay host-specific, as the "the accountant is
+  generic" rule requires. This package gives the neutral `Tiers`/`Parse`/`Merger` primitives only.
 - **Pings** (`proxy/accountant_ping.go`). The proxy refuses a ping that has a zero `Window`, a status that
   is not 2xx, or zero usage. `Ping.At` is the ping's start (`TS − DurationMs`). `Billing` is always
   `BillingAPI`.
@@ -529,27 +569,62 @@ How the proxy books what passes:
 - **Ping facts.** A `PingStore` holds them, at most 4096 entries keyed by session and thread. The request
   reads the facts, and after `Compute` it drops them only if their `PingWindow` is the one it read. The
   proxy counts `cg_keepalive_rescue_facts_missing_total` when a request ended a gap with pings but found
-  no facts.
+  no facts. `host/record` (accountant#150) now holds this store (`record.PingStore`), with the same 4096
+  bound, the same arbitrary (map-order) eviction, and the same peek-then-drop-on-price rule.
 - **Shared warmth (R54)** (`proxy/accountant_shared.go`). The proxy keeps the last forwarded `Body` and
   breakpoints of each thread: at most 4096 sessions, at most 64 threads each. The siblings are the other
-  threads of the session, inside the TTL and not later than this request.
+  threads of the session, inside the TTL and not later than this request. `host/record.SiblingStore`
+  (accountant#150) now holds this store, with the same two-level bound (4096 sessions, LRU by a use
+  counter; 64 threads each, oldest `at` first) and the same `SharedWarmFrom` call.
 - **Billed lifetime** (`proxy/accountant_wire.go`, `proxy/accountant_tier.go`). `EntryFacts` starts as
   `TTL` 5m and `LifetimeUnknown`. `apply.CacheLifetime` (the cold gate's rule) sets `LifetimeExact` or
-  `LifetimeMinimum` when it knows the provider. With `LifetimeExact`, `TTL` is 1h only when every breakpoint
-  asks for 1h. When the usage shows that a 1h ask was billed as
+  `LifetimeMinimum` when it knows the provider. The provider-to-lifetime table itself (Anthropic's two
+  tiers, OpenAI's GPT-5.6+ minimum) now also lives in `host/providerfacts` (`For`, accountant#150): a
+  plain, bifrost-free copy with the same rows, so a new host can call it directly. Neither host has
+  switched to it yet. `apply.CacheLifetime` and `core/accounting/facts` each still carry their own copy.
+  They were checked against `host/providerfacts.For` once, during accountant#150's own PR: 3,048
+  composed cases, through `accrec.EntryFacts` and `facts.For` (not the lower-level helpers), all agreed.
+  No test in this repo keeps them in agreement; a future edit to one copy can still drift from the
+  others. One of those 3,048 checks looked like a disagreement and was not: `apply.CacheLifetime` alone
+  returns a bare `0` duration for the OpenAI-unknown row, but its caller `accrec.EntryFacts` has no
+  switch case for that row, so the proxy's real `EntryFacts.TTL` keeps its 5m starting value regardless.
+  With `LifetimeExact`, `TTL` is 1h only when every breakpoint asks for 1h. When the usage shows that a
+  1h ask was billed as
   5m, the proxy calls `LowerTTL(5m)` before `Compute` (#919). A store of at most 8192 entries remembers
-  each thread's billed tier (#1078). The rule (`accrec.BilledTTL`):
-  1. A response that wrote to the cache bills its tier on the tokens it wrote: 1h only when all of them are 1h
-     (`CacheWrite1h` = `CacheWrite`; check 8 refuses a larger `CacheWrite1h`). The thread remembers that tier.
-     This step needs a host that fills `CacheWrite1h` from the bill. For a host that never fills it, every write
-     looks like 5m.
+  each thread's billed tier (#1078); `host/record.TierStore` (accountant#150) now holds that store, keyed
+  with `record.PingKey` like the ping store, with the same 8192 bound and the same whole-map reset when it
+  is full and a new key arrives (not LRU). The `BilledTTL` rule that reads it stays with the host: it
+  depends on the host's own billed-tier split. The rule is `accountant.HeadLifetimeOneHour` (added for cortex#2259;
+  `accrec.BilledTTL` calls it too, as `keepalive.HeadLifetimeOneHour` before the move):
+  1. A response that wrote to the cache bills its HEAD at the tier of the HEAD's breakpoint: 1h as soon as
+     any of the write is 1h (`CacheWrite1h > 0`), not only when all of it is (`CacheWrite1h` = `CacheWrite`;
+     that stricter test is `keepalive.BilledOneHour`, a different, same-named function the library does not
+     export, used only for dashboard reporting — check 8 still refuses a `CacheWrite1h` larger than
+     `CacheWrite`, which is a different check). A write is sequential: breakpoints apply from the start of
+     the context, so a write that mixes a 1h breakpoint with a 5m one still has a 1h head, the part the next
+     request reads first. The thread remembers that tier. This step needs a host that fills `CacheWrite1h`
+     from the bill. For a host that never fills it, every write looks like 5m.
   2. A response that wrote nothing keeps the thread's last billed tier. Without this step, the read-only turn
      after a downgraded write is priced at 1h again, and a `rescue` on it is too high.
   3. A thread with no write yet keeps the asked tier.
 
   **Cortex** applies the same rule in `Host.Compute` (`core/accounting/host.go`, `billedOneHour`, cortex#2142).
   It keeps the tier in its per-thread `threadBilling` entry, with the 10,000-thread bound, and counts each
-  lowered request in `llm.cache.ttl_downgrades`. Neither host saves the tier in a snapshot.
+  lowered request in `llm.cache.ttl_downgrades`. `billedOneHour` copied the stricter, wrong test above a
+  mixed write for a time (cortex#2259): it lowered a 1h head to 5m where this rule keeps it. Fixed in
+  rossoctl/cortex#2260, which switched it to this section's rule. Neither host saves the tier in a snapshot.
+- **The shared stores (`host/record`, accountant#150).** `host/record` now holds the three stores above as
+  one package: `record.PingStore`, `record.SiblingStore` and `record.TierStore`. The code moved from
+  context-guru's own copy, unchanged in bound and eviction. The stores stay key-agnostic: `PingStore` and
+  `TierStore` take a plain string key, and `record.PingKey(session, threadID)` gives the one format both
+  expect (session and thread joined by a NUL byte). The host still maps its own primary-thread name onto
+  the library's first thread ("main") and passes the mapped id to `PingKey`: that mapping depends on the
+  host's own thread ids, so it stays with the host. For **Cortex this is a shared concept, not a drop-in
+  dedup.** Cortex keeps its own equivalents (`core/accounting/ping.go`, `sibling.go`, and the
+  `threadBilling` store in `host.go`) with different bounds (10,000 entries, trimmed to 9,000 by age) and
+  host-specific features these ported stores do not have: a JSON snapshot of the siblings, and a
+  per-breakpoint "own lifetime" 1h TTL (cortex#1603). A later move to `host/record` would need the host to
+  keep those features itself. Neither host has switched to `host/record` yet.
 - **Compaction (R55).** `RequestMeta.Compaction` is `CompactionUnknown` after a compaction that the
   proxy found by phrase match. Otherwise it is empty (`proxy/agentcompaction.go`).
 - **Billing.** The proxy sets `Billing{Mode: BillingAPI}` on every request. It does not tell a

@@ -106,6 +106,15 @@ A host adds one method to its `Pricer`:
   on billed usage and on the tokens of the operations. It is exact only as far as those tokens are. When an operation's tokens are an estimate, the operation
   is `Estimated` and the request is already marked. The `estimated` that `PriceAt` returns is used as for `Price`.
 
+## The compaction point of the baseline
+
+A baseline stops at a compaction point (spec R58): the host's `RequestMeta.Window` or `CompactionPoint`, else the default window of a
+listed model (design §6.9). The sink
+does nothing new. It maps the figure as before, and the figure holds less saving once the baseline has compacted: a span that
+a rewrite removed from the old messages books 0 in `saved.tokens`, `saved.usd` and `interaction.usd`. The size without the
+operations (the `SizedPricer` side) is the billed size plus the saved tokens that were booked, so it is the size of the
+compacted baseline. A host that sets neither, with a model that is not listed, gets the same figures as before.
+
 ## Counters
 
 OTel names use dots. The collector converts them to Prometheus names (`llm_savings_saved_tokens_total`).
@@ -187,6 +196,10 @@ difference.)
    becomes `mark_premium`, and `markPayback` becomes `mark_payback`.
 6. **Interaction.** The operations already book `InteractionCaused` (the read). The sink books the difference,
    `Interaction` minus `InteractionCaused`, as `direction=saved` when it is positive and `added` when it is negative.
+   The interaction holds only what no single operator owns (design §6.2). On a rescued request, a span that a change
+   removed on an earlier request, and that the ping never read, is the change's own: it books to `saved.usd` of that
+   operation at the baseline tier (the write price), and not to the interaction. Only a span that the ping did read, and that
+   this request's change removed, is split as before. The net saving does not change: the split moves.
 7. **Component label.** The name is the operator without its prefix (`context-guru.mask` gives `mask`). With
    `WithComponents`, any other name becomes `other`. Without it, the first 64 names are kept and the rest become
    `other`.

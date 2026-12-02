@@ -33,8 +33,12 @@
 // Usage{Input: 1000, CacheRead: 8000}. If Input is not reduced, the 8,000 cached tokens count twice.
 // No check reports this: the ratio and every saving come out too high, so the host must subtract.
 // Limits: this rule assumes that prompt_tokens includes the write tokens, which docs/ does not yet
-// state. Usage has no 12-hour tier. Put all writes in CacheWrite and leave CacheWrite1h at 0. The
-// library books a write by the TTL of the Breakpoint, not by CacheWrite1h: only "1h" reaches the long
+// state. CacheWrite's own path is unconfirmed too: unlike its sibling cached_tokens, no corpus
+// sample has it bare or nested under *_details. host/usage.Parse (accountant#150) reads both and
+// prefers the nested path when both are present, so a host using it is safe either way; a host
+// converting by hand should do the same until the wire shape is pinned. Usage has no 12-hour tier.
+// Put all writes in CacheWrite and leave CacheWrite1h at 0. The library books a write by the TTL of
+// the Breakpoint, not by CacheWrite1h: only "1h" reaches the long
 // tier. The 2.5x price of a 12-hour write has no tier, so that extra price is not tracked.
 //
 // Gemini (not yet recorded in docs/cached-prefix.md): promptTokenCount includes the cached tokens. Subtract them.
@@ -85,12 +89,34 @@ func RatioFromText(tokens, bytes int, capped bool) Ratio {
 // NewTrackers returns an empty set: every thread starts with no history.
 func NewTrackers() *Trackers { return engine.NewTrackers() }
 
+// HeadLifetimeOneHour reports whether a cache write billed its head -- the tokens before the
+// latest breakpoint, which the next request to read this entry reads first -- at the one-hour
+// tier, from cacheWrite and cacheWrite1h (a subset of cacheWrite, never an addition to it,
+// matching [Usage.CacheWrite1h]'s own doc). A write that mixes a one-hour breakpoint with a
+// five-minute one still has a one-hour head, so cacheWrite1h > 0 is enough, not cacheWrite1h ==
+// cacheWrite. A response that wrote nothing (cacheWrite == 0) answers prev, the lifetime the host
+// remembers from the thread's last write (or true with no earlier write to remember).
+//
+// A host uses this, with its own memory of the thread's last write, to decide what to pass
+// [Request.LowerTTL]: false means a one-hour ask billed at five minutes, so the host calls
+// LowerTTL(5 * time.Minute).
+func HeadLifetimeOneHour(cacheWrite, cacheWrite1h int, prev bool) bool {
+	return engine.HeadLifetimeOneHour(cacheWrite, cacheWrite1h, prev)
+}
+
 // ComputeStandalone prices operations that have no request record, such as a keep-alive ping.
 func ComputeStandalone(ops RequestOps) Result { return engine.ComputeStandalone(ops) }
 
 // PingOps turns a keep-alive [Ping] into a [RequestOps] with one spend, for [ComputeStandalone], and
 // returns the [PingFacts] the thread's next real request passes in [EntryFacts].
 func PingOps(p Ping, b Billing) (RequestOps, PingFacts) { return engine.PingOps(p, b) }
+
+// PingOperator is the Operator of the one Operation [PingOps] builds: the keep-alive ping's
+// spend. The library sets it, not the host, so it carries no host prefix (contrast
+// [Operation].Operator's own doc, "a host-chosen name"). A host matches it against a computed
+// result's own operations to recognize which one is the ping's spend, instead of matching the
+// literal "keeper".
+const PingOperator = engine.PingOperator
 
 // PingWindowID gives the id of the keep-alive window that starts at start on thread: the ChangeID of
 // the ping's spend, [PingFacts].PingWindow, and the change of the rescue on the thread's next request.
@@ -225,12 +251,7 @@ const (
 	WithheldCheckSpans        = engine.WithheldCheckSpans
 	WithheldCheckOther        = engine.WithheldCheckOther
 	WithheldUnpriced          = engine.WithheldUnpriced
-	// WithheldSizeUnknown is no longer returned by [Withhold]: it belonged to the size argument, which was
-	// removed. The name stays for a host that still re-exports it, and for old log lines.
-	//
-	// Deprecated: nothing returns it.
-	WithheldSizeUnknown     = engine.WithheldSizeUnknown
-	WithheldImplausibleSize = engine.WithheldImplausibleSize
+	WithheldImplausibleSize   = engine.WithheldImplausibleSize
 )
 
 // Withhold returns the first gate a [Result] fails, or "" when a host may book its savings. With a
@@ -288,6 +309,8 @@ type (
 	Unpriced         = engine.Unpriced
 	CheckFailure     = engine.CheckFailure
 	CompactionRecord = engine.CompactionRecord
+	// BaselineCompaction is Result.BaselineCompaction: how the compaction point of the baseline applied (spec R58).
+	BaselineCompaction = engine.BaselineCompaction
 )
 
 const (

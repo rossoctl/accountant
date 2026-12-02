@@ -21,6 +21,11 @@ type Result struct {
 	// (RequestMeta.Compaction). It is a record for the host, which closes its own epoch on it. It
 	// changes no figure.
 	Compaction *CompactionRecord
+	// BaselineCompaction says how the compaction point of the baseline applied to this request (R58). nil
+	// when no point applies: the host gave no RequestMeta.Window and no CompactionPoint, and the model has no
+	// default window. It is set on a request that is not priced too, with the stored cut, Fired false and
+	// NotBooked 0.
+	BaselineCompaction *BaselineCompaction
 	// StorageTokens is the tokens this request wrote into a cache that the provider bills by storage
 	// (Provider.StorageBilled). 0 when storage is not billed or nothing was priced. The host prices
 	// the hours; the library does not know how long the cache is kept.
@@ -59,6 +64,21 @@ type CompactionRecord struct {
 	// Ended holds the ChangeID of each change that ended on this request, in pipeline order. A change
 	// that was already over is not listed. It can be empty: a compaction before any change.
 	Ended []string
+}
+
+// BaselineCompaction is the record of the baseline's compaction point on one request (R58).
+type BaselineCompaction struct {
+	// Point is the compaction point in tokens that applied: the lower of the host's CompactionPoint and
+	// Window, whichever the host gave, else the default window of the model.
+	Point int
+	// Fired is true on the request where the baseline reached the point and compacted.
+	Fired bool
+	// At is the last client position that the baseline has summarized. nil when the baseline has not
+	// compacted yet. A saved span that starts at or before it books no saving.
+	At *Position
+	// NotBooked is the tokens of saving that this request left out because the span lies in the
+	// summarized part, by the byte ratio of the request.
+	NotBooked int
 }
 
 // Unpriced names an operation the library did not price and why.

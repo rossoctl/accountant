@@ -28,8 +28,48 @@ jobs:
       - name: Tidy
         run: go mod tidy -diff
 
+  # host is a nested module too (accountant#150). Release gates on it the same way as metrics.
+  host:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: host
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: host/go.mod
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: Tidy
+        run: go mod tidy -diff
+
+  # events is a nested module too (accountant#85). Release gates on it the same way as metrics and host.
+  events:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: events
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: events/go.mod
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: Tidy
+        run: go mod tidy -diff
+
   release:
-    needs: metrics
+    needs: [metrics, host, events]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +87,34 @@ jobs:
         run: |
           git fetch --force --tags origin
           tag="metrics/$GITHUB_REF_NAME"
+          want=$(git rev-parse "$GITHUB_REF_NAME^{commit}")
+          if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::Tag $tag is missing. Run: git tag -s $tag -m $tag $want && git push origin $tag. Then re-run this workflow (Actions, the failed run, Re-run)."
+            exit 1
+          fi
+          have=$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)
+          [ -n "$have" ] \
+            || { echo "::error::Tag $tag exists but does not point to a commit. The Go module proxy cannot serve such a tag, so replace it: git push origin :refs/tags/$tag && git tag -d $tag && git tag -s $tag -m $tag $want && git push origin $tag. Then re-run this workflow (Actions, the failed run, Re-run)."; exit 1; }
+          [ "$have" = "$want" ] \
+            || { echo "::error::Tag $tag is on $have, not on $want. Do not move a published tag. Publish the next PATCH version."; exit 1; }
+      - name: The host tag is on the same commit
+        run: |
+          git fetch --force --tags origin
+          tag="host/$GITHUB_REF_NAME"
+          want=$(git rev-parse "$GITHUB_REF_NAME^{commit}")
+          if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::Tag $tag is missing. Run: git tag -s $tag -m $tag $want && git push origin $tag. Then re-run this workflow (Actions, the failed run, Re-run)."
+            exit 1
+          fi
+          have=$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)
+          [ -n "$have" ] \
+            || { echo "::error::Tag $tag exists but does not point to a commit. The Go module proxy cannot serve such a tag, so replace it: git push origin :refs/tags/$tag && git tag -d $tag && git tag -s $tag -m $tag $want && git push origin $tag. Then re-run this workflow (Actions, the failed run, Re-run)."; exit 1; }
+          [ "$have" = "$want" ] \
+            || { echo "::error::Tag $tag is on $have, not on $want. Do not move a published tag. Publish the next PATCH version."; exit 1; }
+      - name: The events tag is on the same commit
+        run: |
+          git fetch --force --tags origin
+          tag="events/$GITHUB_REF_NAME"
           want=$(git rev-parse "$GITHUB_REF_NAME^{commit}")
           if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
             echo "::error::Tag $tag is missing. Run: git tag -s $tag -m $tag $want && git push origin $tag. Then re-run this workflow (Actions, the failed run, Re-run)."
@@ -76,7 +144,9 @@ jobs:
         run: |
           GOFLAGS=-mod=mod GOPROXY=https://proxy.golang.org \
             go list -m "github.com/rossoctl/accountant@$GITHUB_REF_NAME" \
-                       "github.com/rossoctl/accountant/metrics@$GITHUB_REF_NAME"
+                       "github.com/rossoctl/accountant/metrics@$GITHUB_REF_NAME" \
+                       "github.com/rossoctl/accountant/host@$GITHUB_REF_NAME" \
+                       "github.com/rossoctl/accountant/events@$GITHUB_REF_NAME"
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

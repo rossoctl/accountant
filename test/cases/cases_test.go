@@ -374,7 +374,7 @@ func TestPingReadFromUsageMeetsEveryCase(t *testing.T) {
 				if s.IsStandalone() {
 					res = accountant.ComputeStandalone(*s.Standalone)
 					for _, op := range s.Standalone.Ops {
-						if op.Kind == accountant.KindSpend && op.Operator == "keeper" && op.Call != nil {
+						if op.Kind == accountant.KindSpend && op.Operator == accountant.PingOperator && op.Call != nil {
 							u := op.Call.Usage.Usage
 							ping = &u
 						}
