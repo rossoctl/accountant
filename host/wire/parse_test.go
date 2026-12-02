@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rossoctl/accountant"
@@ -58,6 +59,13 @@ func TestParse_Golden(t *testing.T) {
 		// A body shaped like Responses (input, no messages): Parse goes by the body's own shape,
 		// which is the only input it has -- there is no format parameter to go by instead.
 		"responses_shape_ignores_path",
+		// The rest of this list is the accountant#150 phase 0 corpus: cases carried over from a
+		// host's own equivalence test for its own copy of this logic, merged here so the corpus
+		// persists in one place instead of a throwaway diff script.
+		"tools_and_marks",
+		"message_level_mark",
+		"block_level_marks",
+		"nested_tool_result_mark",
 	}
 	for _, file := range cases {
 		t.Run(file, func(t *testing.T) {
@@ -254,6 +262,116 @@ func TestParse_RejectsNonJSON(t *testing.T) {
 	_, _, err := Parse([]byte("not json"))
 	if err == nil {
 		t.Fatal("Parse of non-JSON: want an error, got nil")
+	}
+}
+
+// TestParse_StructuralEdgeCases is the rest of the accountant#150 phase 0 corpus: a host's own
+// equivalence test's cases that pin a shape or an error, not a set of positions, so they do not
+// fit TestParse_Golden's want.json format.
+func TestParse_StructuralEdgeCases(t *testing.T) {
+	big := strings.Repeat("x", 2000)
+	cases := []struct {
+		name    string
+		raw     string
+		wantErr bool
+		// wantEmpty is true when raw parses but has no messages/input array, so Parse gives an
+		// empty body and no breakpoints.
+		wantEmpty bool
+		// wantTools, wantSystem, wantMessages pin the parsed sizes for a case that is neither an
+		// error nor empty: a wrong rule (last-key-wins, reading into a string, stopping early)
+		// must change one of these, or the case does not test what its comment claims.
+		wantTools, wantSystem, wantMessages []int
+	}{
+		{name: "empty", raw: ``, wantErr: true},
+		{name: "invalid", raw: `{"messages":[{"role":"user"`, wantErr: true},
+		{name: "not object", raw: `[1,2,3]`, wantEmpty: true},
+		{name: "no messages", raw: `{"system":"s","tools":[{"name":"a"}]}`, wantEmpty: true},
+		{name: "messages object", raw: `{"messages":{"a":1}}`, wantEmpty: true},
+		{name: "nested only", raw: `{"x":{"messages":[{"role":"user"}]}}`, wantEmpty: true},
+		{
+			// scan's first-key-wins rule (the same rule gjson.Get itself follows) must hold for
+			// every section, not just one: a duplicate system or messages key is read from its
+			// first occurrence, the second (and its own message) is ignored, not merged with it.
+			// The two occurrences of each key are given different lengths, so a last-key-wins
+			// bug, or one that merges both arrays, changes the size this pins.
+			name:         "duplicate keys",
+			raw:          `{"messages":[{"role":"user","content":"aaaa"}],"messages":[{"role":"user","content":"b"}],"system":"x","system":"yyy"}`,
+			wantSystem:   []int{3},
+			wantMessages: []int{32},
+		},
+		{
+			name:         "whitespace",
+			raw:          " \n{ \"messages\" : [ { \"role\" : \"user\" } ] , \"system\" : [ \"s\" ] }",
+			wantSystem:   []int{3},
+			wantMessages: []int{19},
+		},
+		{
+			// A content string that happens to contain the literal text of a JSON object plus a
+			// "messages" key must not be read as a real top-level field: scan reads the root
+			// object's own keys, not text that merely looks like JSON. A scan that read
+			// nested.messages instead would give one 1-byte position (the "1" of [1]) here.
+			name:         "escaped key text",
+			raw:          `{"messages":[{"role":"user","content":"a\"messages\":[]"}],"nested":{"messages":[1]}}`,
+			wantMessages: []int{44},
+		},
+		{
+			// field order must not change the body: a large first message must not change how a
+			// later system or tools field is read.
+			name:         "messages first",
+			raw:          `{"messages":[{"role":"user","content":"` + big + `"}],"system":"s","tools":[{"name":"t"}]}`,
+			wantTools:    []int{12},
+			wantSystem:   []int{3},
+			wantMessages: []int{2028},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			body, bps, err := Parse([]byte(c.raw))
+			if c.wantErr {
+				if err == nil {
+					t.Fatal("want an error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if c.wantEmpty {
+				if len(body.Pos) != 0 || len(bps) != 0 {
+					t.Errorf("want an empty body and no breakpoints, got %+v, %+v", body, bps)
+				}
+				return
+			}
+			assertSizes(t, "tools", sectionSizes(body, accountant.SectionTools), c.wantTools)
+			assertSizes(t, "system", sectionSizes(body, accountant.SectionSystem), c.wantSystem)
+			assertSizes(t, "messages", sectionSizes(body, accountant.SectionMessages), c.wantMessages)
+		})
+	}
+}
+
+// TestParse_SubstringNotKey: the literal text "cache_control" inside a content string is not a
+// cache_control key, so it must not be stripped from the hash or counted as a mark.
+// mayMarkCacheControl's substring check sends this position down WithoutCacheMarks's slow path
+// (the text matches), but FindCacheMark's precise check (a real object key, not a substring) must
+// still find nothing to delete there.
+func TestParse_SubstringNotKey(t *testing.T) {
+	elem := `{"role":"user","content":"cache_control in text"}`
+	raw := []byte(`{"messages":[` + elem + `]}`)
+
+	body, bps, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bps) != 0 {
+		t.Errorf("got %d breakpoints for a content string that only contains the text \"cache_control\", want 0: %+v", len(bps), bps)
+	}
+	// Bytes alone cannot catch a wrongly stripped mark: Parse sizes every position from the
+	// untouched element regardless of what WithoutCacheMarks returns (parse.go's sizes/add). Only
+	// the hash reflects WithoutCacheMarks's output, so the hash is what must match the untouched
+	// element's own hash for this to prove nothing was deleted.
+	want := accountant.NewBody(nil, nil, [][]byte{[]byte(elem)})
+	if body.Pos[0].Hash != want.Pos[0].Hash {
+		t.Error("the hash differs from the untouched element's own hash: the text was wrongly treated as a mark and stripped")
 	}
 }
 
