@@ -49,6 +49,21 @@ var allowedExternal = []string{
 
 const module = "github.com/rossoctl/accountant/events"
 
+// allowedDirectOTel is the exact set of OTel packages this module's own files (including tests)
+// may import directly: the three docs/events/events.md §3 names (otel, otel/log, otel/attribute),
+// and otel/log/embedded, which a test-only log.Logger double must embed to implement the
+// interface. isAllowed and TestImportsOnlyStdlibAccountantAndOTelAPI check the transitive closure,
+// so the OTel API's own internal dependencies (codes, baggage, propagation, semconv, ...) pass;
+// that check alone would also let a new direct import of another API package (otel/metric,
+// otel/trace, otel/baggage) through, since those sit under the same allowed prefix. This list is
+// narrower on purpose, so TestDirectOTelImports catches that case.
+var allowedDirectOTel = []string{
+	otelAPIModule,
+	otelAPIModule + "/log",
+	otelAPIModule + "/log/embedded",
+	otelAPIModule + "/attribute",
+}
+
 // TestImportsOnlyStdlibAccountantAndOTelAPI pins this module's one dependency rule
 // (docs/events/events.md §3): every package it imports, directly or through another package, is the
 // standard library, this module's own packages, the root accountant module (not its other nested
@@ -67,6 +82,34 @@ func TestImportsOnlyStdlibAccountantAndOTelAPI(t *testing.T) {
 			continue
 		}
 		t.Errorf("imports %q: this module may depend only on the standard library, the accountant root module, and the OpenTelemetry API (never the SDK)", pkg)
+	}
+}
+
+// TestDirectOTelImports pins which OTel packages this module's own files may name in an import
+// line, directly, not through another package. TestImportsOnlyStdlibAccountantAndOTelAPI checks
+// the transitive closure and allows the whole OTel API module, so it would pass a new direct
+// import of an unlisted API package (otel/metric, otel/trace, otel/baggage, ...), which docs/events/events.md
+// §3 does not name. This test fails that case instead.
+func TestDirectOTelImports(t *testing.T) {
+	out, err := exec.Command("go", "list", "-test", "-f",
+		"{{range .Imports}}{{.}}\n{{end}}{{range .TestImports}}{{.}}\n{{end}}", "./...").Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	for _, pkg := range strings.Fields(string(out)) {
+		if !strings.HasPrefix(pkg, otelAPIModule) {
+			continue // not an OTel package; TestImportsOnlyStdlibAccountantAndOTelAPI covers it
+		}
+		allowed := false
+		for _, a := range allowedDirectOTel {
+			if pkg == a {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			t.Errorf("imports %q directly: this module's own code may import only these OTel packages directly: %v", pkg, allowedDirectOTel)
+		}
 	}
 }
 
