@@ -233,10 +233,12 @@ func mayMarkCacheControl(raw string) bool {
 // itself, or on a block of a content array at any depth of content nesting (a text block inside
 // a tool_result block's own content), down to maxContentDepth. It walks the same keys
 // FindCacheMark walks, so every mark here also leaves the hash -- but not the reverse: a
-// cache_control key that is not an object (a null, say) still leaves the hash, by the same rule
-// as a tool parameter named cache_control, though it is not a mark here or a breakpoint. Only
-// an object is a mark: the Anthropic schema allows "cache_control": null, and a null asks for
-// nothing. When v has a key twice, only the first one counts, as gjson's Get reads it.
+// cache_control key in a cache-metadata location leaves the hash whatever its value, but is a
+// mark here only when that value is an object. A null (a cache-metadata location, not an object)
+// still leaves the hash, but is not a mark here or a breakpoint: the Anthropic schema allows
+// "cache_control": null, and a null asks for nothing. A tool parameter named cache_control is a
+// different case: it is not in a cache-metadata location at all, so it stays in the hash.
+// When v has a key twice, only the first one counts, as gjson's Get reads it.
 func eachMark(v gjson.Result, fn func(cc gjson.Result)) {
 	eachMarkDepth(v, fn, 0)
 }
