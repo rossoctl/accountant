@@ -77,4 +77,10 @@
 // write on a tick whose build reports nothing changed, and does a final save on cancellation. The max age, any
 // version gate and any size bound stay with the host: each is a host policy, and trimming needs the
 // payload's shape this package does not have.
+//
+// examplehost/ is a worked, runnable skeleton of this wiring: about 140 lines that show the four
+// steps a host repeats for each request (Begin, the host's own rewrite, End, Price), over made-up
+// bodies and usage. It is not a real proxy. Run it with "cd host && go run ./examplehost". A new
+// host can copy it instead of reading a real host's much larger code. See its README and the wiring
+// document in docs/ (W6) for the full lifecycle.
 package host
