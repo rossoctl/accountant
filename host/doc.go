@@ -55,5 +55,9 @@
 // a thread's last write was billed at the one-hour tier. A nil store is a no-op; each holds only the
 // library's hash-and-size Body and plain facts, never content. record.PingKey gives the one key format
 // PingStore and TierStore share. The rule that reads TierStore after the response (a downgraded entry
-// TTL) stays with the host: it depends on the host's own billed-tier split.
+// TTL) stays with the host: it depends on the host's own billed-tier split. record.Recorder runs the
+// accountant calls around one request (record.NewRecorder, Begin, End, ComputeSafe, Price): it composes
+// the three stores with the accountant.Trackers and a thinkcount.Table, prices a finished request or
+// says why it books no figure, and fails open on a library panic. The primary-thread-to-"main" mapping
+// and the body rewrites a host reports as operations stay with the host.
 package host

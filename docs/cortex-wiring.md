@@ -422,6 +422,32 @@ the body. Three things stay with the host, by one decision each:
   only after `skip.Reason` passes. So each host runs its own usage check around the shared answer, and
   `skip.Reason` stays structural.
 
+`host/record` (accountant#150) now also holds the `Recorder` that runs these calls around one request:
+`record.NewRecorder`, `Begin` (open the record with the client body), `End` (record the operations, the
+thread and the forwarded body, and set `EntryFacts.SharedWarm` from the `SiblingStore`), `ComputeSafe`
+(price the request, fail open on a library panic as `compute_panicked`) and `Price` (gate, compute,
+then spend the thread's ping facts). It composes the three stores (W6.6) with the `accountant.Trackers`
+and a `thinkcount.Table`. The code moved from context-guru's `accrec.Recorder`. Three decisions:
+
+- **`Price` keeps its own gate, it does not call `skip.Reason`.** By the time `Price` runs, `Begin`
+  opened the record, so the no-session and server-held-history rows are moot. `Price`'s gate is the last
+  three rows only (rejected, unplaced deferral, more than one round), in the same order, and reuses
+  `skip.Rejected` and `skip`'s reason strings. It does not call `skip.Reason`, for two reasons beyond the
+  moot rows: `skip.Reason`'s multi-round branch returns `upstream_rounds=N`, but `Price` leaves the
+  earlier reason unchanged for a multi-round request and a later host step names the round count; and
+  `compute_panicked` is a host reason (`ComputeSafe`), not a `skip.Input` fact.
+- **The primary-thread-to-"main" mapping stays with the host.** `record.ThreadOf` takes the ids the
+  library sees and does not normalize. A host maps its own primary-thread name onto "main" first, because
+  that depends on the host's own thread identifiers (context-guru's `accrec.ThreadID`).
+- **Body-building gained a counted entry point.** `Begin`/`End` price a client's returned thinking block
+  at its own count (D16, W6.3), so this PR added `wire.ParseCounted(raw, count)`; `wire.Parse` is now
+  `ParseCounted(raw, nil)`.
+
+`Record`, `LowerTTL` and `RatioFor`/`RatioTextFor` did NOT move in this PR. `Record` needs the envelope
+diff (`EnvelopeOpsFor`, a separate in-review PR) and `BilledForwarded` (tool-deferral, host-only).
+`LowerTTL` needs the billed-tier rule (`BilledTTL`), not yet moved. `RatioFor` depends on `Record`'s
+`Forwarded` bookkeeping. They move in later PRs, once those dependencies are in.
+
 ### W6.2 When the calls run
 
 1. **Before the pipeline**, the proxy keeps the client body. The session is known only after the

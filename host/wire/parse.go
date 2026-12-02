@@ -66,6 +66,15 @@ type sections struct {
 // path would suggest is still read by its actual shape, which is what the provider itself will
 // read.
 func Parse(raw []byte) (accountant.Body, []accountant.Breakpoint, error) {
+	return ParseCounted(raw, nil)
+}
+
+// ParseCounted is Parse with the token count of each thinking block the host saw a model make
+// (accountant design D16): count is looked up by each thinking signature's accountant.OpaqueKey,
+// so a block the client sends back is priced at its own count, not a fixed one. A nil count gives
+// every block the fixed price, which is exactly what Parse does. The hashes, sizes and breakpoints
+// do not depend on count.
+func ParseCounted(raw []byte, count accountant.OpaqueCount) (accountant.Body, []accountant.Breakpoint, error) {
 	if !json.Valid(raw) {
 		return accountant.Body{}, nil, fmt.Errorf("%w", errNotJSON)
 	}
@@ -87,7 +96,7 @@ func Parse(raw []byte) (accountant.Body, []accountant.Breakpoint, error) {
 	}
 	sec.messages.ForEach(func(_, v gjson.Result) bool { add(&msgs, v); return true })
 
-	built := accountant.NewBody(tools, system, msgs)
+	built := accountant.NewBodyCounted(tools, system, msgs, count)
 	for i := range built.Pos {
 		built.Pos[i].Bytes = clamp32(sizes[i])
 	}
