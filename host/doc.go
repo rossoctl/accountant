@@ -16,4 +16,10 @@
 // (wire.Parse), and answers whether every cache_control mark in a body asks for the one-hour tier
 // (wire.AllMarksAsk1h). A host's own endpoint-to-wire-format mapping stays with the host: Parse does not
 // need it, since it detects the body's own shape.
+//
+// providerfacts/ gives the accountant.EntryFacts a provider's prompt cache has for a model
+// (providerfacts.For): Anthropic's two breakpoint tiers, and OpenAI's documented GPT-5.6+ minimum
+// retention. A host's own provider classification (an endpoint path's wire dialect, or a provider
+// value its own request pipeline set) stays with the host: For only needs the dialect, not which
+// company serves it.
 package host
