@@ -26,17 +26,6 @@ var (
 	limitSubStatuses = []string{"allowed", "allowed_warning", "rejected", "other"}
 )
 
-// enumOrOther returns value when it is in allowed, else the literal "other" (E1,
-// docs/events/events.md §7). The caller passes the fixed allowlist of the field's spec table.
-func enumOrOther(value string, allowed []string) string {
-	for _, a := range allowed {
-		if value == a {
-			return value
-		}
-	}
-	return "other"
-}
-
 // ResponseFacts holds the §6.6 Response fields a host reports for one accountant.request event
 // (docs/events/events.md §6.6). Every field is Source H.
 //
@@ -72,10 +61,10 @@ func (e *Emitter) encodeResponse(rec *log.Record, host ResponseFacts) {
 		attribute.Int64("resp.status", int64(host.Status)),
 	}
 	if host.ErrorKind != nil {
-		attrs = append(attrs, attribute.String("resp.error_kind", enumOrOther(*host.ErrorKind, respErrorKinds)))
+		attrs = append(attrs, attribute.String("resp.error_kind", enumOrOther(*host.ErrorKind, respErrorKinds...)))
 	}
 	if host.StopReason != nil {
-		attrs = append(attrs, attribute.String("resp.stop_reason", enumOrOther(*host.StopReason, respStopReasons)))
+		attrs = append(attrs, attribute.String("resp.stop_reason", enumOrOther(*host.StopReason, respStopReasons...)))
 	}
 	if host.Bytes != nil {
 		attrs = append(attrs, attribute.Int64("resp.bytes", int64(*host.Bytes)))
@@ -143,7 +132,7 @@ func (e *Emitter) encodeLimits(rec *log.Record, host LimitFacts) {
 		attrs = append(attrs, attribute.Int64("limit.sub.5h.reset_at", host.Sub5hResetAt.Unix()))
 	}
 	if host.Sub5hStatus != nil {
-		attrs = append(attrs, attribute.String("limit.sub.5h.status", enumOrOther(*host.Sub5hStatus, limitSubStatuses)))
+		attrs = append(attrs, attribute.String("limit.sub.5h.status", enumOrOther(*host.Sub5hStatus, limitSubStatuses...)))
 	}
 	if host.Sub7dUtilPct != nil {
 		attrs = append(attrs, attribute.Int64("limit.sub.7d.util_pct", int64(*host.Sub7dUtilPct)))
@@ -152,7 +141,7 @@ func (e *Emitter) encodeLimits(rec *log.Record, host LimitFacts) {
 		attrs = append(attrs, attribute.Int64("limit.sub.7d.reset_at", host.Sub7dResetAt.Unix()))
 	}
 	if host.Sub7dStatus != nil {
-		attrs = append(attrs, attribute.String("limit.sub.7d.status", enumOrOther(*host.Sub7dStatus, limitSubStatuses)))
+		attrs = append(attrs, attribute.String("limit.sub.7d.status", enumOrOther(*host.Sub7dStatus, limitSubStatuses...)))
 	}
 	if host.BudgetUsedPct != nil {
 		attrs = append(attrs, attribute.Int64("limit.budget.used_pct", int64(*host.BudgetUsedPct)))

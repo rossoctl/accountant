@@ -146,7 +146,7 @@ func encodeStructureFacts(prefix string, f StructureFacts) []attribute.KeyValue 
 		kv = append(kv, attribute.Int(prefix+".messages.tokens", *f.MessagesTokens))
 	}
 	if f.TokensBasis != "" {
-		kv = append(kv, attribute.String(prefix+".tokens_basis", enumOrOther(f.TokensBasis, tokensBases)))
+		kv = append(kv, attribute.String(prefix+".tokens_basis", enumOrOther(f.TokensBasis, tokensBases...)))
 	}
 	return append(kv, encodeMessageShape(prefix, f.Shape)...)
 }
@@ -310,17 +310,6 @@ func sectionOrdinal(s accountant.Section) int {
 		return 2
 	}
 	return -1
-}
-
-// enumOrOther returns v when it is in allowed, else "other" (E1: an enum outside its list becomes
-// "other", docs/events/events.md §7). The §6.5, §6.5.1 and §6.5.2 enum encoders share it.
-func enumOrOther(v string, allowed []string) string {
-	for _, a := range allowed {
-		if v == a {
-			return v
-		}
-	}
-	return "other"
 }
 
 // jsonStringAttr encodes v as one string-valued OTel attribute, marshaled with encoding/json. The OTel

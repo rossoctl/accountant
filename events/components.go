@@ -33,7 +33,7 @@ func (e *Emitter) encodeComponents(comps []ComponentFact) []attribute.KeyValue {
 	for _, c := range comps {
 		list = append(list, e.componentMap(c))
 	}
-	return []attribute.KeyValue{jsonAttr("cg.components", list)}
+	return []attribute.KeyValue{opsJSONAttr("cg.components", list)}
 }
 
 // componentMap builds one cg.components entry. The reason enum is looked up by the host's raw component

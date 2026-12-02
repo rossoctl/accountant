@@ -2,8 +2,8 @@ package events
 
 import "go.opentelemetry.io/otel/attribute"
 
-// PluginFact is one entry of the §6.9.4 plugins list: one Cortex invocation in Invocations.Inbound or
-// Invocations.Outbound (docs/events/events.md §6.9.4). The plugins list is request-only. The final
+// PluginFact is one entry of the §6.9.4 plugins list: one plugin invocation, inbound or outbound
+// (docs/events/events.md §6.9.4). The plugins list is request-only. The final
 // request integration adds a Plugins []PluginFact field to HostFacts (request.go) and passes it to
 // encodePlugins; this file defines the entry type and the encoder only.
 type PluginFact struct {

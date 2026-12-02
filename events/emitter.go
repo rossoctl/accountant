@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rossoctl/accountant"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log"
@@ -201,17 +202,90 @@ func (e *Emitter) emit(eventName string, extra func(*log.Record)) {
 	e.emitted.Add(1) // handed to the logger (§6.11 stats.emitted); a refused event returns above and is not counted here
 }
 
-// Request emits one accountant.request event. Field encoding for §6.2–§6.9 is follow-up work
-// (accountant#85); this scaffold emits the envelope only.
-func (e *Emitter) Request(r Request) { e.emit(eventRequest, nil) }
+// Request emits one accountant.request event: the envelope (emit) plus every §6.2–§6.9.4 field this
+// module knows how to encode.
+func (e *Emitter) Request(r Request) {
+	e.emit(eventRequest, func(rec *log.Record) {
+		e.encodeIdentity(rec, r.Meta.Session, r.Meta.RequestID, &r.Thread, r.Host.Identity)
+		e.encodeClientRoute(rec, r.Meta, r.Host.Route)
+		e.encodeConfigHash(rec, r.Host.ConfigJSON)
+		e.encodeTiming(rec, r.Host.Timing)
+		e.encodeResponse(rec, r.Host.Response)
+		e.encodeLimits(rec, r.Host.Limits)
 
-// Ping emits one accountant.ping event. Field encoding for §6.10 is follow-up work (accountant#85); this
-// scaffold emits the envelope only.
-func (e *Emitter) Ping(p Ping) { e.emit(eventPing, nil) }
+		var attrs []attribute.KeyValue
+		attrs = append(attrs, encodeBodyCounts("body.in", r.Client)...)
+		attrs = append(attrs, encodeStructureFacts("body.in", r.Host.StructureIn)...)
+		attrs = append(attrs, encodeBreakpoints("body.in", r.ClientBP)...)
+		attrs = append(attrs, e.encodePrefixAtBreakpoints("body.in", r.Client, r.ClientBP)...)
 
-// Signal emits one accountant.signal event. Field encoding for §6.13 is follow-up work (accountant#85);
-// this scaffold emits the envelope only.
-func (e *Emitter) Signal(s Signal) { e.emit(eventSignal, nil) }
+		// body.out, and common_prefix's thread state, do not apply when the request was not forwarded
+		// (resp.error_kind denied, docs/events/events.md §6.5).
+		if !deniedResponse(r.Host.Response) {
+			attrs = append(attrs, encodeBodyCounts("body.out", r.Forwarded)...)
+			attrs = append(attrs, encodeStructureFacts("body.out", r.Host.StructureOut)...)
+			attrs = append(attrs, encodeBreakpoints("body.out", r.ForwardBP)...)
+			attrs = append(attrs, e.encodePrefixAtBreakpoints("body.out", r.Forwarded, r.ForwardBP)...)
+
+			key := threadKey(r.Meta.Session, r.Thread.ID)
+			prev := e.threads.get(key)
+			attrs = append(attrs, encodeCommonPrefix("body.out", commonPrefix(prev, r.Forwarded))...)
+			e.threads.put(key, &r.Forwarded)
+		}
+
+		attrs = append(attrs, encodeTrigger(r.Host.Trigger)...)
+		attrs = append(attrs, e.encodeToolDecls(r.Host.ToolDecls, r.Host.ToolDeclsKnown)...)
+
+		attrs = encodeTokensCost(attrs, r.Usage, r.UsagePresent, r.Host.Cost, r.Meta.Billing.Mode == accountant.BillingAPI)
+		attrs = encodeCacheAcct(attrs, e.hasher, r.Result, r.Facts, r.Host.Cache, e.names)
+		if r.Result != nil {
+			attrs = encodeFailedChecks(attrs, r.Result.Checks, e.names)
+			attrs = append(attrs, e.encodeOps(r.Result.Ops, r.Ops, r.Host.Ops)...)
+		}
+		attrs = append(attrs, e.encodeCGEngine(r.Host.CG)...)
+		attrs = append(attrs, encodePlugins(r.Host.Plugins, e.names)...)
+
+		rec.AddAttributes(attrs...)
+	})
+}
+
+// deniedResponse reports whether the response's resp.error_kind is "denied": the request did not go
+// upstream, so body.out and the fields derived from it do not apply (docs/events/events.md §6.5, §6.6).
+func deniedResponse(r ResponseFacts) bool {
+	return r.ErrorKind != nil && *r.ErrorKind == "denied"
+}
+
+// encodeConfigHash appends cg.engine.config_hash when configJSON is non-empty: id_hash("config",
+// configJSON) (docs/events/events.md §6.1). Absent on a host with no engine, and on a stats or signal
+// record (callers for those kinds do not call this).
+func (e *Emitter) encodeConfigHash(rec *log.Record, configJSON string) {
+	if configJSON == "" {
+		return
+	}
+	rec.AddAttributes(attribute.String("cg.engine.config_hash", e.hasher.idHash("config", configJSON)))
+}
+
+// Ping emits one accountant.ping event: the envelope plus §6.2 identity (without request_hash and
+// thread.turn) and the §6.10 cg.ping.* fields.
+func (e *Emitter) Ping(p Ping) {
+	e.emit(eventPing, func(rec *log.Record) {
+		thread := &accountant.Thread{ID: p.Ping.ThreadID}
+		ident := p.Host.Identity
+		ident.ThreadTurn = nil // a ping carries no thread.turn (§6.2)
+		e.encodeIdentity(rec, p.Ping.Session, "", thread, ident)
+		e.encodeConfigHash(rec, p.Host.ConfigJSON)
+		rec.AddAttributes(e.encodePing(p.Window, p.Ping.Usage, p.Host.Fields)...)
+	})
+}
+
+// Signal emits one accountant.signal event: the envelope plus §6.2 identity (without request_hash and
+// thread.*) and the §6.13 signal.* fields.
+func (e *Emitter) Signal(s Signal) {
+	e.emit(eventSignal, func(rec *log.Record) {
+		e.encodeIdentity(rec, s.Session, "", nil, IdentityFacts{UserHash: s.User, TenantHash: s.Tenant})
+		rec.AddAttributes(encodeSignal(s)...)
+	})
+}
 
 // Close stops the periodic-stats goroutine (when one runs) and emits the last accountant.stats event
 // with the run's counters (§6.11). It is idempotent.

@@ -39,7 +39,8 @@ var (
 // Every string field is a raw identifier that the module hashes (H→M); it is never sent in clear. An
 // empty string is absent (E4), so the module emits no attribute for it.
 type IdentityFacts struct {
-	// UserHash is user_hash: §5. Cortex EventIdentity.Subject. Hashed id_hash("user", …).
+	// UserHash is user_hash: §5. A host's own identity subject (docs/events/events.md §6.2). Hashed
+	// id_hash("user", …).
 	UserHash string
 	// ProviderRequestHash is provider_request_hash: the provider's request-id header. Hashed
 	// id_hash("provider_request", …). Absent when the request did not reach the provider.
@@ -48,8 +49,8 @@ type IdentityFacts struct {
 	TenantHash string
 	// ProjectHash is project_hash: the project id. Hashed id_hash("project", …).
 	ProjectHash string
-	// WorkloadHash is workload_hash: Cortex EventIdentity.AgentID, else the peer SPIFFE id. Hashed
-	// id_hash("workload", …).
+	// WorkloadHash is workload_hash: a host's own agent id, else the peer SPIFFE id
+	// (docs/events/events.md §6.2). Hashed id_hash("workload", …).
 	WorkloadHash string
 	// ThreadTurn is thread.turn (H): the index of this request in its thread, from 1. nil is absent. A
 	// request sets it; a ping and a signal leave it nil, because they carry no thread.turn (§6.2).

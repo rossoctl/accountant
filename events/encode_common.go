@@ -18,6 +18,19 @@ func enumOr(v string, allowed ...string) string {
 	return otherValue
 }
 
+// enumOrOther returns v when v is one of allowed, else "other" (E1, docs/events/events.md §7). It is
+// the one shared copy of the "else other" rule for a closed enum whose values the schema fixes (for
+// example cache.phase, trigger.kind, resp.error_kind): several spec-group encoders need it, so it lives
+// here rather than in any one group's file.
+func enumOrOther(v string, allowed ...string) string {
+	for _, a := range allowed {
+		if v == a {
+			return v
+		}
+	}
+	return otherValue
+}
+
 // nameOr returns v if it is in list, else "other". Use it for host allowlists of names (plugins,
 // per-plugin reasons), which are declared through WithNames rather than fixed in the spec.
 func nameOr(v string, list []string) string {

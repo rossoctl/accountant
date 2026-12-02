@@ -201,7 +201,7 @@ func (e *Emitter) expandAttrs(x *ExpandFacts) []attribute.KeyValue {
 				"first":  o.First,
 			})
 		}
-		attrs = append(attrs, jsonAttr("cg.expand.by_origin", list))
+		attrs = append(attrs, opsJSONAttr("cg.expand.by_origin", list))
 	}
 	return attrs
 }

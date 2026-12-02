@@ -41,8 +41,8 @@ type TriggerFacts struct {
 // (jsonStringAttr; the collector reads the tool-key map one level later, §9.1).
 func encodeTrigger(t TriggerFacts) []attribute.KeyValue {
 	kv := []attribute.KeyValue{
-		attribute.String("trigger.kind", enumOrOther(t.Kind, triggerKinds)),
-		attribute.String("trigger.basis", enumOrOther(t.Basis, triggerBases)),
+		attribute.String("trigger.kind", enumOrOther(t.Kind, triggerKinds...)),
+		attribute.String("trigger.basis", enumOrOther(t.Basis, triggerBases...)),
 	}
 	if len(t.ToolResultsBy) > 0 {
 		if a, ok := jsonStringAttr("trigger.tool_results_by", t.ToolResultsBy); ok {

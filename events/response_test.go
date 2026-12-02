@@ -4,21 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log"
 )
-
-// boolAttr gives the bool value of the attribute key in r, and whether r has it.
-func boolAttr(r log.Record, key string) (bool, bool) {
-	var got, ok bool
-	r.WalkAttributes(func(kv attribute.KeyValue) bool {
-		if string(kv.Key) == key {
-			got, ok = kv.Value.AsBool(), true
-		}
-		return true
-	})
-	return got, ok
-}
 
 func TestEncodeResponseAllFieldsPresent(t *testing.T) {
 	l := &recordingLogger{}

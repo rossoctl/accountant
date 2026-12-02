@@ -92,7 +92,7 @@ func (e *Emitter) encodeOps(ops []accountant.PricedOp, inputs []accountant.Opera
 	for _, op := range ops {
 		list = append(list, e.opMap(op, index, hf))
 	}
-	return []attribute.KeyValue{jsonAttr("acct.ops", list)}
+	return []attribute.KeyValue{opsJSONAttr("acct.ops", list)}
 }
 
 // indexOperations maps an operation ID to its input accountant.Operation. An empty or repeated ID maps to
@@ -129,10 +129,10 @@ func (e *Emitter) opMap(op accountant.PricedOp, index map[string]*accountant.Ope
 	if op.ChangeID != "" {
 		m["change"] = e.hasher.idHash("change", op.ChangeID)
 	}
-	if saved := tierMap(op.Saved); len(saved) > 0 {
+	if saved := opsTierMap(op.Saved); len(saved) > 0 {
 		m["saved"] = saved
 	}
-	if caused := tierMap(op.Caused); len(caused) > 0 {
+	if caused := opsTierMap(op.Caused); len(caused) > 0 {
 		m["caused"] = caused
 	}
 	if mb, ok := hf.MarkerBytes[op.OpID]; ok {
@@ -168,7 +168,7 @@ func (e *Emitter) callMap(mc *accountant.ModelCall, cf CallFacts) map[string]any
 		if mc.Host != "" {
 			m["route"] = map[string]any{"host_hash": e.hasher.idHash("host", mc.Host)}
 		}
-		if tokens := usageTierMap(mc.Usage); len(tokens) > 0 {
+		if tokens := opsUsageTierMap(mc.Usage); len(tokens) > 0 {
 			m["tokens"] = tokens
 		}
 		m["detached"] = mc.Detached
@@ -203,7 +203,7 @@ func (e *Emitter) callMap(mc *accountant.ModelCall, cf CallFacts) map[string]any
 // tierMap encodes an accountant.TierTokens as a nested object. A zero tier is left out (E4: absent is
 // unknown). The keys are the schema's tier names; the §6.7 token group uses the same names, to reconcile
 // in the integration pass.
-func tierMap(t accountant.TierTokens) map[string]any {
+func opsTierMap(t accountant.TierTokens) map[string]any {
 	m := map[string]any{}
 	if t.Input != 0 {
 		m["input"] = t.Input
@@ -223,7 +223,7 @@ func tierMap(t accountant.TierTokens) map[string]any {
 // usageTierMap encodes a call's accountant.CallUsage as a tier map plus output (docs/events/events.md
 // §6.9 call.tokens). The five-minute write is CacheWrite minus its one-hour part, the same split the
 // accountant books. A zero tier is left out (E4).
-func usageTierMap(u accountant.CallUsage) map[string]any {
+func opsUsageTierMap(u accountant.CallUsage) map[string]any {
 	m := map[string]any{}
 	if u.Input != 0 {
 		m["input"] = u.Input
@@ -272,7 +272,7 @@ func positionMap(p accountant.Position) map[string]any {
 // jsonAttr marshals v and returns it as a string attribute under key. A value the collector cannot
 // materialize is dropped one level later (docs/events/events.md §7 E3). jsonAttr returns an empty-string
 // attribute on a marshal error, which the collector also drops.
-func jsonAttr(key string, v any) attribute.KeyValue {
+func opsJSONAttr(key string, v any) attribute.KeyValue {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return attribute.String(key, "")

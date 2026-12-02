@@ -9,19 +9,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-// enumOrOther returns v when v is one of allowed, else "other" (E1, docs/events/events.md §7). It is for
-// a closed enum whose values the schema fixes, for example cache.phase: hot | cold | unknown.
-//
-// enumOrOther and nameOrOther are a parallel, independent application of the E1 "else other" rule. A
-// sibling encoder group may define the same two helpers for its own field group; if two groups land
-// them, keep one copy.
-func enumOrOther(v string, allowed ...string) string {
-	if slices.Contains(allowed, v) {
-		return v
-	}
-	return "other"
-}
-
 // nameOrOther returns v when v is in the host's allowlist, else "other" (E1). It is for a name or an
 // enum whose list the host declares in Names, for example an operator or cache.host_miss_reason.
 func nameOrOther(v string, allowed []string) string {
@@ -185,6 +172,17 @@ func encodeCacheAcct(dst []attribute.KeyValue, h *Hasher, res *accountant.Result
 		if s, err := cacheEffectsJSON(h, res.CacheEffects); err == nil {
 			dst = append(dst, attribute.String("cache.effects", s))
 		}
+	}
+	// acct.interaction and acct.interaction_caused (docs/events/events.md §6.8): added here during
+	// integration, since neither parallel spec-group branch claimed them. The library always computes
+	// a full TierTokens for Interaction/InteractionCaused (a rescued request still has a defined,
+	// possibly all-zero, value on every tier), so both are always written when Compute ran, with the
+	// same "always write every tier" convention as tierMap.
+	if b, err := json.Marshal(tierMap(res.Interaction)); err == nil {
+		dst = append(dst, attribute.String("acct.interaction", string(b)))
+	}
+	if b, err := json.Marshal(tierMap(res.InteractionCaused)); err == nil {
+		dst = append(dst, attribute.String("acct.interaction_caused", string(b)))
 	}
 	dst = append(dst, attribute.Bool("acct.recomputed", res.Recomputed))
 	if reasons := unpricedReasons(res.Unpriced); len(reasons) > 0 {

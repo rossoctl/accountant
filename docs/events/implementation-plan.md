@@ -38,13 +38,13 @@ the root module (R3, `boundary_test.go`). Precedent: `metrics/` already does thi
       not mentioning `events/`, `ExportErrorHandler` sharing the `refused` counter with E7/E8 (now a
       separate `exportErrors` counter), `WithStatsExtras(nil)` accepted, `Request.Forward` renamed to
       `Forwarded` to match §8.
-- [~] Field-encoding logic for every table in §6.1–§6.13, the §6.14 "fields not recorded" list, and the
+- [x] Field-encoding logic for every table in §6.1–§6.13, the §6.14 "fields not recorded" list, and the
       validation rules in §7 (E1 unknown enum → `other`, E3 filtering, E4 null vs zero, E7 seq-before-
-      validation). Split across 6 parallel branches, one spec-group each, all landed in their own new
+      validation). Built across 6 parallel branches, one spec-group each, each landing in its own new
       files only (no shared file touched except the 3 small `emitter.go` additions the stats/ping/signal
-      branch made: an `emitted` counter, a `started` timestamp, and the periodic-stats ticker). Not yet
-      wired into `Emitter.Request`/`.Ping`/`.Signal`/`.Close` or `HostFacts`/`PingHostFacts` — that
-      integration pass, plus resolving the overlaps below, is still open:
+      branch made: an `emitted` counter, a `started` timestamp, and the periodic-stats ticker), then one
+      integration pass wired everything into `Emitter.Request`/`.Ping`/`.Signal`/`.Close` and
+      `HostFacts`/`PingHostFacts` and resolved the cross-branch overlaps:
     - [x] §6.2 Identity, §6.3 Client/route (`identity.go`).
     - [x] §6.4 Timing, §6.6 Response, §6.6.1 Limits (`timing.go`, `response.go`).
     - [x] §6.5 Request structure, §6.5.1 Trigger, §6.5.2 Tool declarations (`structure.go`, `trigger.go`,
@@ -53,15 +53,22 @@ the root module (R3, `boundary_test.go`). Precedent: `metrics/` already does thi
           `cacheacct.go`, `failedchecks.go`).
     - [x] §6.9 Operations, §6.9.1–6.9.3 CG engine/components/keeper (`ops.go`, `cgengine.go`,
           `components.go`, `keeper.go`).
-    - [ ] §6.9.4 Plugins, §6.10 Ping, §6.11 Stats, §6.13 Signal, bounded per-thread state (still running).
-    - [ ] Integration gaps found so far, to close during the merge pass: `acct.interaction` /
-          `acct.interaction_caused` (§6.8) ended up owned by neither the cache/acct branch nor the
-          ops/cg-engine branch — add them by hand. `cg.engine.config_hash` (§6.1) was explicitly left
-          out by the ops/cg-engine branch as identity/envelope territory — confirm the identity branch
-          covers it, or add it. Three branches independently wrote their own `enumOrOther`-shaped E1
-          helper; keep one copy. Two branches independently chose the same JSON-string-attribute
-          convention for list-of-maps fields (confirmed compatible) — apply it consistently to the one
-          remaining branch's list fields too once it reports.
+    - [x] §6.9.4 Plugins, §6.10 Ping, §6.11 Stats, §6.13 Signal, bounded per-thread state
+          (`plugins.go`, `ping_encode.go`, `stats.go`, `signal_encode.go`, `threadstate.go`).
+    - [x] Integration pass: cherry-picked all 6 branches onto one, deduped 3 independently-written
+          `enumOrOther`-shaped E1 helpers and 2 independently-written `tierMap`/`jsonAttr` pairs down to
+          one canonical copy each (kept the "always write every tier" `tierMapJSON` convention, since
+          `TierTokens` is always fully computed; renamed the ops/cg-engine branch's own omit-zero
+          versions to `opsTierMap`/`opsJSONAttr` rather than forcing a semantic merge — worth unifying
+          later), deduped 3 test-helper collisions (`boolAttr`, `hasAttr`), added the two fields nobody
+          claimed (`acct.interaction`/`acct.interaction_caused`, folded into `encodeCacheAcct`; the
+          `cg.engine.config_hash` envelope field, now on `HostFacts.ConfigJSON` /
+          `PingHostFacts.ConfigJSON`), and fixed 3 host-name mentions in non-test comments that only the
+          root module's `TestNoHostNamesInGoFiles` catches (it doesn't run from inside `events/`, so no
+          branch's own local check could have caught it). `body.out`/`common_prefix`/the per-thread
+          state update are skipped when `resp.error_kind` is `denied` (request not forwarded, §6.5/§6.6).
+          All green under `go1.26.4` (this repo's pinned version) and the newer local toolchain, with
+          `-race`, at the repo root and in `host`/`metrics`/`events`.
 - [ ] Test fixtures from the §11 checklist: restart/new `run_id`, refused ping, rescue window, E2
       reflection test, fuzz test on attribute strings, failed `sum` check with numbers, one MCP tool
       request, each signal, a Cortex request a plugin denied (no `Compute`), host enum with no declared

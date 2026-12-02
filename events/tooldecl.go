@@ -56,9 +56,9 @@ func (e *Emitter) encodeToolDecls(decls []ToolDecl, declKnown bool) []attribute.
 	for _, d := range decls {
 		m := map[string]any{
 			"id":     e.hasher.idHash("tool", d.Name+"\x00"+d.SchemaJSON),
-			"kind":   enumOrOther(d.Kind, declKinds),
+			"kind":   enumOrOther(d.Kind, declKinds...),
 			"bytes":  d.Bytes,
-			"state":  enumOrOther(d.State, declStates),
+			"state":  enumOrOther(d.State, declStates...),
 			"search": d.Search,
 		}
 		if e.allowedToolName(d.Name) {

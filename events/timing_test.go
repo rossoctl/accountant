@@ -3,26 +3,12 @@ package events
 import (
 	"testing"
 
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log"
 )
 
 // respPtr returns a pointer to v. The §6.4/§6.6/§6.6.1 facts use pointers for optional fields, so a
 // test needs a pointer to a literal.
 func respPtr[T any](v T) *T { return &v }
-
-// hasAttr reports whether r has an attribute with the given key.
-func hasAttr(r log.Record, key string) bool {
-	var found bool
-	r.WalkAttributes(func(kv attribute.KeyValue) bool {
-		if string(kv.Key) == key {
-			found = true
-			return false
-		}
-		return true
-	})
-	return found
-}
 
 func TestEncodeTimingAllFieldsPresent(t *testing.T) {
 	l := &recordingLogger{}
