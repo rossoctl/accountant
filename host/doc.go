@@ -32,6 +32,14 @@
 // from a thinking signature's accountant.OpaqueKey to its token count; FromBody and Collector read
 // the count and the signatures from a provider's response, buffered or streamed.
 //
+// skip/ answers whether to call accountant.Request.Compute for a finished request, and why not when
+// the answer is no (skip.Reason over skip.Input, accountant#150). It reads only structural facts the
+// host knows before pricing: the status (skip.Rejected), the round count, whether there is a session,
+// whether the provider holds the prompt history (skip.ServerHeldHistory reads the body), and whether
+// a body rewrite could not be placed. Whether the usage is priceable, and a library panic, stay with
+// the host: a different axis each host orders its own way, and a result of the call, not a fact
+// before it.
+//
 // usage/ reads the billed token tiers out of a provider's usage block (usage.Parse into
 // usage.Tiers), and merges those tiers across a stream's events into one set (usage.Merger). It
 // reads the Anthropic and OpenAI (Responses and chat) dialects. The merge replaces the fresh-input
