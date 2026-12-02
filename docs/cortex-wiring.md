@@ -997,9 +997,10 @@ and `llm.cache.ttl_downgrades` in `NewSink`, books the first two in `observeInfe
    Keep the `billedOneHour`/`LowerTTL` detection at `core/accounting/host.go` unchanged.
 5. Note two semantic edges, both in `accountant.MissCost`'s favor (it fails closed, the old code did
    not). First, the old `missPremiumUSD` floors each tier term at 0 independently; `MissCost` returns an
-   unpriced-and-estimated 0 for the WHOLE premium if either tier's write rate is `<= 0` (a free 5m write
-   with a paid 1h write, or a free 1h write with a paid 5m write), so either shape would book $0 where
-   the old code booked a one-tier figure. No Cortex rate table has either shape, so this changes no real
+   unpriced-and-estimated 0 for the WHOLE premium if a write rate the cost actually needs is `<= 0` (a
+   free 5m write with a paid 1h write and tokens in both tiers, or the reverse), so either shape would
+   book $0 where the old code booked a one-tier figure. No Cortex rate table has either shape, so this
+   changes no real
    figure; confirm against the live rate table before merge. Second, `ObserveMiss` itself books no
    premium at all when `MissCost` marks it estimated (a fallback rate): the `cache.*` family has no
    estimated-cost counter to flag a guessed dollar with, so it drops the money rather than book one

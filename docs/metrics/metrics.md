@@ -151,7 +151,7 @@ The `cache.*` family is a separate set, booked by the two hooks below, not by `O
 | Counter | Labels | Meaning |
 |---|---|---|
 | `llm.cache.misses` | `cause`, `model` | Requests that read nothing from the cache. One per `ObserveMiss`. |
-| `llm.cache.miss_cost_usd` | `cause`, `model` | The write-vs-read premium of a miss (`accountant.MissCost`). Only an `api`-billed miss books it. |
+| `llm.cache.miss_cost_usd` | `cause`, `model` | The write-vs-read premium of a miss (`accountant.MissCost`). Only an `api`-billed, non-estimated miss books it. |
 | `llm.cache.ttl_downgrades` | `model` | Requests that asked for the 1h tier and were billed at 5m. One per `CountTTLDowngrade`. |
 
 ## The cache metrics
