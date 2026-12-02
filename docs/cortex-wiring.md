@@ -735,10 +735,11 @@ What the package holds:
   directory, `Write`, `Sync`, `Close`, `Chmod(0600)`, then `Rename`. A crash before the rename leaves
   the previous file untouched. This is the pattern both hosts already share.
 - **`snapshot.Load(path)`** reads it back and removes a temp file a crash left beside `path`
-  (the proxy's `removeStaleTemps`), but only one older than `staleTempAge` (1 minute): a temp this
-  young can only be a save still in progress, so `Load` is safe to call while a `Save` or a `Keep` is
-  running on the same path, not only at startup. It returns the error as-is, so a host tells a first
-  start from a real failure with `errors.Is(err, fs.ErrNotExist)`.
+  (the proxy's `removeStaleTemps`), but only one older than `staleTempAge` (1 minute): a save's own
+  temp never lives that long, so this bound never deletes an in-progress save's temp file, whatever
+  else it might be. `Load` is safe to call while a `Save` or a `Keep` is running on the same path,
+  not only at startup. It returns the error as-is, so a host tells a first start from a real failure
+  with `errors.Is(err, fs.ErrNotExist)`.
 - **`Payload.Age(now)`** gives the age from the embedded `SavedAt`, **not** the file's mtime. This is
   the one place the proxy's design was wrong: an mtime age is corrupted by a copy, a backup or a
   restore (filed as context-guru#1618). Cortex already uses an embedded timestamp; the shared package
