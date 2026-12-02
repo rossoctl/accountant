@@ -1895,11 +1895,16 @@ labels.
 func Figure(in FigureInput, p SizedPricer) USDFigure
 ```
 
-`SizedPricer` is the host's rate table: `PriceAt(model, at, tier, promptTokens) (usdPerToken, estimated)`.
-`promptTokens` 0 means the size is unknown: the host gives the rate of a small request. `FigureInput` holds
-`Model`, `At`, the billed `Usage` (fresh input, cache read, cache write, 1h write), the billed `Output`, the
-`Result`, and `Unsized`. A host whose rates ignore the prompt size sets `Unsized`: no size is derived and no
-re-rate is booked.
+`SizedPricer` is the host's rate table: `PriceAt(model, at, tier, req RequestContext) (usdPerToken, estimated)`.
+`RequestContext` carries the request context, so the interface can grow a field later without another breaking
+signature change. It holds `PromptTokens` (`0` means the size is unknown: the host gives the rate of a small
+request) and `Endpoint`. `Endpoint` is the upstream endpoint, route or host the request was billed on, for a
+host whose rate table is keyed by endpoint as well as model (the same model on two routes can bill at two
+rates); `""` means the model alone decides the rate, exactly as before. A zero-value `RequestContext{PromptTokens: N}`
+behaves identically to the bare `promptTokens: N` of earlier releases. `FigureInput` holds `Model`, `At`, the
+billed `Usage` (fresh input, cache read, cache write, 1h write), the billed `Output`, the `Result`, `Unsized`,
+and `Endpoint` (passed through to `RequestContext.Endpoint`). A host whose rates ignore the prompt size sets
+`Unsized`: no size is derived and no re-rate is booked.
 
 **Sizes.** The size sent is `Input + CacheRead + CacheWrite`. The size without the operations is that size plus
 the tokens the counted operations saved, minus the tokens they caused. A counted operation is not `DryRun` and
@@ -2068,6 +2073,9 @@ formula itself. All of them are pure and do no I/O. The rate table is the host's
 - **What the host owns.** The size of the ping body (`FreshInput`), its output budget, and the prompt size
   that picks the tier (`PromptTokens`, when it is not `Prefix + FreshInput`) are facts about
   the host's own request. The host gives them. The library only prices them.
+- **Endpoint.** Each input struct (`PingInput`, `MissInput`, `RequestCostInput`, and `LatePingInput` through
+  its embedded `PingInput`) has an `Endpoint` field, passed to the pricer as `RequestContext.Endpoint`, for a
+  host whose rates are keyed by endpoint. `""` (the default) means the model alone decides the rate.
 
 ### 6.9 The compaction point of the baseline
 

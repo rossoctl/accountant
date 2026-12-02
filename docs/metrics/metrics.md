@@ -13,7 +13,9 @@ by id (R34, R45, R47, §5.2, §5.7). [The spec ids](#the-spec-ids) below state e
 1. Build the sink once: `metrics.New(meter, pricer, opts...)`.
 2. After `Compute`, call `sink.Observe(metrics.Observation{Meta, Usage, Result})`. The sink applies the size
    gate with the library's own measure (rule 9). `Observation.TokensBefore` was removed in this release
-   (rossoctl/context-guru#1523): a host that sets it gets a compile error.
+   (rossoctl/context-guru#1523): a host that sets it gets a compile error. Set `Observation.Endpoint` for a
+   host whose `SizedPricer` rates are keyed by endpoint; the sink passes it to the pricer as
+   `RequestContext.Endpoint`. `""` (the default) means the model alone decides the rate.
 3. Use `metrics.Multi` to give the same observation to several observers.
 
 The hook lives in this module, not in the root. `Observer` is a one-method interface,
@@ -45,9 +47,14 @@ request with the operation and the request without it can fall on opposite sides
 
 A host adds one method to its `Pricer`:
 
-`PriceAt(model string, at time.Time, tier Tier, promptTokens int64) (usdPerToken float64, estimated bool)`
+`PriceAt(model string, at time.Time, tier Tier, req accountant.RequestContext) (usdPerToken float64, estimated bool)`
 
 `Pricer` does not change. The sink checks once, in `New`, if the host's pricer also has `PriceAt`.
+
+`req` is an `accountant.RequestContext`: `req.PromptTokens` is the prompt size, and `req.Endpoint` is the
+endpoint from `Observation.Endpoint`, for a host whose rates are keyed by endpoint (`""` means the model
+alone decides the rate). A zero-value `RequestContext{PromptTokens: N}` behaves as the bare `promptTokens: N`
+of earlier releases.
 
 - The prompt size is fresh input plus cache read plus cache write, as the provider counts it.
 - **Saved** tokens use the size the request would have had without the operations.

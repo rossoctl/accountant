@@ -17,6 +17,10 @@ type PingInput struct {
 	// PromptTokens is the prompt size that picks the price tier. 0 or less means Prefix + FreshInput. A host
 	// that prices the read of a prefix inside a larger request gives that request's size.
 	PromptTokens int64
+	// Endpoint is the upstream endpoint the ping was billed on, for a host whose rates are keyed by
+	// endpoint. It is passed to the pricer in [RequestContext].Endpoint, unchanged. "" (the default)
+	// means the model alone decides the rate, as before.
+	Endpoint string
 }
 
 // PingCost is the dollars of one keep-alive ping:
@@ -39,18 +43,19 @@ func PingCost(in PingInput, p SizedPricer) (usd float64, estimated bool) {
 	if size <= 0 {
 		size = prefix + fresh
 	}
+	req := RequestContext{PromptTokens: size, Endpoint: in.Endpoint}
 	if prefix > 0 {
-		read, est := p.PriceAt(in.Model, in.At, TierCacheRead, size)
+		read, est := p.PriceAt(in.Model, in.At, TierCacheRead, req)
 		estimated = est
 		usd = float64(float64(prefix) * read)
 	}
 	if fresh > 0 {
-		r, e := p.PriceAt(in.Model, in.At, TierInput, size)
+		r, e := p.PriceAt(in.Model, in.At, TierInput, req)
 		usd += float64(float64(fresh) * r)
 		estimated = estimated || e
 	}
 	if out > 0 {
-		r, e := p.PriceAt(in.Model, in.At, TierOutput, size)
+		r, e := p.PriceAt(in.Model, in.At, TierOutput, req)
 		usd += float64(float64(out) * r)
 		estimated = estimated || e
 	}
@@ -75,6 +80,10 @@ type MissInput struct {
 	// While the head lives, a miss rewrites only the tail. After the head expires, a miss rewrites the head
 	// at the 1-hour rate and the tail at the 5-minute rate. OneHour does not count when HeadTokens is above 0.
 	HeadAlive bool
+	// Endpoint is the upstream endpoint the request was billed on, for a host whose rates are keyed by
+	// endpoint. It is passed to the pricer in [RequestContext].Endpoint, unchanged. "" (the default)
+	// means the model alone decides the rate, as before.
+	Endpoint string
 }
 
 // MissCost is the extra dollars of one cache miss over a hit: the prefix at the write rate minus the
@@ -99,16 +108,17 @@ func MissCost(in MissInput, p SizedPricer) (usd float64, estimated bool) {
 	if size <= 0 {
 		size = prefix
 	}
+	req := RequestContext{PromptTokens: size, Endpoint: in.Endpoint}
 	if in.HeadTokens > 0 {
 		head := min(in.HeadTokens, prefix)
 		tail := prefix - head
 		if tail == 0 && in.HeadAlive {
 			return 0, false // nothing is rewritten, so no rate is needed
 		}
-		read, re := p.PriceAt(in.Model, in.At, TierCacheRead, size)
+		read, re := p.PriceAt(in.Model, in.At, TierCacheRead, req)
 		estimated = re
 		if tail > 0 {
-			w5, e := p.PriceAt(in.Model, in.At, TierCacheWrite5m, size)
+			w5, e := p.PriceAt(in.Model, in.At, TierCacheWrite5m, req)
 			if w5 <= 0 {
 				return 0, true
 			}
@@ -116,7 +126,7 @@ func MissCost(in MissInput, p SizedPricer) (usd float64, estimated bool) {
 			estimated = estimated || e
 		}
 		if !in.HeadAlive {
-			w1, e := p.PriceAt(in.Model, in.At, TierCacheWrite1h, size)
+			w1, e := p.PriceAt(in.Model, in.At, TierCacheWrite1h, req)
 			if w1 <= 0 {
 				return 0, true
 			}
@@ -129,11 +139,11 @@ func MissCost(in MissInput, p SizedPricer) (usd float64, estimated bool) {
 	if in.OneHour {
 		tier = TierCacheWrite1h
 	}
-	write, we := p.PriceAt(in.Model, in.At, tier, size)
+	write, we := p.PriceAt(in.Model, in.At, tier, req)
 	if write <= 0 {
 		return 0, true
 	}
-	read, re := p.PriceAt(in.Model, in.At, TierCacheRead, size)
+	read, re := p.PriceAt(in.Model, in.At, TierCacheRead, req)
 	return max(0, float64(prefix)*(write-read)), we || re
 }
 
@@ -158,6 +168,10 @@ type RequestCostInput struct {
 	// PromptTokens is the prompt size that picks the price tier. 0 or less means Input + CacheRead +
 	// CacheWrite, the size the provider counts.
 	PromptTokens int64
+	// Endpoint is the upstream endpoint the request was billed on, for a host whose rates are keyed by
+	// endpoint. It is passed to the pricer in [RequestContext].Endpoint, unchanged. "" (the default)
+	// means the model alone decides the rate, as before.
+	Endpoint string
 }
 
 // RequestCost is the dollars of one billed request, and it gives the same bits as the bill that a host
@@ -185,19 +199,20 @@ func RequestCost(in RequestCostInput, p SizedPricer) (usd float64, estimated boo
 	if size <= 0 {
 		size = int64(max(u.Input, 0)) + int64(max(u.CacheRead, 0)) + int64(max(u.CacheWrite, 0))
 	}
-	m := &rateMemo{p: p, model: in.Model, at: in.At, size: size}
+	m := &rateMemo{p: p, model: in.Model, at: in.At, size: size, endpoint: in.Endpoint}
 	return m.bill(int64(max(u.Input, 0)), int64(max(u.CacheRead, 0)), int64(max(u.CacheWrite, 0)), int64(max(u.CacheWrite1h, 0)), int64(max(in.Output, 0)))
 }
 
 // rateMemo asks the pricer for each tier at most once, at one prompt size.
 type rateMemo struct {
-	p     SizedPricer
-	model string
-	at    time.Time
-	size  int64
-	rate  [5]float64
-	est   [5]bool
-	done  [5]bool
+	p        SizedPricer
+	model    string
+	at       time.Time
+	size     int64
+	endpoint string
+	rate     [5]float64
+	est      [5]bool
+	done     [5]bool
 }
 
 func (m *rateMemo) get(t Tier) (float64, bool) {
@@ -213,7 +228,7 @@ func (m *rateMemo) get(t Tier) (float64, bool) {
 		i = 4
 	}
 	if !m.done[i] {
-		m.rate[i], m.est[i] = m.p.PriceAt(m.model, m.at, t, m.size)
+		m.rate[i], m.est[i] = m.p.PriceAt(m.model, m.at, t, RequestContext{PromptTokens: m.size, Endpoint: m.endpoint})
 		m.done[i] = true
 	}
 	return m.rate[i], m.est[i]
@@ -271,7 +286,7 @@ func LatePingCost(in LatePingInput, p SizedPricer) (usd float64, estimated bool)
 	if size <= 0 {
 		size = prefix + fresh
 	}
-	m := &rateMemo{p: p, model: in.Model, at: in.At, size: size}
+	m := &rateMemo{p: p, model: in.Model, at: in.At, size: size, endpoint: in.Endpoint}
 	var w1h int64
 	if prefix > 0 {
 		if r, _ := m.get(TierCacheWrite5m); r <= 0 {

@@ -15,7 +15,8 @@ import (
 // write, and 1.5x output.
 type gpt56 struct{}
 
-func (gpt56) PriceAt(_ string, _ time.Time, t accountant.Tier, n int64) (float64, bool) {
+func (gpt56) PriceAt(_ string, _ time.Time, t accountant.Tier, req accountant.RequestContext) (float64, bool) {
+	n := req.PromptTokens
 	base := map[accountant.Tier]float64{
 		accountant.TierInput: 5e-6, accountant.TierCacheRead: 0.5e-6,
 		accountant.TierCacheWrite5m: 5e-6, accountant.TierCacheWrite1h: 5e-6, accountant.TierOutput: 30e-6,
@@ -32,16 +33,16 @@ func (gpt56) PriceAt(_ string, _ time.Time, t accountant.Tier, n int64) (float64
 // flat has no line: the same rate at every size.
 type flat struct{ gpt56 }
 
-func (flat) PriceAt(m string, at time.Time, t accountant.Tier, _ int64) (float64, bool) {
-	return gpt56{}.PriceAt(m, at, t, 0)
+func (flat) PriceAt(m string, at time.Time, t accountant.Tier, _ accountant.RequestContext) (float64, bool) {
+	return gpt56{}.PriceAt(m, at, t, accountant.RequestContext{})
 }
 
 type haiku struct{}
 
-func (haiku) PriceAt(_ string, _ time.Time, t accountant.Tier, n int64) (float64, bool) {
+func (haiku) PriceAt(_ string, _ time.Time, t accountant.Tier, req accountant.RequestContext) (float64, bool) {
 	r := map[accountant.Tier]float64{accountant.TierInput: 1e-6, accountant.TierCacheRead: 0.1e-6,
 		accountant.TierCacheWrite5m: 1.25e-6, accountant.TierCacheWrite1h: 1.25e-6, accountant.TierOutput: 5e-6}[t]
-	if n > 100_000 {
+	if req.PromptTokens > 100_000 {
 		r *= 5
 	}
 	return r, false
@@ -306,7 +307,7 @@ func TestPartsAddUpToTheBillDifference(t *testing.T) {
 		var usd float64
 		for tier, c := range map[accountant.Tier]int{accountant.TierInput: t.Input, accountant.TierCacheRead: t.CacheRead,
 			accountant.TierCacheWrite5m: t.CacheWrite5m, accountant.TierCacheWrite1h: t.CacheWrite1h, accountant.TierOutput: out} {
-			rate, _ := gpt56{}.PriceAt("m", time.Time{}, tier, n)
+			rate, _ := gpt56{}.PriceAt("m", time.Time{}, tier, accountant.RequestContext{PromptTokens: n})
 			usd += rate * float64(c)
 		}
 		return usd
@@ -438,8 +439,8 @@ func TestCallOnANonSpendIsUnpriced(t *testing.T) {
 
 type readEstimated struct{ gpt56 }
 
-func (readEstimated) PriceAt(m string, at time.Time, t accountant.Tier, n int64) (float64, bool) {
-	r, _ := gpt56{}.PriceAt(m, at, t, n)
+func (readEstimated) PriceAt(m string, at time.Time, t accountant.Tier, req accountant.RequestContext) (float64, bool) {
+	r, _ := gpt56{}.PriceAt(m, at, t, req)
 	return r, t == accountant.TierCacheRead
 }
 
@@ -486,9 +487,9 @@ type counting struct {
 	calls *int
 }
 
-func (c counting) PriceAt(m string, at time.Time, t accountant.Tier, n int64) (float64, bool) {
+func (c counting) PriceAt(m string, at time.Time, t accountant.Tier, req accountant.RequestContext) (float64, bool) {
 	*c.calls++
-	return c.gpt56.PriceAt(m, at, t, n)
+	return c.gpt56.PriceAt(m, at, t, req)
 }
 
 // An InBaseline effect that is not a break is in neither bill: nobody books it, so nobody prices it.
@@ -525,5 +526,66 @@ func TestReRateSplitsByNetAddedTokens(t *testing.T) {
 	}
 	if want := 250_000*5e-6 - 290_000*10e-6; !near(f.ByComponent["a"]+f.ByComponent["b"], want) || f.UnownedReRateUSD != 0 {
 		t.Fatalf("sum %v want %v, unowned %v", f.ByComponent["a"]+f.ByComponent["b"], want, f.UnownedReRateUSD)
+	}
+}
+
+// endpointPricer prices input at 1e-6, but 2e-6 when the request's endpoint is "eu". It records every
+// endpoint it was called with, so a test can prove the value reached PriceAt. It ignores the size.
+type endpointPricer struct{ seen *[]string }
+
+func (p endpointPricer) PriceAt(_ string, _ time.Time, t accountant.Tier, req accountant.RequestContext) (float64, bool) {
+	*p.seen = append(*p.seen, req.Endpoint)
+	if t == accountant.TierInput && req.Endpoint == "eu" {
+		return 2e-6, false
+	}
+	return 1e-6, false
+}
+
+// Figure passes FigureInput.Endpoint to the pricer as RequestContext.Endpoint, end to end. An empty
+// Endpoint gives the same figure as the pre-RequestContext API did (a zero-value RequestContext), so a
+// host that sets no endpoint is unchanged.
+func TestFigurePassesEndpointToPriceAt(t *testing.T) {
+	r := accountant.Result{Ops: []accountant.PricedOp{op("mask", tok(10_000), accountant.TierTokens{})}}
+	in := accountant.FigureInput{Model: "m", At: time.Unix(0, 0), Billed: accountant.Usage{Input: 100_000}, Result: r}
+
+	var seenEU, seenNone []string
+	eu := in
+	eu.Endpoint = "eu"
+	fEU := accountant.Figure(eu, endpointPricer{seen: &seenEU})
+	fNone := accountant.Figure(in, endpointPricer{seen: &seenNone}) // Endpoint "" == the old bare-size behavior
+
+	if fEU.ByComponent["mask"] != 10_000*2e-6 {
+		t.Errorf("eu endpoint: mask = %v, want %v", fEU.ByComponent["mask"], 10_000*2e-6)
+	}
+	if fNone.ByComponent["mask"] != 10_000*1e-6 {
+		t.Errorf("no endpoint: mask = %v, want %v", fNone.ByComponent["mask"], 10_000*1e-6)
+	}
+	if len(seenEU) == 0 {
+		t.Fatal("PriceAt was never called")
+	}
+	for _, e := range seenEU {
+		if e != "eu" {
+			t.Errorf("PriceAt saw endpoint %q, want \"eu\"", e)
+		}
+	}
+	for _, e := range seenNone {
+		if e != "" {
+			t.Errorf("PriceAt saw endpoint %q, want \"\"", e)
+		}
+	}
+}
+
+// A zero-value RequestContext{PromptTokens: N} prices exactly as the old bare promptTokens: N did. The
+// gpt56 pricer reads only PromptTokens, so a figure with no endpoint is the same whether the host sets
+// Endpoint or not. This pins the equivalence property of the breaking change.
+func TestEmptyEndpointIsEquivalentToNoEndpoint(t *testing.T) {
+	r := accountant.Result{Ops: []accountant.PricedOp{op("mask", tok(50_000), accountant.TierTokens{Input: 10_000})}}
+	base := accountant.FigureInput{Model: "m", At: time.Unix(0, 0), Billed: accountant.Usage{Input: 250_000}, Output: 2_000, Result: r}
+	withEmpty := base
+	withEmpty.Endpoint = ""
+	a := accountant.Figure(base, gpt56{})
+	b := accountant.Figure(withEmpty, gpt56{})
+	if a.DeltaUSD != b.DeltaUSD || a.TotalUSD() != b.TotalUSD() || a.ByComponent["mask"] != b.ByComponent["mask"] {
+		t.Errorf("empty endpoint changed the figure: delta %v vs %v", a.DeltaUSD, b.DeltaUSD)
 	}
 }

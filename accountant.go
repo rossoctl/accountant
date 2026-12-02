@@ -162,8 +162,12 @@ func SplitOpaqueTokens(opaques []string, tokens int) []int {
 type (
 	// Tier is a price class of tokens.
 	Tier = engine.Tier
-	// SizedPricer is the host's rate table: a rate for one token, at the prompt size of its request.
+	// SizedPricer is the host's rate table: a rate for one token, at the [RequestContext] of its request
+	// (prompt size and endpoint).
 	SizedPricer = engine.SizedPricer
+	// RequestContext is the request context the library passes to [SizedPricer.PriceAt]: the prompt size
+	// and the endpoint.
+	RequestContext = engine.RequestContext
 	// FigureInput is the billed usage and the [Result] that [Figure] prices.
 	FigureInput = engine.FigureInput
 	// USDFigure is the savings of one request in dollars.
@@ -191,7 +195,8 @@ const (
 
 // Figure turns a [Result] into dollars: for each operation, the effects, the breaks and the re-rate of
 // the tokens that stay when the request crosses a price line. It is deterministic and does no I/O. See
-// [USDFigure] for the fields, and docs/design.md for the rules.
+// [USDFigure] for the fields, and docs/design.md for the rules. Set [FigureInput].Endpoint for a host
+// whose rates are keyed by endpoint; it reaches the pricer as [RequestContext].Endpoint.
 func Figure(in FigureInput, p SizedPricer) USDFigure { return engine.Figure(in, p) }
 
 // RulesVersion is the version of the accountant rules (R46). Result.Version and RemovalFigure.Version carry it. It is 2:
@@ -205,6 +210,8 @@ func HeadTier(u Usage) Tier { return engine.HeadTier(u) }
 // RemovalSaving prices a change that took tokens out of the head of a request, such as a tool
 // declaration filter or a tool deferral. The host's tokenizer factor is applied once when Ratio is nil. With a
 // Ratio the tokens are the provider's, the factor is 1 and Factor is ignored. See docs/design.md §6.6.
+// Set [RemovalInput].Endpoint for a host whose rates are keyed by endpoint; it reaches the pricer as
+// [RequestContext].Endpoint.
 func RemovalSaving(in RemovalInput, p SizedPricer) RemovalFigure { return engine.RemovalSaving(in, p) }
 
 // Keep-alive costs. A host prices a ping, a cache miss, a billed request and a late ping with these, and
@@ -220,23 +227,27 @@ type (
 	LatePingInput = engine.LatePingInput
 )
 
-// RequestCost is the dollars of one billed request, at the rates of its prompt size. See [RequestCostInput].
+// RequestCost is the dollars of one billed request, at the rates of its prompt size. Set
+// [RequestCostInput].Endpoint for a host whose rates are keyed by endpoint. See [RequestCostInput].
 func RequestCost(in RequestCostInput, p SizedPricer) (usd float64, estimated bool) {
 	return engine.RequestCost(in, p)
 }
 
-// LatePingCost is the dollars of a ping that arrives after its entry expired: it writes the prefix. See [LatePingInput].
+// LatePingCost is the dollars of a ping that arrives after its entry expired: it writes the prefix. Set
+// [PingInput].Endpoint for a host whose rates are keyed by endpoint. See [LatePingInput].
 func LatePingCost(in LatePingInput, p SizedPricer) (usd float64, estimated bool) {
 	return engine.LatePingCost(in, p)
 }
 
 // PingCost is the dollars of one keep-alive ping, at the rates of its own prompt size. 0 with estimated
-// true means the rate is unknown. See [PingInput].
+// true means the rate is unknown. Set [PingInput].Endpoint for a host whose rates are keyed by endpoint.
+// See [PingInput].
 func PingCost(in PingInput, p SizedPricer) (usd float64, estimated bool) {
 	return engine.PingCost(in, p)
 }
 
-// MissCost is the extra dollars of one cache miss over a hit, never negative. See [MissInput].
+// MissCost is the extra dollars of one cache miss over a hit, never negative. Set [MissInput].Endpoint
+// for a host whose rates are keyed by endpoint. See [MissInput].
 func MissCost(in MissInput, p SizedPricer) (usd float64, estimated bool) {
 	return engine.MissCost(in, p)
 }
