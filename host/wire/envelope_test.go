@@ -1,0 +1,291 @@
+package wire
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	"github.com/rossoctl/accountant"
+	"github.com/tidwall/gjson"
+)
+
+// A host passes its own operator prefix and ChangeID namespace. The tests use neutral ones, to show
+// this package names no host, and to keep the expected operators and ChangeIDs easy to read.
+const (
+	testPrefix = "acme."
+	testNS     = "ns:"
+)
+
+// rawLen is the byte length of a body's value at path, as EnvelopeOps sizes a position.
+func rawLen(t *testing.T, body, path string) int {
+	t.Helper()
+	r := gjson.Get(body, path)
+	if !r.Exists() {
+		t.Fatalf("no value at %q in %s", path, body)
+	}
+	return len(r.Raw)
+}
+
+// one returns the single op EnvelopeOps produced, or fails.
+func one(t *testing.T, ops []accountant.Operation) accountant.Operation {
+	t.Helper()
+	if len(ops) != 1 {
+		t.Fatalf("want one op, got %d: %+v", len(ops), ops)
+	}
+	return ops[0]
+}
+
+func TestEnvelopeOpsAddedDeclarationDefaultAttribution(t *testing.T) {
+	cl := `{"tools":[{"name":"a"}],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"tools":[{"name":"a"},{"name":"b"}],"messages":[{"role":"user","content":"hi"}]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	want := accountant.Operation{
+		Kind:       accountant.KindRewrite,
+		Operator:   testPrefix + OpToolSchema,
+		At:         accountant.Position{Section: accountant.SectionTools, Index: 1},
+		SizeBefore: accountant.Size{Bytes: 0},
+		SizeAfter:  accountant.Size{Bytes: rawLen(t, fw, "tools.1")},
+		ChangeID:   testNS + OpToolSchema + ":" + TextChangeID("decl-added:", "b"),
+	}
+	if !reflect.DeepEqual(op, want) {
+		t.Errorf("added declaration, no owner:\n got %+v\nwant %+v", op, want)
+	}
+}
+
+func TestEnvelopeOpsOwnerNamesAnInjectedDeclaration(t *testing.T) {
+	cl := `{"tools":[{"name":"a"}],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"tools":[{"name":"a"},{"name":"inject"}],"messages":[{"role":"user","content":"hi"}]}`
+	owner := func(name string) (string, bool) {
+		if name == "inject" {
+			return "expand", true
+		}
+		return "", false
+	}
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, owner))
+	if op.Operator != testPrefix+"expand" {
+		t.Errorf("owner operator = %q, want %q", op.Operator, testPrefix+"expand")
+	}
+	if op.ChangeID != testNS+"expand:"+TextChangeID("decl-added:", "inject") {
+		t.Errorf("owner ChangeID = %q", op.ChangeID)
+	}
+}
+
+func TestEnvelopeOpsOwnerMissFallsBackToDefault(t *testing.T) {
+	cl := `{"tools":[{"name":"a"}],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"tools":[{"name":"a"},{"name":"b"}],"messages":[{"role":"user","content":"hi"}]}`
+	owner := func(string) (string, bool) { return "", false } // never claims a name
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, owner))
+	if op.Operator != testPrefix+OpToolSchema {
+		t.Errorf("owner miss operator = %q, want default %q", op.Operator, testPrefix+OpToolSchema)
+	}
+}
+
+func TestEnvelopeOpsRemovedDeclaration(t *testing.T) {
+	cl := `{"tools":[{"name":"a"},{"name":"b"}],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"tools":[{"name":"a"}],"messages":[{"role":"user","content":"hi"}]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	want := accountant.Operation{
+		Kind:       accountant.KindRewrite,
+		Operator:   testPrefix + OpToolFilter,
+		At:         accountant.Position{Section: accountant.SectionTools, Index: 1},
+		SizeBefore: accountant.Size{Bytes: rawLen(t, cl, "tools.1")},
+		SizeAfter:  accountant.Size{Bytes: 0},
+		ChangeID:   testNS + OpToolFilter + ":" + TextChangeID("decl-removed:", "b\x00"),
+	}
+	if !reflect.DeepEqual(op, want) {
+		t.Errorf("removed declaration:\n got %+v\nwant %+v", op, want)
+	}
+}
+
+func TestEnvelopeOpsRemovedDeclarationsUseSpans(t *testing.T) {
+	cl := `{"tools":[{"name":"a"},{"name":"b"},{"name":"c"}],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"tools":[{"name":"a"}],"messages":[{"role":"user","content":"hi"}]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	if op.At.Index != 1 || len(op.Spans) != 2 {
+		t.Fatalf("two removals want one op at index 1 with two spans: %+v", op)
+	}
+	wantBytes := rawLen(t, cl, "tools.1") + rawLen(t, cl, "tools.2")
+	if op.SizeBefore.Bytes != wantBytes || op.SizeAfter.Bytes != 0 {
+		t.Errorf("removed span sizes = %d->%d, want %d->0", op.SizeBefore.Bytes, op.SizeAfter.Bytes, wantBytes)
+	}
+	if op.ChangeID != testNS+OpToolFilter+":"+TextChangeID("decl-removed:", "b\x00c\x00") {
+		t.Errorf("removed ChangeID = %q", op.ChangeID)
+	}
+}
+
+func TestEnvelopeOpsRepeatedNameRemovalIsUnplaceable(t *testing.T) {
+	cl := `{"tools":[{"name":"a"},{"name":"a"}],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"tools":[{"name":"a"}],"messages":[{"role":"user","content":"hi"}]}`
+	if ops := EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil); ops != nil {
+		t.Errorf("a removal among repeated names must give nil, got %+v", ops)
+	}
+}
+
+func TestEnvelopeOpsRewrittenInPlace(t *testing.T) {
+	cl := `{"tools":[{"name":"a","description":"old"}],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"tools":[{"name":"a","description":"new text"}],"messages":[{"role":"user","content":"hi"}]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	want := accountant.Operation{
+		Kind:       accountant.KindRewrite,
+		Operator:   testPrefix + OpToolSchema,
+		At:         accountant.Position{Section: accountant.SectionTools, Index: 0},
+		SizeBefore: accountant.Size{Bytes: rawLen(t, cl, "tools.0")},
+		SizeAfter:  accountant.Size{Bytes: rawLen(t, fw, "tools.0")},
+		ChangeID:   testNS + OpToolSchema + ":" + TextChangeID("decl-rewritten:", "a"),
+	}
+	if !reflect.DeepEqual(op, want) {
+		t.Errorf("rewrite in place:\n got %+v\nwant %+v", op, want)
+	}
+}
+
+func TestEnvelopeOpsHeadTTLRelabelAlone(t *testing.T) {
+	clDecl := `{"name":"t","cache_control":{"type":"ephemeral"}}`
+	fwDecl := `{"name":"t","cache_control":{"type":"ephemeral","ttl":"1h"}}`
+	cl := `{"tools":[` + clDecl + `],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"tools":[` + fwDecl + `],"messages":[{"role":"user","content":"hi"}]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	want := accountant.Operation{
+		Kind:       accountant.KindRewrite,
+		Operator:   testPrefix + OpHeadTTL,
+		At:         accountant.Position{Section: accountant.SectionTools, Index: 0},
+		SizeBefore: accountant.Size{Bytes: len(clDecl)},
+		SizeAfter:  accountant.Size{Bytes: len(fwDecl)},
+		ChangeID:   TextChangeID("headttl:", "t"), // no host namespace; design §4.4 keys on "headttl:"
+	}
+	if !reflect.DeepEqual(op, want) {
+		t.Errorf("head-TTL relabel alone:\n got %+v\nwant %+v", op, want)
+	}
+}
+
+// The trickiest existing logic: a host rewrites a declaration AND relabels its mark to 1h. The two
+// must split into a rewrite op (to the forwarded bytes without the ttl) and a headttl op.
+func TestEnvelopeOpsHeadTTLRelabelMidRewrite(t *testing.T) {
+	clDecl := `{"name":"t","description":"old","cache_control":{"type":"ephemeral"}}`
+	fwDecl := `{"name":"t","description":"new and longer","cache_control":{"type":"ephemeral","ttl":"1h"}}`
+	cl := `{"tools":[` + clDecl + `],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"tools":[` + fwDecl + `],"messages":[{"role":"user","content":"hi"}]}`
+	ops := EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil)
+	if len(ops) != 2 {
+		t.Fatalf("a rewrite plus a relabel must be two ops, got %d: %+v", len(ops), ops)
+	}
+	mid, ok := withoutHeadTTL(clDecl, fwDecl)
+	if !ok {
+		t.Fatal("withoutHeadTTL did not split the change")
+	}
+	rewrite, head := ops[0], ops[1]
+	if rewrite.Operator != testPrefix+OpToolSchema || rewrite.SizeBefore.Bytes != len(clDecl) || rewrite.SizeAfter.Bytes != len(mid) {
+		t.Errorf("rewrite op = %+v, want %s %d->%d", rewrite, testPrefix+OpToolSchema, len(clDecl), len(mid))
+	}
+	if rewrite.ChangeID != testNS+OpToolSchema+":"+TextChangeID("decl-rewritten:", "t") {
+		t.Errorf("rewrite ChangeID = %q", rewrite.ChangeID)
+	}
+	if head.Operator != testPrefix+OpHeadTTL || head.SizeBefore.Bytes != len(mid) || head.SizeAfter.Bytes != len(fwDecl) {
+		t.Errorf("head op = %+v, want %s %d->%d", head, testPrefix+OpHeadTTL, len(mid), len(fwDecl))
+	}
+	if head.ChangeID != TextChangeID("headttl:", "t") {
+		t.Errorf("head ChangeID = %q, want the bare headttl: form", head.ChangeID)
+	}
+}
+
+func TestEnvelopeOpsSystemRelabel(t *testing.T) {
+	clBlk := `{"type":"text","text":"sys","cache_control":{"type":"ephemeral"}}`
+	fwBlk := `{"type":"text","text":"sys","cache_control":{"type":"ephemeral","ttl":"1h"}}`
+	cl := `{"system":[` + clBlk + `],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"system":[` + fwBlk + `],"messages":[{"role":"user","content":"hi"}]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	if op.Operator != testPrefix+OpHeadTTL || op.At.Section != accountant.SectionSystem {
+		t.Errorf("system relabel op = %+v", op)
+	}
+	if op.ChangeID != TextChangeID("headttl:", textOf(clBlk)) {
+		t.Errorf("system relabel ChangeID = %q", op.ChangeID)
+	}
+}
+
+func TestEnvelopeOpsSystemRewrite(t *testing.T) {
+	cl := `{"system":[{"type":"text","text":"sys one"}],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"system":[{"type":"text","text":"sys two now"}],"messages":[{"role":"user","content":"hi"}]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	if op.Operator != testPrefix+OpToolFilter || op.At.Section != accountant.SectionSystem {
+		t.Errorf("system rewrite op = %+v", op)
+	}
+	if op.ChangeID != testNS+OpToolFilter+":"+TextChangeID("system-rewritten:", "sys one") {
+		t.Errorf("system rewrite ChangeID = %q", op.ChangeID)
+	}
+}
+
+func TestEnvelopeOpsSystemCountChangeIsUnexplained(t *testing.T) {
+	cl := `{"system":[{"type":"text","text":"a"}],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"system":[{"type":"text","text":"a"},{"type":"text","text":"b"}],"messages":[{"role":"user","content":"hi"}]}`
+	if ops := EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil); ops != nil {
+		t.Errorf("a system block count change must give nil, got %+v", ops)
+	}
+}
+
+func TestEnvelopeOpsRootTTLRelabel(t *testing.T) {
+	sysBlk := `{"type":"text","text":"sys"}`
+	cl := `{"cache_control":{"type":"ephemeral"},"system":[` + sysBlk + `],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"system":[` + sysBlk + `],"messages":[{"role":"user","content":"hi"}]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	want := accountant.Operation{
+		Kind:       accountant.KindRewrite,
+		Operator:   testPrefix + OpHeadTTL,
+		At:         accountant.Position{Section: accountant.SectionSystem, Index: 0},
+		SizeBefore: accountant.Size{Bytes: len(sysBlk)},
+		SizeAfter:  accountant.Size{Bytes: len(sysBlk)},
+		ChangeID:   ContentChangeID("headttl:root:", json.RawMessage(sysBlk)),
+	}
+	if !reflect.DeepEqual(op, want) {
+		t.Errorf("root TTL relabel:\n got %+v\nwant %+v", op, want)
+	}
+}
+
+// EnvelopeOps reads the Responses wire by the body's own shape: instructions as system, input as
+// messages. A body with no messages (or input) array gives no ops.
+func TestEnvelopeOpsPerWire(t *testing.T) {
+	// Messages wire: an added declaration.
+	cl := []byte(`{"tools":[{"name":"a"}],"messages":[{"role":"user","content":"hi"}]}`)
+	fw := []byte(`{"tools":[{"name":"a"},{"name":"b"}],"messages":[{"role":"user","content":"hi"}]}`)
+	op := one(t, EnvelopeOps(cl, fw, testPrefix, testNS, nil))
+	if op.At.Section != accountant.SectionTools || op.At.Index != 1 {
+		t.Fatalf("Messages added declaration: %+v", op)
+	}
+	// Responses wire: an instructions edit shows as a system rewrite.
+	rcl := []byte(`{"instructions":"s","input":[{"role":"user","content":"hi"}]}`)
+	rfw := []byte(`{"instructions":"s2","input":[{"role":"user","content":"hi"}]}`)
+	rop := one(t, EnvelopeOps(rcl, rfw, testPrefix, testNS, nil))
+	if rop.At.Section != accountant.SectionSystem {
+		t.Fatalf("Responses instructions edit: %+v", rop)
+	}
+	// No messages and no input array: no conversation, so no ops.
+	if ops := EnvelopeOps([]byte(`{"tools":[{"name":"a"}]}`), []byte(`{"tools":[{"name":"a"},{"name":"b"}]}`), testPrefix, testNS, nil); ops != nil {
+		t.Fatalf("a body with no messages array must give nil: %+v", ops)
+	}
+}
+
+// toolDeclName reads every wire's name, including a Chat function name and a connector's server.
+func TestToolDeclNameSources(t *testing.T) {
+	for _, c := range []struct {
+		raw, want string
+	}{
+		{`{"name":"fn"}`, "fn"},
+		{`{"type":"function","function":{"name":"chatfn"}}`, "chatfn"},
+		{`{"mcp_server_name":"srv"}`, "srv"},
+		{`{"server_label":"lbl"}`, "lbl"},
+		{`{"type":"web_search_20250101"}`, "web_search_20250101"},
+		{`{"description":"no name"}`, ""},
+	} {
+		if got := toolDeclName(gjson.Parse(c.raw)); got != c.want {
+			t.Errorf("toolDeclName(%s) = %q, want %q", c.raw, got, c.want)
+		}
+	}
+}
+
+// A declaration named only by its connector server is matched and added like any other.
+func TestEnvelopeOpsMatchesConnectorByServer(t *testing.T) {
+	cl := `{"tools":[{"mcp_server_name":"srv"}],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"tools":[{"mcp_server_name":"srv"},{"name":"b"}],"messages":[{"role":"user","content":"hi"}]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	if op.At.Index != 1 || op.ChangeID != testNS+OpToolSchema+":"+TextChangeID("decl-added:", "b") {
+		t.Errorf("connector body, added b: %+v", op)
+	}
+}

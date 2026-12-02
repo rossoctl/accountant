@@ -479,6 +479,43 @@ observe mode. The only `spend` operations come from `PingOps`. The proxy adds th
 | The cache split | `cg:cachesplit:<hash>` | `proxy/accountant_envelope.go` |
 | A message inserted or rewritten by the tool deferral | `cg:tooldefer:msg-inserted:<i>`, `cg:tooldefer:msg-rewritten:<i>:<hash>`. Operator `context-guru.tooldefer`. | `proxy/accountant_envelope.go`, `proxy/accountant_wire.go` |
 
+**The envelope diff now lives in `host/wire`** (`wire.EnvelopeOps`, accountant#150). It holds the rows
+above for tool declarations removed, added or rewritten, the system prompt rewritten, and the in-place
+head-TTL relabel, plus the top-level `cache_control` relabel (automatic caching). A host passes three
+things it cannot invent in a generic library:
+
+- Its **operator prefix** (`"context-guru."`), because the library may not name a host. The library
+  puts it on every operator; a metrics sink cuts it off again for the component label.
+- Its **ChangeID namespace** (`"cg:"`). The head-TTL op keeps the bare `headttl:` ChangeID whatever the
+  namespace is, because the engine keys the 1h premium on that prefix (design §4.4).
+- A **`wire.Owner` callback** that names the operator of a declaration the host's own injector added
+  (`expand`, `adjudicate`). It replaces each host's direct import of its injector packages: the proxy
+  imported `adjudicate`/`expand` for `adjudicate.ToolName`/`expand.ToolName`, and Cortex hardcoded the
+  literal `"context_guru_adjudicate"` to avoid the same import. A nil `Owner` means no injector, so
+  every added declaration gets the default attribution (`toolschema` for a rewrite, `toolfilter` for a
+  removal).
+
+What moved and what stayed:
+
+- **Moved to `host/wire`:** the operator components `headttl`, `toolschema`, `toolfilter` (as
+  `OpHeadTTL`, `OpToolSchema`, `OpToolFilter`), and the ChangeID helpers `ContentChangeID`/`TextChangeID`.
+- **Stayed host-specific:** `OperatorPrefix` (`"context-guru."`) names the host. `OpExpand` and
+  `OpAdjudicate` did not move either: the host names those through the `Owner` callback, so the library
+  imports no injector. The registry list (`OpTailBreakpoint`, `OpToolDefer`, `OpExpandRestore`,
+  `OpKeeper`, `OperatorsOutsideRegistry`) stays, and the tool-deferral message ops
+  (`MessageOps`/`deferEnvelopeOps`) stay too: they depend on the billed body, stub detection and the
+  deferral's own names, all host concepts.
+
+**Differential check.** The port matched the proxy's `accwire` envelope ops byte for byte across 14
+body pairs: a tool added by an injector (owner hit), added with no owner match, removed (one and many),
+rewritten in place, a head-TTL relabel alone, a head-TTL relabel combined with a rewrite (the split), a
+system block relabel, a system block rewrite, both dialects, a connector tool named by its server, and
+the top-level `cache_control` relabel. Against Cortex's own copy, 13 of 14 matched; the one disagreement
+is the **top-level `cache_control` relabel**: the proxy reports a `headttl:root:<hash>` op for it, Cortex
+reports nothing (its port lacks the `rootTTLOps` the proxy has). The shared library takes the proxy's
+behavior, because `host/wire` already models the top-level `cache_control` mark (automatic caching), so a
+relabel of it is a real change the sum check must see.
+
 Rules the proxy follows:
 
 - **Sizes are wire bytes.** The engine measures text. `wireSizes` converts the text sizes to the bytes
