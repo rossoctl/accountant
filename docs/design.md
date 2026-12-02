@@ -2059,8 +2059,8 @@ Example: `retrieve` inserts 25,000 tokens into an 8,000-token body of messages, 
 removes 20,000 of them. 20,000 is above 8,000, but not above 8,000 + 25,000, so the request passes.
 
 **The size argument was removed.** Earlier releases let a host pass its own prompt size to `Withhold`, with the
-constant `SizeNotGiven`, and the `metrics` field `Observation.TokensBefore`. This release removes all three (rossoctl/context-guru#1523).
-A call with a size is now a compile error. `Withhold` no longer returns `size_unknown`. The constant `WithheldSizeUnknown` is removed. A host that names it gets a compile error. Old log lines can still hold the value `size_unknown`.
+constant `SizeNotGiven`, and the `metrics` field `Observation.TokensBefore`. v0.14.0 removed the size argument, `SizeNotGiven` and `Observation.TokensBefore` (rossoctl/context-guru#1523).
+A call with a size is a compile error. `Withhold` no longer returns `size_unknown`. v0.14.0 kept `WithheldSizeUnknown`, deprecated, for one more release, and this release removes it (#144). A host that names it gets a compile error. Old log lines can still hold the value `size_unknown`.
 
 **What a host books for a withheld request.** No saved or caused tokens of an operation, no cache effect and
 no interaction. The call of each `spend` is real cost, so the host books it. A host can have more gates of
