@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -39,6 +40,22 @@ type Emitter struct {
 	seq          atomic.Uint64
 	refused      atomic.Uint64 // a validation rule in §7 failed (E7/E8); counted as a record
 	exportErrors atomic.Uint64 // the OTel export path failed, after a record was already emitted (§6.11: a count of errors, not of records)
+	emitted      atomic.Uint64 // records handed to the OTel logger (§6.11 stats.emitted); counted in emit
+
+	started time.Time // set in New; §6.11 stats.uptime_s
+
+	// Periodic accountant.stats (§6.11, accountant#85). New starts runStats when statsInterval > 0;
+	// Close closes statsStop to stop it and waits on statsDone before the final snapshot, so the
+	// ticker and the final emit never run at once. closeOnce makes Close idempotent.
+	statsStop chan struct{}
+	statsDone chan struct{}
+	closeOnce sync.Once
+
+	// Per-thread common_prefix state, bounded by maxThreads (§6.5, §8). The request integration reads
+	// and writes it via e.threads.get/put; ForgetThread drops a thread. maxThreads defaults to 1024
+	// and is set by WithMaxThreads.
+	maxThreads int
+	threads    *threadState
 }
 
 // Option configures an Emitter at New.
@@ -56,9 +73,9 @@ func WithNames(n Names) Option {
 	}
 }
 
-// WithStatsInterval sets how often the Emitter would emit an accountant.stats snapshot. This scaffold
-// stores the interval; periodic emission during the run is follow-up work (accountant#85). Close always
-// emits one final snapshot regardless of this option.
+// WithStatsInterval sets how often the Emitter emits an accountant.stats snapshot (§6.11). When d > 0,
+// New starts a ticker goroutine that calls emitStats every d; Close stops it. Close always emits one
+// final snapshot regardless of this option.
 func WithStatsInterval(d time.Duration) Option {
 	return func(e *Emitter) error {
 		if d <= 0 {
@@ -119,15 +136,23 @@ func New(l log.Logger, h *Hasher, p Producer, opts ...Option) (*Emitter, error) 
 		return nil, err
 	}
 	e := &Emitter{
-		logger:   l,
-		hasher:   h,
-		producer: p,
-		extras:   make(map[string]ExtraType),
+		logger:     l,
+		hasher:     h,
+		producer:   p,
+		extras:     make(map[string]ExtraType),
+		started:    time.Now(),
+		maxThreads: defaultMaxThreads,
 	}
 	for _, opt := range opts {
 		if err := opt(e); err != nil {
 			return nil, err
 		}
+	}
+	e.threads = newThreadState(e.maxThreads)
+	if e.statsInterval > 0 {
+		e.statsStop = make(chan struct{})
+		e.statsDone = make(chan struct{})
+		go e.runStats()
 	}
 	return e, nil
 }
@@ -173,6 +198,7 @@ func (e *Emitter) emit(eventName string, extra func(*log.Record)) {
 		extra(&rec)
 	}
 	e.logger.Emit(context.Background(), rec)
+	e.emitted.Add(1) // handed to the logger (§6.11 stats.emitted); a refused event returns above and is not counted here
 }
 
 // Request emits one accountant.request event. Field encoding for §6.2–§6.9 is follow-up work
@@ -187,9 +213,17 @@ func (e *Emitter) Ping(p Ping) { e.emit(eventPing, nil) }
 // this scaffold emits the envelope only.
 func (e *Emitter) Signal(s Signal) { e.emit(eventSignal, nil) }
 
-// Close emits the last accountant.stats event. Field encoding for §6.11 is follow-up work
-// (accountant#85); this scaffold emits the envelope only.
-func (e *Emitter) Close() { e.emit(eventStats, nil) }
+// Close stops the periodic-stats goroutine (when one runs) and emits the last accountant.stats event
+// with the run's counters (§6.11). It is idempotent.
+func (e *Emitter) Close() {
+	e.closeOnce.Do(func() {
+		if e.statsStop != nil {
+			close(e.statsStop)
+			<-e.statsDone // wait, so the final snapshot never races a ticker emit
+		}
+		e.emitStats()
+	})
+}
 
 // ExportErrorHandler gives an otel.ErrorHandler the host registers for the export path of the
 // LoggerProvider it built for this Emitter, so an export failure is observable the same way as any other
