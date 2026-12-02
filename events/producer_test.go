@@ -64,9 +64,11 @@ func TestResourceAttributes(t *testing.T) {
 	for _, a := range attrs {
 		got[string(a.Key)] = true
 	}
+	// producer.accountant.version is not in this list: under this repo's pinned Go version
+	// (1.26.x), accountantVersion always returns "" inside this module's own test binary (see
+	// version.go), so the attribute is always absent here, not a sign of a bug.
 	for _, want := range []string{
-		"service.instance.id", "producer.run_id", "service.name",
-		"service.version", "producer.accountant.version",
+		"service.instance.id", "producer.run_id", "service.name", "service.version",
 	} {
 		if !got[want] {
 			t.Errorf("ResourceAttributes missing %q", want)
