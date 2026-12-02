@@ -2,6 +2,7 @@ package wire
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -181,6 +182,33 @@ func TestWithoutCacheMarks_EscapedKeyStripped(t *testing.T) {
 	}
 }
 
+// TestWithoutCacheMarks_NullStillLeavesTheHash: a null cache_control is not a mark (it is not a
+// breakpoint, and AllMarksAsk1h does not count it), but the key still leaves the hash, the same
+// as any other cache_control in a cache-metadata location, whatever its value -- a client that
+// clears its mark to null must not look like a content edit, or the common prefix with the
+// previous request is lost.
+func TestWithoutCacheMarks_NullStillLeavesTheHash(t *testing.T) {
+	plain := []byte(`{"system":[{"type":"text","text":"a"}],"messages":[{"role":"user","content":"hi"}]}`)
+	withNull := []byte(`{"system":[{"type":"text","text":"a","cache_control":null}],"messages":[{"role":"user","content":"hi"}]}`)
+
+	plainBody, _, err := Parse(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nullBody, bps, err := Parse(withNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bps) != 0 {
+		t.Fatalf("got %d breakpoints for a body with only a null cache_control, want 0: %+v", len(bps), bps)
+	}
+	startA, _ := sectionBounds(plainBody, accountant.SectionSystem)
+	startB, _ := sectionBounds(nullBody, accountant.SectionSystem)
+	if plainBody.Pos[startA].Hash != nullBody.Pos[startB].Hash {
+		t.Error("a null cache_control was left in the hash: it should match the same block with no mark at all")
+	}
+}
+
 // nestedToolResultContent builds one user message whose content is a tool_result wrapped in a
 // tool_result, depth times, with mark (empty, or a cache_control member) on the innermost text
 // block. It is the same content/tool_result shape TestParse_ToolParamNamedCacheControlStaysInHash
@@ -226,6 +254,28 @@ func TestParse_RejectsNonJSON(t *testing.T) {
 	_, _, err := Parse([]byte("not json"))
 	if err == nil {
 		t.Fatal("Parse of non-JSON: want an error, got nil")
+	}
+}
+
+// TestClamp32 pins review of accountant#158: Parse's wire-size overwrite used to skip the same
+// saturation NewBody applies to every other path into PosHash.Bytes, so a position's raw JSON
+// over 2 GiB would wrap its Bytes negative, corrupting every later byte count and price for that
+// body.
+func TestClamp32(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		n    int
+		want int32
+	}{
+		{"zero", 0, 0},
+		{"ordinary size", 1000, 1000},
+		{"at the boundary", math.MaxInt32, math.MaxInt32},
+		{"one over the boundary", math.MaxInt32 + 1, math.MaxInt32},
+		{"far over the boundary", math.MaxInt32 * 4, math.MaxInt32},
+	} {
+		if got := clamp32(c.n); got != c.want {
+			t.Errorf("%s: clamp32(%d) = %d, want %d", c.name, c.n, got, c.want)
+		}
 	}
 }
 
@@ -286,6 +336,20 @@ func TestAllMarksAsk1h(t *testing.T) {
 		{
 			"an OpenAI-shaped body has no cache_control fields to find",
 			`{"model":"gpt-5","messages":[{"role":"user","content":"hi"}]}`,
+			false,
+		},
+		{
+			// review of accountant#158: a Responses body's marks sit on its input items, not on a
+			// top-level messages array. AllMarksAsk1h must fold the body the same way Parse does
+			// (responsesSections), or it misses them and answers false while breakpointsOf finds
+			// the same mark.
+			"a Responses body's mark, on an input item, asking 1h",
+			`{"instructions":"s","input":[{"role":"user","content":[{"type":"input_text","text":"a","cache_control":{"ttl":"1h"}}]}]}`,
+			true,
+		},
+		{
+			"a Responses body's mark, on an input item, asking 5m",
+			`{"instructions":"s","input":[{"role":"user","content":[{"type":"input_text","text":"a","cache_control":{"ttl":"5m"}}]}]}`,
 			false,
 		},
 	}

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -26,6 +27,16 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
+
+// clamp32 saturates n at math.MaxInt32, the same way the engine's own NewBody sizes a position,
+// so a position over 2 GiB does not wrap negative (review of accountant#158: the wire size
+// overwrite below used to skip this guard, unlike every other path into PosHash.Bytes).
+func clamp32(n int) int32 {
+	if n > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int32(n)
+}
 
 // errNotJSON is wrapped into the error Parse returns for a body that is not valid JSON.
 var errNotJSON = errors.New("wire: body is not valid JSON")
@@ -78,7 +89,7 @@ func Parse(raw []byte) (accountant.Body, []accountant.Breakpoint, error) {
 
 	built := accountant.NewBody(tools, system, msgs)
 	for i := range built.Pos {
-		built.Pos[i].Bytes = int32(sizes[i])
+		built.Pos[i].Bytes = clamp32(sizes[i])
 	}
 	// Built again from Start and Pos only: this drops the unexported cumulative-bytes table
 	// NewBody built from the mark-free input, so every byte count the library reads afterward is
@@ -176,12 +187,16 @@ func AllMarksAsk1h(raw []byte) bool {
 			extended++
 		}
 	}
-	body := gjson.ParseBytes(raw)
-	if cc := body.Get("cache_control"); cc.IsObject() {
-		count(cc)
+	// scan folds a Responses body's instructions/input into system/messages (review of
+	// accountant#158: reading the raw top-level tools/system/messages keys directly, as this used
+	// to, misses every mark of a Responses body, whose content sits in input instead -- the exact
+	// shape Parse already reads marks from, through breakpointsOf).
+	sec := scan(raw)
+	if sec.auto.IsObject() {
+		count(sec.auto)
 	}
-	for _, sec := range []string{"tools", "system", "messages"} {
-		if arr := body.Get(sec); arr.IsArray() {
+	for _, arr := range []gjson.Result{sec.tools, sec.system, sec.messages} {
+		if arr.IsArray() {
 			arr.ForEach(func(_, el gjson.Result) bool { eachMark(el, count); return true })
 		}
 	}
@@ -217,7 +232,9 @@ func mayMarkCacheControl(raw string) bool {
 // eachMark calls fn once for each cache_control mark under v: a cache_control object on v
 // itself, or on a block of a content array at any depth of content nesting (a text block inside
 // a tool_result block's own content), down to maxContentDepth. It walks the same keys
-// FindCacheMark walks, so every mark that leaves the hash is also counted as a breakpoint. Only
+// FindCacheMark walks, so every mark here also leaves the hash -- but not the reverse: a
+// cache_control key that is not an object (a null, say) still leaves the hash, by the same rule
+// as a tool parameter named cache_control, though it is not a mark here or a breakpoint. Only
 // an object is a mark: the Anthropic schema allows "cache_control": null, and a null asks for
 // nothing. When v has a key twice, only the first one counts, as gjson's Get reads it.
 func eachMark(v gjson.Result, fn func(cc gjson.Result)) {
