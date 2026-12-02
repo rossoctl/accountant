@@ -7,7 +7,6 @@ const (
 	WithheldCheckSpans        = "check_spans"         // an operation's spans do not add up to its sizes
 	WithheldCheckOther        = "check_other"         // a fatal check with no reason of its own
 	WithheldUnpriced          = "unpriced"            // an operation, a cache effect or the request is unpriced, for a reason other than penalty_unknown
-	WithheldSizeUnknown       = "size_unknown"        // no longer returned: only the name of an old log value (removed with the size argument)
 	WithheldImplausibleSize   = "implausible_size"    // the operations saved more message tokens than the request's messages had plus what they caused
 )
 
