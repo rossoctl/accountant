@@ -15,7 +15,10 @@ by id (R34, R45, R47, §5.2, §5.7). [The spec ids](#the-spec-ids) below state e
    gate with the library's own measure (rule 9). `Observation.TokensBefore` was removed in this release
    (rossoctl/context-guru#1523): a host that sets it gets a compile error. Set `Observation.Endpoint` for a
    host whose `SizedPricer` rates are keyed by endpoint; the sink passes it to the pricer as
-   `RequestContext.Endpoint`. `""` (the default) means the model alone decides the rate.
+   `RequestContext.Endpoint`. `""` (the default) means the model alone decides the rate. The
+   endpoint reaches the pricer only on the sized path (`PriceAt`): when the size is unknown the
+   sink falls back to the base `Pricer.Price(model, at, tier)`, which has no endpoint parameter, so
+   `Observation.Endpoint` is dropped for that one call.
 3. Use `metrics.Multi` to give the same observation to several observers.
 
 The hook lives in this module, not in the root. `Observer` is a one-method interface,

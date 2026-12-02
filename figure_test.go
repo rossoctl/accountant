@@ -574,18 +574,3 @@ func TestFigurePassesEndpointToPriceAt(t *testing.T) {
 		}
 	}
 }
-
-// A zero-value RequestContext{PromptTokens: N} prices exactly as the old bare promptTokens: N did. The
-// gpt56 pricer reads only PromptTokens, so a figure with no endpoint is the same whether the host sets
-// Endpoint or not. This pins the equivalence property of the breaking change.
-func TestEmptyEndpointIsEquivalentToNoEndpoint(t *testing.T) {
-	r := accountant.Result{Ops: []accountant.PricedOp{op("mask", tok(50_000), accountant.TierTokens{Input: 10_000})}}
-	base := accountant.FigureInput{Model: "m", At: time.Unix(0, 0), Billed: accountant.Usage{Input: 250_000}, Output: 2_000, Result: r}
-	withEmpty := base
-	withEmpty.Endpoint = ""
-	a := accountant.Figure(base, gpt56{})
-	b := accountant.Figure(withEmpty, gpt56{})
-	if a.DeltaUSD != b.DeltaUSD || a.TotalUSD() != b.TotalUSD() || a.ByComponent["mask"] != b.ByComponent["mask"] {
-		t.Errorf("empty endpoint changed the figure: delta %v vs %v", a.DeltaUSD, b.DeltaUSD)
-	}
-}

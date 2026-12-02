@@ -1939,7 +1939,7 @@ the sum of the nets is the size difference, so a re-rate always has an owner tod
 | `UnattributedBreakUSD` | Breaks the client body has too (`InBaseline`), and breaks of a change no counted operation made. Shown, never counted. |
 | `UnownedMarkUSD`, `UnownedReRateUSD` | Mark effects and the re-rate that no operation owns. The host chooses the row. |
 | `InteractionUSD` | `Interaction` minus `InteractionCaused`, at the size without the operations. |
-| `CallUSD` | The cost of the `spend` calls, each at its own model and size. A separate bill: not in `DeltaUSD` or `TotalUSD`. |
+| `CallUSD` | The cost of the `spend` calls, each at its own model and size, but the request's `Endpoint`: a call has no endpoint of its own. A separate bill: not in `DeltaUSD` or `TotalUSD`. |
 | `DeltaUSD` | `ByComponent` + `EndedBreakUSD` + `UnownedMarkUSD` + `UnownedReRateUSD`. |
 | `CountedUSD()` | `DeltaUSD` + interaction. The figure a host counts when it shows keep-alive and TTL on their own rows. |
 | `TotalUSD()` | The bill difference: `DeltaUSD` + keep-alive + TTL + interaction. |
@@ -1980,6 +1980,8 @@ func RemovalSaving(in RemovalInput, p SizedPricer) RemovalFigure
 - `Factor` is the host's tokenizer correction. It applies only when `Ratio` is nil. The figure applies it once, to the tokens and to the size. The
   library has no tokenizer, so the host gives it. 0 or less means 1.
 - `Unsized` prices both sides at size 0, the rate of a small request.
+- `Endpoint` is passed to the pricer as `RequestContext.Endpoint`, for a host whose rates are keyed
+  by endpoint, as in §6.8. `""` (the default) means the model alone decides the rate.
 - `PerTokenUSD` is the price of one removed token at the size without the change: the host's token with the factor included when `Ratio` is nil, the provider's token (factor 1) with a `Ratio`. A host
   that splits a removal between names uses it. It does not depend on `Removed`, except through the size.
 - **No re-rate.** `RemovalSaving` prices the removed and the added tokens only. It does not price the tokens that
