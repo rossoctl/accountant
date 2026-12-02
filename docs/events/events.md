@@ -1008,13 +1008,18 @@ These values are not sent, because other fields already give them. A host must n
 9. **E9 Declared extras only.** A host field outside this schema is sent only as a declared extra (§6.12). The
    module drops an undeclared key or a value of the wrong type, and counts it. No extra type carries free text.
 
-## 8. Module API (proposed)
+## 8. Module API
+
+This is the implemented API of `github.com/rossoctl/accountant/events` (accountant#85, PR #166). The
+signatures below are the real ones; each Go file carries the full doc comment for its own piece. This
+section also records the decisions the design left to the builder.
 
 ```go
 package events // github.com/rossoctl/accountant/events
 
 type Hasher struct{ /* key, hashKeyID */ }
 func NewHasher(key []byte, hashKeyID string) (*Hasher, error) // key at least 32 bytes
+func (h *Hasher) HashKeyID() string // the hash_key_id this Hasher was built with (§6.1)
 
 type Producer struct {
     ID, Kind, Version string // §6.1
@@ -1067,26 +1072,62 @@ type Request struct {
     Ops                 []accountant.Operation // the inputs, for §6.9 sizes and positions; matched to PricedOp.OpID.
                                                // An empty or repeated ID matches nothing: those fields stay absent
     Usage               accountant.Usage
+    UsagePresent        bool // false when the response carried no usage at all: tokens.* is then absent, not zero (§6.7)
     Result              *accountant.Result // nil when the host did not call Compute: acct.computed is false
     Host                HostFacts // §6.2–§6.9.4 fields marked H, in one sub-struct per prefix; pointers for optional values
     Extra               map[string]any // §6.12; declared keys only
 }
 func (e *Emitter) Request(r Request)
 
-// HostFacts has one sub-struct for each prefix of §6, so a host fills only the groups it has:
-// Client, Route, Model, Params, Time, Shape (body.*.msg/blk), Trigger, Tools, Resp, Limit, Cost, Cache,
-// CG (with Components, Sweep, Expand, Defer, Split, Summary, KA), Plugins, and Calls (the H fields of
-// acct.ops[].call, keyed by Operation.ID). CG.ConfigJSON is hashed into cg.engine.config_hash, never sent.
+// HostFacts has one sub-struct for each prefix of §6, so a host fills only the groups it has.
+type HostFacts struct {
+    Identity                  IdentityFacts  // §6.2
+    Route                     RouteFacts     // §6.3
+    Timing                    TimingFacts    // §6.4
+    Response                  ResponseFacts  // §6.6, including ToolUseBy (resp.tool_use_by, by raw tool name)
+    Limits                    LimitFacts     // §6.6.1
+    StructureIn, StructureOut StructureFacts // §6.5 body.in/body.out; StructureOut does not apply when not forwarded
+    Trigger                   TriggerFacts   // §6.5.1
+    ToolDecls                 []ToolDecl     // §6.5.2 tools.decl
+    ToolDeclsKnown            bool           // tools.decl_known
+    Cost                      CostFacts      // §6.7 H fields (tokens.output/.reasoning, cost.*)
+    Cache                     CacheHostFacts // §6.8 H fields (cache.host_phase/.host_miss_reason, acct.estimate_held)
+    Ops                       OpsHostFacts   // §6.9 H fields (acct.ops[].marker_bytes and .call, keyed by Operation.ID)
+    CG                        *CGEngineFacts // §6.9.1–§6.9.3; nil when the host has no engine
+    Plugins                   []PluginFact   // §6.9.4
+    ConfigJSON                string         // engine config JSON; hashed into cg.engine.config_hash (§6.1), never sent
+}
+
+// ResponseFacts holds the §6.6 Response fields. Every field but Status is optional (E4: absent is
+// unknown).
+type ResponseFacts struct {
+    Status      int
+    ErrorKind   *string
+    StopReason  *string
+    Bytes       *int
+    BlkText     *int
+    BlkThinking *int
+    ToolUseBy   map[string]int // resp.tool_use_by (H→M, §6.5.2), by raw tool name; resolved to tool keys at encode
+    SSEBuffered *bool
+}
 
 type Ping struct {
     Ping   accountant.Ping // as for PingOps. A refused ping fills Session, ThreadID, Model and Host too;
                            // only Usage stays zero
     Window string          // the keep-alive window id: accountant.PingWindowID(thread, window start), the
                            // same id PingOps puts in PingFacts.PingWindow; the module hashes it
-    Host   PingHostFacts   // §6.10 fields marked H, and the config JSON for cg.engine.config_hash
+    Host   PingHostFacts   // §6.10 fields marked H, the §6.2 identity (without request_hash and thread.turn), and
+                           // the config JSON for cg.engine.config_hash
     Extra  map[string]any  // §6.12; declared keys only
 }
 func (e *Emitter) Ping(p Ping)
+
+// PingHostFacts holds everything a host gives for one accountant.ping event beyond the envelope.
+type PingHostFacts struct {
+    Identity   IdentityFacts  // §6.2, without request_hash and thread.turn (a ping carries neither)
+    Fields     PingHostFields // §6.10 cg.ping.* fields
+    ConfigJSON string         // as HostFacts.ConfigJSON
+}
 
 // Signal is one client lifecycle signal that the host accepted (§6.13).
 type Signal struct {
@@ -1113,6 +1154,30 @@ last forwarded body. Two rules bound that state:
    also drop threads by themselves (§W5.3 in [`cortex-wiring.md`](../cortex-wiring.md)), and the host is not
    told which. So the module's state and the accountant's state are bounded on their own and do not stay
    matched. That is safe: a thread the module dropped only loses `common_prefix` on its next request.
+
+The per-thread state is a `container/list` LRU (`threadstate.go`), keyed on the request's own
+`RequestMeta.Session` and `Thread.ID` (`threadKey`, not re-hashed: the key never leaves the module). `put`
+stores a copy of the forwarded body's position hashes (`Body.Pos`), never the host's own `Body`, because the
+host may reuse or mutate its own backing array once `Request` returns (E6); both `get` and `put` move the
+thread to the front, and a `put` past `WithMaxThreads` evicts from the back.
+
+Left to the builder, decided while building:
+
+- `cg.engine.config_hash` (§6.1) and `acct.interaction`/`acct.interaction_caused` (§6.8) had no owner across
+  the parallel field-encoding branches. They land on `HostFacts.ConfigJSON`/`PingHostFacts.ConfigJSON`
+  (hashed by `Emitter.encodeConfigHash`), and on `encodeCacheAcct` alongside the rest of §6.8.
+- `body.out`, `common_prefix` and the per-thread state update are all skipped on a denied response
+  (`resp.error_kind` `denied`): the request never went upstream, so none of them applies (§6.5, §6.6).
+- Every `TierTokens`-shaped JSON value — `cache.effects[].saved`/`.caused`, `acct.ops[].saved`/`.caused`,
+  `acct.ops[].call.tokens`, `cg.ping.tokens`, `acct.interaction`/`.interaction_caused` — always writes all
+  four tier fields once its `TierTokens` is computed, never an omit-zero subset (the `tierMap` convention,
+  `cacheacct.go`). The parallel branches wrote some of these with omit-zero; review round 1 unified them.
+- The §6.5.2 tool-key rule (the allowlisted name, else the hashed `id`) resolves `resp.tool_use_by` the same
+  way it resolves `trigger.tool_results_by` (`toolKey`/`toolKeyMap`, `tooldecl.go`): both join to
+  `tools.decl` by the same key, and neither leaks an unallowlisted name.
+- `plugins[].action` (§6.9.4) names no closed list, so the module cannot normalize an unknown value to
+  `other` the way it does for a declared enum. It keeps the host's value verbatim, after a format check only
+  (the same pattern a declared `Names.Enums` value must match); see the judgment-call note in `plugins.go`.
 
 ## 9. Transport and the central collector
 
