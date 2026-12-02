@@ -55,8 +55,10 @@ type Recorder struct {
 	// OnEnd, when set, is called with each record after End. Tests only.
 	OnEnd func(*accountant.Request, EndRecord)
 
-	// rescueFactsMissing counts requests that followed keep-alive pings but found no ping facts, priced
-	// or not: a panic that leaves ping facts unspent is still a request that lost their credit.
+	// rescueFactsMissing counts a request that passed the gate (see Price), followed keep-alive
+	// pings, and found no ping facts for its thread -- whether it then priced or panicked. A
+	// request the gate stops first (rejected, unplaced, multi-round) keeps its facts for the next
+	// one and never reaches this counter.
 	rescueFactsMissing atomic.Int64
 }
 
