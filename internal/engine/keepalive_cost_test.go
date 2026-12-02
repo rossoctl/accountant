@@ -14,7 +14,8 @@ type tierPricer struct {
 	unknown bool
 }
 
-func (t *tierPricer) PriceAt(_ string, _ time.Time, tier Tier, n int64) (float64, bool) {
+func (t *tierPricer) PriceAt(_ string, _ time.Time, tier Tier, req RequestContext) (float64, bool) {
+	n := req.PromptTokens
 	t.sizes = append(t.sizes, n)
 	if t.unknown {
 		return 0, true
@@ -274,9 +275,9 @@ type countingPricer struct {
 	calls map[Tier]int
 }
 
-func (c *countingPricer) PriceAt(m string, at time.Time, t Tier, n int64) (float64, bool) {
+func (c *countingPricer) PriceAt(m string, at time.Time, t Tier, req RequestContext) (float64, bool) {
 	c.calls[t]++
-	return c.inner.PriceAt(m, at, t, n)
+	return c.inner.PriceAt(m, at, t, req)
 }
 
 // LatePingCost prices each tier once: the write rate that it checks is the one it uses.
@@ -325,7 +326,7 @@ func storedBill(in, read, write, out, w1h int64, rIn, rRead, rW5, rW1h, rOut flo
 
 type flatSized struct{ in, read, w5, w1h, out float64 }
 
-func (f flatSized) PriceAt(_ string, _ time.Time, t Tier, _ int64) (float64, bool) {
+func (f flatSized) PriceAt(_ string, _ time.Time, t Tier, _ RequestContext) (float64, bool) {
 	switch t {
 	case TierInput:
 		return f.in, false

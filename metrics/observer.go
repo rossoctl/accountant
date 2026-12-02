@@ -12,6 +12,10 @@ type Observation struct {
 	// toward the prompt size.
 	Output int
 	Result accountant.Result
+	// Endpoint is the upstream endpoint the request was billed on, for a host whose SizedPricer rates
+	// are keyed by endpoint. The sink passes it to the pricer as [accountant.RequestContext].Endpoint.
+	// "" (the default) means the model alone decides the rate, as before.
+	Endpoint string
 }
 
 // Observer receives each [Observation]. The host calls it after Compute, once for each request or

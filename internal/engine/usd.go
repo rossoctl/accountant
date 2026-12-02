@@ -16,18 +16,38 @@ const (
 // tierOrder fixes the order of every sum, so a figure is the same on every run.
 var tierOrder = [...]Tier{TierInput, TierCacheRead, TierCacheWrite5m, TierCacheWrite1h, TierOutput}
 
+// RequestContext is the context of the request a priced token belongs to. The library builds it and
+// passes it to [SizedPricer.PriceAt], so the interface can grow a new field later without another
+// breaking signature change. A host reads only the fields it needs.
+//
+// PromptTokens is the prompt size of the request the token belongs to: fresh input plus cache read plus
+// cache write, as the provider counts it. PromptTokens 0 means the size is unknown: the host then gives
+// the rate of a small request. The library never passes a negative size. A zero-value RequestContext is
+// the size-unknown case with no endpoint, so a host that reads only PromptTokens behaves as before.
+//
+// Endpoint is the upstream endpoint, route or host the request was billed on, as the host names it. It
+// is for a host whose rate table is keyed by endpoint as well as model (the same model served by two
+// routes can bill at two rates). "" means the host does not give it, or does not key rates by endpoint:
+// the pricer then uses the model alone, exactly as before. The library sets it from the host's input
+// struct ([FigureInput].Endpoint and the like); it carries no meaning to the library.
+type RequestContext struct {
+	PromptTokens int64
+	Endpoint     string
+}
+
 // SizedPricer gives the host's rate for one token. The host owns the rate table. The library knows no
 // price (D3).
 //
 // Some providers bill a large request at a higher rate for ALL its tokens, so the rate depends on the
-// prompt size. promptTokens is the prompt size of the request the token belongs to: fresh input plus
-// cache read plus cache write, as the provider counts it. promptTokens 0 means the size is unknown: the
-// host then gives the rate of a small request. [Figure] never passes a negative size.
+// prompt size. The rate may also depend on the endpoint the request was billed on. [RequestContext]
+// carries both: req.PromptTokens is the prompt size (0 means unknown: give the rate of a small request),
+// and req.Endpoint is the host's endpoint key ("" means the model alone decides the rate). [Figure]
+// never passes a negative size.
 //
 // estimated is true when the rate is a fallback or a guess. A rate of 0 with estimated false is a real
 // free rate. An unknown model must return estimated true.
 type SizedPricer interface {
-	PriceAt(model string, at time.Time, tier Tier, promptTokens int64) (usdPerToken float64, estimated bool)
+	PriceAt(model string, at time.Time, tier Tier, req RequestContext) (usdPerToken float64, estimated bool)
 }
 
 // FigureInput is what [Figure] needs besides the pricer: the billed usage of the request and its
@@ -45,6 +65,10 @@ type FigureInput struct {
 	// Unsized says that the host's rates do not depend on the prompt size. [Figure] then derives no
 	// size, passes 0 to the pricer, and books no re-rate.
 	Unsized bool
+	// Endpoint is the upstream endpoint the request was billed on, for a host whose rates are keyed by
+	// endpoint. [Figure] passes it to the pricer in [RequestContext].Endpoint, unchanged. "" (the
+	// default) means the model alone decides the rate, exactly as before.
+	Endpoint string
 }
 
 // Direction of a [USDLine].
@@ -180,7 +204,7 @@ func Figure(in FigureInput, p SizedPricer) USDFigure {
 		ByComponentSaved: map[string]float64{}, ByComponentSavedAsRead: map[string]float64{},
 	}
 	res := in.Result
-	fp := figurePricer{p: p, model: in.Model, at: in.At}
+	fp := figurePricer{p: p, model: in.Model, at: in.At, endpoint: in.Endpoint}
 	billed, base := int64(0), int64(0)
 	if !in.Unsized {
 		billed, base = sizes(in)
@@ -484,13 +508,14 @@ func callSize(u CallUsage) int64 { return int64(u.Input) + int64(u.CacheRead) + 
 
 // figurePricer prices tokens of one request with the host's pricer.
 type figurePricer struct {
-	p     SizedPricer
-	model string
-	at    time.Time
+	p        SizedPricer
+	model    string
+	at       time.Time
+	endpoint string
 }
 
 func (fp *figurePricer) rate(t Tier, size int64) (float64, bool) {
-	return fp.p.PriceAt(fp.model, fp.at, t, size)
+	return fp.p.PriceAt(fp.model, fp.at, t, RequestContext{PromptTokens: size, Endpoint: fp.endpoint})
 }
 
 // usd prices the tokens of each tier. A tier with no tokens makes no price call and no estimated mark.

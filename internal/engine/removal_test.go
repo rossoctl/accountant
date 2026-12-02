@@ -10,12 +10,12 @@ import (
 // 1e-6 per input token, 1e-7 per read, 1.25e-6 per 5m write and 2e-6 per 1h write, before the line.
 type linePricer struct{ unknown bool }
 
-func (l linePricer) PriceAt(_ string, _ time.Time, t Tier, size int64) (float64, bool) {
+func (l linePricer) PriceAt(_ string, _ time.Time, t Tier, req RequestContext) (float64, bool) {
 	if l.unknown {
 		return 0, true
 	}
 	m := 1.0
-	if size > 200_000 {
+	if req.PromptTokens > 200_000 {
 		m = 2
 	}
 	switch t {

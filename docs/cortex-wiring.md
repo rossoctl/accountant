@@ -931,6 +931,37 @@ as its source? Or does `event.Saving` replace it? Keeping the column keeps every
 (the `SAVED` column, the spend strip, the drawer). The recommendation is to keep it, and to fix the
 `omitempty` gap at the same time.
 
+### W7.5 The endpoint in `RequestContext` (accountant#150, phase 4)
+
+`SizedPricer.PriceAt` takes an `accountant.RequestContext` (prompt size plus endpoint), not a bare
+`promptTokens int64`. Every pricing input struct (`FigureInput`, `RemovalInput`, `PingInput`, `MissInput`,
+`RequestCostInput`) and `metrics.Observation` gained an `Endpoint string` field that the library passes
+through as `RequestContext.Endpoint`. A zero-value `RequestContext{PromptTokens: N}` with an empty
+`Endpoint` prices exactly as before, so a host that sets no endpoint is unchanged. This is a MINOR
+breaking change of the root module (pre-1.0).
+
+Each host adopts it on its own PR (not in the accountant PR that makes the change):
+
+**Cortex** has a `boundPricer` (`core/accounting/metrics.go`) because its real rate table is keyed by
+endpoint, not model alone. `boundPricer` mutates shared fields (`request`, `byModel`) just before each
+`Observe`, serialized under `Sink.mu` only so a concurrent call does not read the wrong binding. Its
+adoption PR:
+
+1. Delete `boundPricer`.
+2. Set `metrics.Observation.Endpoint` (or `FigureInput.Endpoint` on the direct `Figure` path) to the
+   request's endpoint, and set `PromptTokens`/the prompt total as before.
+3. Make the host `SizedPricer` read `req.Endpoint` to pick the endpoint rate, instead of the mutated
+   bound field.
+4. Drop the serialization that existed **only** for pricer-binding correctness. Other reasons for a lock
+   may remain; that is the host's call, not the accountant's.
+
+**context-guru** has no endpoint dimension; its pricer (`internal/modelinfo/rateat.go`: `Rates`,
+`OnePrice`, `FlatRates`) implements `SizedPricer` directly. Its adoption PR only updates the three
+`PriceAt` signatures to accept `accountant.RequestContext` and read `req.PromptTokens`; it ignores
+`req.Endpoint`. No behavior change.
+
+Both hosts also bump their pinned `accountant`/`accountant/metrics` version in the same PR (phase 5/6).
+
 ## W9. Migration
 
 Each step merges alone and leaves the totals correct.

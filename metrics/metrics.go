@@ -41,10 +41,11 @@ type Pricer interface {
 }
 
 // SizedPricer is an optional extension of [Pricer]. It is [accountant.SizedPricer]. Some providers bill a
-// large request at a higher rate for ALL its tokens, so the rate depends on the prompt size. promptTokens
-// is the prompt size of the request the token belongs to: fresh input plus cache read plus cache write,
-// as the provider counts it. The sink never passes 0 or a negative size: when it does not know the size,
-// it calls [Pricer.Price] instead.
+// large request at a higher rate for ALL its tokens, so the rate depends on the prompt size, and the rate
+// may also depend on the endpoint. PriceAt takes an [accountant.RequestContext]: req.PromptTokens is the
+// prompt size of the request the token belongs to (fresh input plus cache read plus cache write, as the
+// provider counts it), and req.Endpoint is the endpoint from [Observation].Endpoint. The sink never
+// passes 0 or a negative size: when it does not know the size, it calls [Pricer.Price] instead.
 //
 // If the host's Pricer also implements SizedPricer, the sink prices each side at its own size. Saved
 // tokens use the size the request would have had without the operations. Caused tokens use the billed
@@ -52,15 +53,15 @@ type Pricer interface {
 type SizedPricer = accountant.SizedPricer
 
 // pricerAt gives [accountant.Figure] its pricer: PriceAt when the host has it and the size is known,
-// else Price.
+// else Price. The endpoint travels on req.Endpoint, so a SizedPricer keyed by endpoint still gets it.
 type pricerAt struct {
 	p Pricer
 	s SizedPricer // nil when the host's Pricer has no PriceAt
 }
 
-func (a pricerAt) PriceAt(model string, at time.Time, t Tier, size int64) (float64, bool) {
-	if a.s != nil && size > 0 {
-		return a.s.PriceAt(model, at, t, size)
+func (a pricerAt) PriceAt(model string, at time.Time, t Tier, req accountant.RequestContext) (float64, bool) {
+	if a.s != nil && req.PromptTokens > 0 {
+		return a.s.PriceAt(model, at, t, req)
 	}
 	return a.p.Price(model, at, t)
 }
@@ -189,7 +190,8 @@ func (s *Sink) Observe(o Observation) {
 
 	if money {
 		fig := accountant.Figure(accountant.FigureInput{
-			Model: o.Meta.Model, At: o.Meta.At, Billed: o.Usage, Output: o.Output, Result: res, Unsized: s.sized == nil,
+			Model: o.Meta.Model, At: o.Meta.At, Billed: o.Usage, Output: o.Output, Result: res,
+			Unsized: s.sized == nil, Endpoint: o.Endpoint,
 		}, pricerAt{p: s.pricer, s: s.sized})
 		anyEstimated = anyEstimated || fig.Estimated
 		if withheld != "" {

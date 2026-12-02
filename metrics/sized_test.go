@@ -16,8 +16,8 @@ type tiered struct{}
 
 func (tiered) Price(string, time.Time, Tier) (float64, bool) { return 1e-6, false }
 
-func (tiered) PriceAt(_ string, _ time.Time, _ Tier, n int64) (float64, bool) {
-	if n > line {
+func (tiered) PriceAt(_ string, _ time.Time, _ Tier, req accountant.RequestContext) (float64, bool) {
+	if req.PromptTokens > line {
 		return 2e-6, false
 	}
 	return 1e-6, false
@@ -159,7 +159,7 @@ func TestEffectsAndInteractionFollowTheSides(t *testing.T) {
 type splitPricer struct{ estTier Tier }
 
 func (splitPricer) Price(string, time.Time, Tier) (float64, bool) { return 3e-6, false }
-func (p splitPricer) PriceAt(_ string, _ time.Time, t Tier, _ int64) (float64, bool) {
+func (p splitPricer) PriceAt(_ string, _ time.Time, t Tier, _ accountant.RequestContext) (float64, bool) {
 	return 1e-6, t == p.estTier
 }
 
@@ -277,12 +277,12 @@ type outTiered struct{}
 
 func (outTiered) Price(string, time.Time, Tier) (float64, bool) { return 1e-6, false }
 
-func (outTiered) PriceAt(_ string, _ time.Time, t Tier, n int64) (float64, bool) {
+func (outTiered) PriceAt(_ string, _ time.Time, t Tier, req accountant.RequestContext) (float64, bool) {
 	r, big := 1e-6, 2.0
 	if t == TierOutput {
 		r, big = 4e-6, 1.5
 	}
-	if n > line {
+	if req.PromptTokens > line {
 		r *= big
 	}
 	return r, false
@@ -346,8 +346,8 @@ type tierPricer struct{}
 var tierRate = map[Tier]float64{TierInput: 3e-6, TierCacheRead: 3e-7, TierCacheWrite5m: 3.75e-6, TierCacheWrite1h: 6e-6, TierOutput: 15e-6}
 
 func (tierPricer) Price(_ string, _ time.Time, t Tier) (float64, bool) { return tierRate[t], false }
-func (tierPricer) PriceAt(_ string, _ time.Time, t Tier, n int64) (float64, bool) {
-	if n > line {
+func (tierPricer) PriceAt(_ string, _ time.Time, t Tier, req accountant.RequestContext) (float64, bool) {
+	if req.PromptTokens > line {
 		return 2 * tierRate[t], false
 	}
 	return tierRate[t], false
@@ -416,5 +416,54 @@ func TestUncountedEffectsDoNotMoveCacheEffectUSD(t *testing.T) {
 	s.Observe(o)
 	if got := collect(t, r)["llm.savings.cache_effect.usd"]; len(got) != 0 {
 		t.Fatalf("cache_effect.usd moved: %v", got)
+	}
+}
+
+// endpointSized prices input at 1e-6, but 2e-6 when the request endpoint is "eu". It records every
+// endpoint it was called with. It has Price too, so it is a full SizedPricer.
+type endpointSized struct{ seen *[]string }
+
+func (endpointSized) Price(string, time.Time, Tier) (float64, bool) { return 1e-6, false }
+func (p endpointSized) PriceAt(_ string, _ time.Time, t Tier, req accountant.RequestContext) (float64, bool) {
+	*p.seen = append(*p.seen, req.Endpoint)
+	if t == TierInput && req.Endpoint == "eu" {
+		return 2e-6, false
+	}
+	return 1e-6, false
+}
+
+// The sink passes Observation.Endpoint to the pricer as RequestContext.Endpoint. This is the path a host
+// whose rates are keyed by endpoint uses, so a host needs no wrapper that mutates shared state.
+func TestObservationEndpointReachesPriceAt(t *testing.T) {
+	var seen []string
+	o := sizedObs(250_000, rewrite(50_000, 0)) // base 300,000, size known so PriceAt runs
+	o.Endpoint = "eu"
+	saved, _ := usd(t, endpointSized{seen: &seen}, o)
+	if !near(saved, 50_000*2e-6) {
+		t.Errorf("saved usd = %v, want %v (eu rate reached PriceAt)", saved, 50_000*2e-6)
+	}
+	if len(seen) == 0 {
+		t.Fatal("PriceAt was never called")
+	}
+	for _, e := range seen {
+		if e != "eu" {
+			t.Errorf("PriceAt saw endpoint %q, want \"eu\"", e)
+		}
+	}
+}
+
+// With no Observation.Endpoint the sink prices exactly as before: the endpoint is "", so the pricer that
+// keys on it stays on its default rate. This pins the equivalence of the breaking change on the sink path.
+func TestEmptyObservationEndpointIsUnchanged(t *testing.T) {
+	var seen []string
+	o := sizedObs(250_000, rewrite(50_000, 0))
+	saved, _ := usd(t, endpointSized{seen: &seen}, o)
+	if !near(saved, 50_000*1e-6) {
+		t.Errorf("saved usd = %v, want %v (default rate)", saved, 50_000*1e-6)
+	}
+	for _, e := range seen {
+		if e != "" {
+			t.Errorf("PriceAt saw endpoint %q, want \"\"", e)
+		}
 	}
 }

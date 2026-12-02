@@ -57,6 +57,10 @@ type RemovalInput struct {
 	// Unsized says that the host has no prompt size. The pricer then gets size 0, the rate of a small
 	// request, for both sides.
 	Unsized bool
+	// Endpoint is the upstream endpoint the request was billed on, for a host whose rates are keyed by
+	// endpoint. It is passed to the pricer in [RequestContext].Endpoint, unchanged. "" (the default)
+	// means the model alone decides the rate, as before.
+	Endpoint string
 }
 
 // RemovalFigure is [RemovalSaving] in money.
@@ -110,12 +114,12 @@ func RemovalSaving(in RemovalInput, p SizedPricer) RemovalFigure {
 		without = max(billed+int64(math.Ceil(f*float64(in.Removed)-f*float64(in.Added))), 0)
 	}
 	out := RemovalFigure{Tier: in.Tier, Version: RulesVersion}
-	rs, es := p.PriceAt(in.Model, in.At, in.Tier, without)
+	rs, es := p.PriceAt(in.Model, in.At, in.Tier, RequestContext{PromptTokens: without, Endpoint: in.Endpoint})
 	out.SavedUSD = f * float64(in.Removed) * rs
 	out.Estimated = es
 	out.PerTokenUSD = f * rs
 	if in.Added > 0 {
-		ra, ea := p.PriceAt(in.Model, in.At, in.Tier, billed)
+		ra, ea := p.PriceAt(in.Model, in.At, in.Tier, RequestContext{PromptTokens: billed, Endpoint: in.Endpoint})
 		out.AddedUSD = f * float64(in.Added) * ra
 		out.Estimated = out.Estimated || ea
 	}
