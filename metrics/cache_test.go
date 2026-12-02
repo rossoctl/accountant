@@ -87,6 +87,29 @@ func TestObserveMissNonAPIBooksCountNoMoney(t *testing.T) {
 	}
 }
 
+// tierRatesEstimated is tierRates with every rate marked estimated (a fallback), so a non-zero
+// premium exercises ObserveMiss's estimated gate.
+type tierRatesEstimated struct{}
+
+func (tierRatesEstimated) Price(model string, at time.Time, t Tier) (float64, bool) {
+	usd, _ := tierRates{}.Price(model, at, t)
+	return usd, true
+}
+
+// A non-zero premium priced from a fallback rate (estimated true) books the count but no money: the
+// cache.* family has no estimated-cost counter to flag a guessed dollar with (docs/metrics/metrics.md).
+func TestObserveMissEstimatedPremiumBooksCountNoMoney(t *testing.T) {
+	s, r := newSinkWith(t, tierRatesEstimated{})
+	s.ObserveMiss("cold_start", accountant.BillingAPI, accountant.MissInput{Model: "m", Prefix: 1000})
+	got := collect(t, r)
+	if n := sumI(got["llm.cache.misses"]); n != 1 {
+		t.Errorf("misses = %d, want 1 (count always books)", n)
+	}
+	if len(got["llm.cache.miss_cost_usd"]) != 0 {
+		t.Errorf("an estimated premium booked money: %v", got["llm.cache.miss_cost_usd"])
+	}
+}
+
 // A zero premium (write rate not above read) books the count and no money point.
 func TestObserveMissZeroPremiumBooksNoMoney(t *testing.T) {
 	s, r := newSinkWith(t, flat{}) // flat: every prompt tier is 1e-3, so write - read = 0

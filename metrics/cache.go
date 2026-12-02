@@ -8,8 +8,9 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
-// ObserveMiss books one cache miss: a request that read nothing from the cache (§5.2, the cache.*
-// family in docs/metrics/metrics.md). It adds 1 to llm.cache.misses, labeled by cause and the model
+// ObserveMiss books one cache miss: a request that read nothing from the cache (the cache.*
+// family in docs/metrics/metrics.md, booked outside Observe's own §5.2 savings set). It adds 1 to
+// llm.cache.misses, labeled by cause and the model
 // in in.Model. When mode is [accountant.BillingAPI] it also prices the write-vs-read premium of the
 // rewritten prefix and adds it to llm.cache.miss_cost_usd with the same labels.
 //
@@ -27,9 +28,10 @@ import (
 //
 // Money follows mode, the same gate Observe applies (design §7.1): the count always books, but a
 // non-api mode books no money, because that dollar may be a subscription user's. A premium of 0 adds no
-// money point. MissCost's estimated return is not booked: the cache.* family has no estimated-cost
-// counter. This hook is additive and safe to call alongside Observe; the two book different
-// instruments. Safe on a nil *Sink only through the host's own guard: call it on a real Sink.
+// money point. The cache.* family has no estimated-cost counter (unlike llm.savings.estimated), so a
+// premium MissCost marks estimated (a fallback rate, no exact price for the model) books no money
+// either, rather than adding an unmarked guessed dollar to a counter nothing flags as a guess. This
+// hook is additive and safe to call alongside Observe; the two book different instruments.
 func (s *Sink) ObserveMiss(cause string, mode accountant.BillingMode, in accountant.MissInput) {
 	ctx := context.Background()
 	labels := metric.WithAttributes(
@@ -40,7 +42,8 @@ func (s *Sink) ObserveMiss(cause string, mode accountant.BillingMode, in account
 	if mode != accountant.BillingAPI {
 		return
 	}
-	if usd, _ := accountant.MissCost(in, pricerAt{p: s.pricer, s: s.sized}); usd > 0 {
+	usd, estimated := accountant.MissCost(in, pricerAt{p: s.pricer, s: s.sized})
+	if usd > 0 && !estimated {
 		s.cacheMissCostUSD.Add(ctx, usd, labels)
 	}
 }

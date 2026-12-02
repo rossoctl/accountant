@@ -178,7 +178,10 @@ A miss is a request that read nothing from the cache.
   rewritten prefix, `OneHour` or the `HeadTokens`/`HeadAlive` split gives its tier, and `PromptTokens`
   and `Endpoint` pick the rate. Those facts depend on the host's cache state (whether a 1h head still
   lives), which is why the host builds `in` and the library only prices it.
-- `MissCost`'s `estimated` return is not booked: the `cache.*` family has no estimated-cost counter.
+- The `cache.*` family has no estimated-cost counter, unlike `llm.savings.estimated`. So when
+  `MissCost` marks its premium `estimated` (a fallback rate, no exact price for the model),
+  `ObserveMiss` books no money at all for that miss, rather than add an unmarked guessed dollar to
+  `llm.cache.miss_cost_usd`. The miss itself still counts in `llm.cache.misses` either way.
 
 ### A TTL downgrade — `CountTTLDowngrade(model)`
 

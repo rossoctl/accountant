@@ -990,16 +990,20 @@ and `llm.cache.ttl_downgrades` in `NewSink`, books the first two in `observeInfe
    u.CacheWrite1h, HeadAlive: false, PromptTokens: int64(promptTotal), Endpoint: endpoint}`. That
    `Prefix`/`HeadTokens`/`HeadAlive: false` mapping makes `accountant.MissCost` give the same dollars as
    the old `missPremiumUSD` (`w5 x (write5m - read) + w1h x (write1h - read)`); the shared hook's test
-   `TestObserveMissMatchesCortexMissPremiumSemantics` proves the equivalence.
+   `TestObserveMissMatchesTheHandWrittenPremium` proves the equivalence.
 3. Keep `missCause` (its `res.Phase`/`firstOnThread`/ChangeID-prefix detection) unchanged: pass its
    result as `cause`.
 4. Replace the body of `Sink.CountTTLDowngrade` with a call to the shared `acmetrics.Sink.CountTTLDowngrade`.
    Keep the `billedOneHour`/`LowerTTL` detection at `core/accounting/host.go` unchanged.
-5. Note one semantic edge. The old `missPremiumUSD` floors each tier term at 0 independently;
-   `accountant.MissCost` returns an unpriced-and-estimated 0 if the 5m write rate is `<= 0`, so a rate
-   table with a free 5m write but a paid 1h write would book $0 for the head premium the old code
-   booked. No Cortex rate table has a free 5m write with a paid 1h write, so this changes no real
-   figure; confirm against the live rate table before merge.
+5. Note two semantic edges, both in `accountant.MissCost`'s favor (it fails closed, the old code did
+   not). First, the old `missPremiumUSD` floors each tier term at 0 independently; `MissCost` returns an
+   unpriced-and-estimated 0 for the WHOLE premium if either tier's write rate is `<= 0` (a free 5m write
+   with a paid 1h write, or a free 1h write with a paid 5m write), so either shape would book $0 where
+   the old code booked a one-tier figure. No Cortex rate table has either shape, so this changes no real
+   figure; confirm against the live rate table before merge. Second, `ObserveMiss` itself books no
+   premium at all when `MissCost` marks it estimated (a fallback rate): the `cache.*` family has no
+   estimated-cost counter to flag a guessed dollar with, so it drops the money rather than book one
+   unmarked, unlike the old `missPremiumUSD`, which booked a guessed dollar same as an exact one.
 6. Cortex also gates `miss_cost_usd` on currency (`pricing.UnitOf == ""`). The shared hook has no
    currency concept (it is generic). Keep that gate host-side: call `ObserveMiss` with
    `mode = BillingUnknown` (or skip the premium another way) for a non-USD endpoint, so the count still
