@@ -55,7 +55,8 @@ type Recorder struct {
 	// OnEnd, when set, is called with each record after End. Tests only.
 	OnEnd func(*accountant.Request, EndRecord)
 
-	// rescueFactsMissing counts priced requests that followed keep-alive pings but found no ping facts.
+	// rescueFactsMissing counts requests that followed keep-alive pings but found no ping facts, priced
+	// or not: a panic that leaves ping facts unspent is still a request that lost their credit.
 	rescueFactsMissing atomic.Int64
 }
 
@@ -241,6 +242,9 @@ func (s *Recorder) Price(req *accountant.Request, in PriceIn) PriceOut {
 		if in.AfterCompute != nil {
 			in.AfterCompute(res)
 		}
+		// The ping facts were read for this request; now that it is priced they are spent. A request
+		// that panics books no figure, so PingStore's own rule applies: it leaves them for the next one.
+		in.Pings.Drop(PingKey(in.Session, in.Thread), in.PingWindow)
 	} else {
 		out.NoResult = ReasonComputePanicked
 	}
@@ -249,8 +253,6 @@ func (s *Recorder) Price(req *accountant.Request, in PriceIn) PriceOut {
 	if in.KaPings > 0 && in.PingWindow == "" {
 		s.NoteRescueFactsMissing()
 	}
-	// The ping facts were read for this request; now that it is priced they are spent.
-	in.Pings.Drop(PingKey(in.Session, in.Thread), in.PingWindow)
 	return out
 }
 

@@ -631,3 +631,28 @@ func TestParse_MarkBreakpoints(t *testing.T) {
 		})
 	}
 }
+
+// ParseCounted prices a returned thinking block at its own token count (design D16), the one
+// thing Parse itself cannot do (it always passes a nil count).
+func TestParseCountedPricesAThinkingBlockAtItsOwnCount(t *testing.T) {
+	sig := strings.Repeat("S", 3000)
+	count := func(key uint64) (int, bool) {
+		if key == accountant.OpaqueKey(sig) {
+			return 1000, true
+		}
+		return 0, false
+	}
+	msg := `{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + sig + `"}]}`
+	raw := []byte(`{"messages":[` + msg + `]}`)
+	body, _, err := ParseCounted(raw, count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := body.Pos[0]
+	if p.OpaqueCounted != 3000 || p.OpaqueTokens != 1000 {
+		t.Fatalf("position %+v, want 3000 counted bytes at 1000 tokens", p)
+	}
+	if nilBody, _, _ := Parse(raw); nilBody.Pos[0].OpaqueTokens != 0 {
+		t.Fatalf("Parse (nil count) must not price the block at the table's count: %+v", nilBody.Pos[0])
+	}
+}

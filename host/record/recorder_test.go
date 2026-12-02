@@ -181,6 +181,18 @@ func TestPrice(t *testing.T) {
 			t.Fatalf("priced=%v noResult=%q", out.Priced, out.NoResult)
 		}
 	})
+	t.Run("a panic in the library books nothing and keeps the ping facts", func(t *testing.T) {
+		r, pings := NewRecorder(), NewPingStore()
+		pings.Put(PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"})
+		out := r.Price(nil, PriceIn{Status: 200, Rounds: 1, Usage: usage,
+			Session: "s", Thread: "main", PingWindow: "w1", Pings: pings})
+		if out.Priced || out.NoResult != ReasonComputePanicked {
+			t.Fatalf("priced=%v noResult=%q", out.Priced, out.NoResult)
+		}
+		if _, ok := pings.Peek(PingKey("s", "main")); !ok {
+			t.Fatal("a request that panics books nothing and must leave the ping facts for the next one")
+		}
+	})
 	t.Run("the host books the result before the rescue counter and the ping-facts drop", func(t *testing.T) {
 		r, pings := NewRecorder(), NewPingStore()
 		pings.Put(PingKey("s", "main"), accountant.PingFacts{PingWindow: "w1"})
@@ -210,6 +222,22 @@ func TestPrice(t *testing.T) {
 			t.Fatalf("RescueFactsMissing = %d, want 1", got)
 		}
 	})
+}
+
+// A thinking block the client sends back is priced at its own count (design D16): RecordThinking
+// stores the count a response made, and Begin's parse must pass it through wire.ParseCounted, not
+// Parse's own fixed nil count.
+func TestBeginPricesAReturnedThinkingBlockAtItsOwnCount(t *testing.T) {
+	sig := strings.Repeat("S", 3000)
+	r := NewRecorder()
+	r.RecordThinking(thinkcount.Response{Opaques: []string{sig}, Tokens: 1000, HasTokens: true})
+	msg := `{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + sig + `"}]}`
+	req := r.Begin(recMeta(1, "s"), []byte(`{"messages":[`+msg+`]}`))
+	rec := r.End(req, ThreadOf("main", "", false), []byte(`{"messages":[`+msg+`]}`), nil, recFacts)
+	p := rec.Client.Pos[0]
+	if p.OpaqueCounted != 3000 || p.OpaqueTokens != 1000 {
+		t.Fatalf("position %+v, want 3000 counted bytes at 1000 tokens", p)
+	}
 }
 
 func TestRecordThinkingAndNilSafety(t *testing.T) {
