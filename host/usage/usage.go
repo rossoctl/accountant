@@ -53,8 +53,12 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 		input := u.Get("input_tokens").Int()
 		hasInput = input != 0
 		t.Output = u.Get("output_tokens").Int()
-		if u.Get("input_tokens_details.cached_tokens").Exists() || u.Get("input_tokens_details.cache_write_tokens").Exists() {
-			// Responses includes both cache tiers in input_tokens.
+		if u.Get("input_tokens_details.cached_tokens").Exists() || u.Get("input_tokens_details.cache_write_tokens").Exists() ||
+			u.Get("cache_write_tokens").Exists() {
+			// Responses includes both cache tiers in input_tokens. The third condition routes here
+			// even when the write is reported bare with no details object at all (no read, write
+			// only); an Anthropic block never carries a top-level cache_write_tokens (its write
+			// field is cache_creation_input_tokens), so this cannot misroute an Anthropic block.
 			t.CacheRead = u.Get("input_tokens_details.cached_tokens").Int()
 			t.CacheWrite = cacheWriteTokens(u, "input_tokens_details")
 			t.FreshInput = max(input-t.CacheRead-t.CacheWrite, 0)

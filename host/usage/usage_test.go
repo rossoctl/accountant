@@ -46,6 +46,11 @@ func TestParse(t *testing.T) {
 			Tiers{FreshInput: 10, CacheRead: 80, CacheWrite: 10, Output: 7}, true, true},
 		"responses with bare cache write": {`{"input_tokens":100,"input_tokens_details":{"cached_tokens":60},"cache_write_tokens":30,"output_tokens":5}`,
 			Tiers{FreshInput: 10, CacheRead: 60, CacheWrite: 30, Output: 5}, true, true},
+		// No details object at all: a write with no read, reported entirely bare. The branch
+		// detection must route here on the bare field alone, or this falls to the Anthropic
+		// else-branch and reads CacheWrite as 0 (round-3 review finding).
+		"responses with only a bare cache write, no details object": {`{"input_tokens":100,"cache_write_tokens":30,"output_tokens":5}`,
+			Tiers{FreshInput: 70, CacheWrite: 30, Output: 5}, true, true},
 		// When both paths are present, the nested one wins (it matches the confirmed sibling field).
 		"responses prefers the nested cache write over a bare one": {
 			`{"input_tokens":100,"input_tokens_details":{"cached_tokens":60,"cache_write_tokens":30},"cache_write_tokens":999,"output_tokens":5}`,
