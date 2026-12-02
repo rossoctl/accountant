@@ -46,4 +46,14 @@
 // count with the last event that reported a nonzero one, and takes the maximum of each cache tier and the
 // output, which is what a streamed response needs. A host keeps its own miss classification and
 // request-lifecycle wiring: this package gives the neutral tiers and the merge only.
+//
+// record/ holds the three bounded, concurrency-safe stores a host keeps beside the accountant to
+// price a request's cache entry across turns (accountant#150). record.PingStore remembers a thread's
+// latest keep-alive ping facts until its next request takes them. record.SiblingStore remembers each
+// thread's last forwarded body, to give accountant.EntryFacts.SharedWarm: the prefix another thread of
+// the session kept warm, which a rescue must not credit again (R54). record.TierStore remembers whether
+// a thread's last write was billed at the one-hour tier. A nil store is a no-op; each holds only the
+// library's hash-and-size Body and plain facts, never content. record.PingKey gives the one key format
+// PingStore and TierStore share. The rule that reads TierStore after the response (a downgraded entry
+// TTL) stays with the host: it depends on the host's own billed-tier split.
 package host
