@@ -257,6 +257,31 @@ func TestEnvelopeOpsRootTTLRelabel(t *testing.T) {
 	}
 }
 
+func TestEnvelopeOpsRootTTLRelabelAnchorsOnToolsWithNoSystem(t *testing.T) {
+	toolBlk := `{"name":"a"}`
+	cl := `{"cache_control":{"type":"ephemeral"},"tools":[` + toolBlk + `],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"tools":[` + toolBlk + `],"messages":[{"role":"user","content":"hi"}]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	if op.Operator != testPrefix+OpHeadTTL {
+		t.Fatalf("root TTL relabel, tools anchor: op = %+v", op)
+	}
+	if op.At != (accountant.Position{Section: accountant.SectionTools, Index: 0}) {
+		t.Errorf("root TTL relabel, tools anchor: At = %+v, want tools index 0", op.At)
+	}
+}
+
+func TestEnvelopeOpsRootTTLRelabelAnchorsOnMessagesWithNoSystemOrTools(t *testing.T) {
+	cl := `{"cache_control":{"type":"ephemeral"},"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"messages":[{"role":"user","content":"hi"}]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	if op.Operator != testPrefix+OpHeadTTL {
+		t.Fatalf("root TTL relabel, messages anchor: op = %+v", op)
+	}
+	if op.At != (accountant.Position{Section: accountant.SectionMessages, Index: 0}) {
+		t.Errorf("root TTL relabel, messages anchor: At = %+v, want messages index 0", op.At)
+	}
+}
+
 // EnvelopeOps reads the Responses wire by the body's own shape: instructions as system, input as
 // messages. A body with no messages (or input) array gives no ops.
 func TestEnvelopeOpsPerWire(t *testing.T) {

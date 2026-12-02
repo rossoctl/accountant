@@ -475,7 +475,7 @@ observe mode. The only `spend` operations come from `PingOps`. The proxy adds th
 | A restored output (`expand_restore`) | `cg:restore:<anchor>`. A `MessageSplice` that inserts one message. | `apply/restore.go` |
 | Tool declarations removed, added or rewritten | `cg:<component>:decl-removed:…`, `decl-added:…`, `decl-rewritten:…`. Removed declarations are one operation with `Spans` in `SectionTools`. | `proxy/accountant_envelope.go` |
 | The system prompt rewritten | `cg:<component>:system-rewritten:…` | `proxy/accountant_envelope.go` |
-| A cache mark relabelled in place to another lifetime (`headttl`) | `headttl:<hash>`, with no `cg:` prefix. It is its own operation, so the library can book its premium (W7.1). | `proxy/accountant_envelope.go` |
+| A cache mark relabelled in place to another lifetime (`headttl`) | `headttl:<hash>` on the proxy; `wire.EnvelopeOps` keys a tools declaration's relabel the same way, but a system block's relabel carries its block index too, `headttl:<index>:<hash>` (two system blocks with the same text need two ChangeIDs). No `cg:` prefix either way. It is its own operation, so the library can book its premium (W7.1). | `proxy/accountant_envelope.go` |
 | The cache split | `cg:cachesplit:<hash>` | `proxy/accountant_envelope.go` |
 | A message inserted or rewritten by the tool deferral | `cg:tooldefer:msg-inserted:<i>`, `cg:tooldefer:msg-rewritten:<i>:<hash>`. Operator `context-guru.tooldefer`. | `proxy/accountant_envelope.go`, `proxy/accountant_wire.go` |
 
@@ -516,6 +516,16 @@ is the **top-level `cache_control` relabel**: the proxy reports a `headttl:root:
 reports nothing (its port lacks the `rootTTLOps` the proxy has). The shared library takes the proxy's
 behavior, because `host/wire` already models the top-level `cache_control` mark (automatic caching), so a
 relabel of it is a real change the sum check must see.
+
+One form changed after the differential check ran: a round-1 review on the port's PR found that two
+system blocks with the same text got one ChangeID in the first cut of `systemOps`, which trips the
+engine's unique-change check. The fix put the block index into the system relabel's ChangeID
+(`headttl:<index>:<hash>`), so a system block relabel no longer matches the proxy's bare `headttl:<hash>`
+byte for byte. A host switching a live thread from the proxy's own port to `wire.EnvelopeOps` holds active
+changes keyed by the old form; the engine replaces an active change only on an exact ChangeID match, so
+the sum check falls back to no-saving for that one change until it expires, rather than booking a wrong
+figure. Phase 5 (the context-guru switchover) should call this out, as it already does for the
+JSON-validity difference above.
 
 Rules the proxy follows:
 
