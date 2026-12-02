@@ -962,6 +962,61 @@ adoption PR:
 
 Both hosts also bump their pinned `accountant`/`accountant/metrics` version in the same PR (phase 5/6).
 
+### W7.6 The cache hooks on the shared `Sink` (accountant#150, phase 4)
+
+`metrics.Sink` gained two hooks and the three `cache.*` instruments they book (`llm.cache.misses`,
+`llm.cache.miss_cost_usd`, `llm.cache.ttl_downgrades`), so a host no longer creates or books them
+itself:
+
+- `Sink.ObserveMiss(cause string, mode accountant.BillingMode, in accountant.MissInput)` — counts a
+  miss by `cause` and `model`, and (for `BillingAPI`) prices the write-vs-read premium with
+  `accountant.MissCost`.
+- `Sink.CountTTLDowngrade(model string)` — counts a 1h-asked, 5m-billed request by `model`.
+
+Both are additive and opt-in. A host that never calls them books nothing, so no existing figure moves.
+The generic counting and pricing shape moves to the library; the host keeps the host-specific
+detection (the `cause` string, the downgrade decision), the same split as `record.TierStore` (W6.6, and
+`accountant/host/doc.go`). Each host adopts it on its own PR, not in the accountant PR:
+
+**Cortex** (`core/accounting/metrics.go`) today creates `llm.cache.misses`, `llm.cache.miss_cost_usd`
+and `llm.cache.ttl_downgrades` in `NewSink`, books the first two in `observeInferenceMetrics`, and has a
+`Sink.CountTTLDowngrade` helper and a `missPremiumUSD` method. Its adoption PR:
+
+1. Delete the three `cache.*` instrument fields and their creation in `NewSink`, and delete
+   `missPremiumUSD`.
+2. In `observeInferenceMetrics`, where `u.CacheRead == 0`, call `s.sink.ObserveMiss(cause, meta.Billing.Mode, in)`
+   on the shared `acmetrics.Sink` instead of booking `cacheMisses`/`cacheMissCostUSD` directly. Build
+   `in` as `accountant.MissInput{Model: meta.Model, At: meta.At, Prefix: u.CacheWrite, HeadTokens:
+   u.CacheWrite1h, HeadAlive: false, PromptTokens: int64(promptTotal), Endpoint: endpoint}`. That
+   `Prefix`/`HeadTokens`/`HeadAlive: false` mapping makes `accountant.MissCost` give the same dollars as
+   the old `missPremiumUSD` (`w5 x (write5m - read) + w1h x (write1h - read)`); the shared hook's test
+   `TestObserveMissMatchesTheHandWrittenPremium` proves the equivalence.
+3. Keep `missCause` (its `res.Phase`/`firstOnThread`/ChangeID-prefix detection) unchanged: pass its
+   result as `cause`.
+4. Replace the body of `Sink.CountTTLDowngrade` with a call to the shared `acmetrics.Sink.CountTTLDowngrade`.
+   Keep the `billedOneHour`/`LowerTTL` detection at `core/accounting/host.go` unchanged.
+5. Note two semantic edges, both in `accountant.MissCost`'s favor (it fails closed, the old code did
+   not). First, the old `missPremiumUSD` floors each tier term at 0 independently; `MissCost` returns an
+   unpriced-and-estimated 0 for the WHOLE premium if a write rate the cost actually needs is `<= 0` (a
+   free 5m write with a paid 1h write and tokens in both tiers, or the reverse), so either shape would
+   book $0 where the old code booked a one-tier figure. No Cortex rate table has either shape, so this
+   changes no real
+   figure; confirm against the live rate table before merge. Second, `ObserveMiss` itself books no
+   premium at all when `MissCost` marks it estimated (a fallback rate): the `cache.*` family has no
+   estimated-cost counter to flag a guessed dollar with, so it drops the money rather than book one
+   unmarked, unlike the old `missPremiumUSD`, which booked a guessed dollar same as an exact one.
+6. Cortex also gates `miss_cost_usd` on currency (`pricing.UnitOf == ""`). The shared hook has no
+   currency concept (it is generic). Keep that gate host-side: call `ObserveMiss` with
+   `mode = BillingUnknown` (or skip the premium another way) for a non-USD endpoint, so the count still
+   books but no non-USD dollar enters the USD counter.
+
+**context-guru** has its own separate miss implementation (`proxy/inferencemetrics.go`), with a richer,
+differently-sourced cause set, and **no** `ttl_downgrades` metric at all. Its adoption PR replaces its
+own `llm.cache.misses`/`miss_cost_usd` instrument creation and booking with `ObserveMiss`, passing its
+own cause string, and adopts `CountTTLDowngrade` as **net-new** observability (it detects/applies the
+downgrade at `proxy/accountant_wire.go` but never emitted a metric for it). This is a migration for the
+miss metric and a pure addition for the downgrade metric.
+
 ## W9. Migration
 
 Each step merges alone and leaves the totals correct.
