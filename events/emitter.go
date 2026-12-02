@@ -278,7 +278,7 @@ func (e *Emitter) encodeConfigHash(rec *log.Record, configJSON string) {
 // thread.turn) and the §6.10 cg.ping.* fields.
 func (e *Emitter) Ping(p Ping) {
 	e.emit(eventPing, p.Ping.At, func(rec *log.Record) {
-		thread := &accountant.Thread{ID: p.Ping.ThreadID}
+		thread := &accountant.Thread{ID: p.Ping.ThreadID, Parent: p.ParentThreadID}
 		ident := p.Host.Identity
 		ident.ThreadTurn = nil // a ping carries no thread.turn (§6.2)
 		e.encodeIdentity(rec, p.Ping.Session, "", thread, ident)

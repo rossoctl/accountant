@@ -13,14 +13,14 @@ func encodeSignal(s Signal) []attribute.KeyValue {
 	var attrs []attribute.KeyValue
 	if s.Event != "" {
 		attrs = append(attrs, attribute.String("signal.event",
-			enumOr(s.Event, "session_start", "session_end", "notification")))
+			enumOrOther(s.Event, "session_start", "session_end", "notification")))
 	}
 	if s.Kind != "" {
 		attrs = append(attrs, attribute.String("signal.kind", signalKind(s.Event, s.Kind)))
 	}
 	if s.Effect != "" {
 		attrs = append(attrs, attribute.String("signal.effect",
-			enumOr(s.Effect, "retired", "recorded")))
+			enumOrOther(s.Effect, "retired", "recorded")))
 	}
 	return attrs
 }
@@ -30,11 +30,11 @@ func encodeSignal(s Signal) []attribute.KeyValue {
 func signalKind(event, kind string) string {
 	switch event {
 	case "session_end":
-		return enumOr(kind, "clear", "resume", "logout", "prompt_input_exit")
+		return enumOrOther(kind, "clear", "resume", "logout", "prompt_input_exit")
 	case "session_start":
-		return enumOr(kind, "startup", "resume", "clear", "fork", "compact")
+		return enumOrOther(kind, "startup", "resume", "clear", "fork", "compact")
 	case "notification":
-		return enumOr(kind, "permission_prompt", "elicitation_dialog", "idle_prompt")
+		return enumOrOther(kind, "permission_prompt", "elicitation_dialog", "idle_prompt")
 	default:
 		return otherValue
 	}

@@ -145,6 +145,41 @@ func TestEmitterPingTimestampIsPingTime(t *testing.T) {
 	}
 }
 
+// TestEmitterPingCarriesThreadParent checks that a ping with a parent thread emits thread.parent,
+// hashed the same way as a request's: Emitter.Ping previously built the identity thread with no
+// Parent at all, so a subagent's ping was indistinguishable in parentage from a top-level thread's.
+// The parent here is not "main" (the one value threadID does not hash), so this proves the hash path,
+// not just that the attribute is present.
+func TestEmitterPingCarriesThreadParent(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l)
+
+	e.Ping(Ping{
+		Ping:           accountant.Ping{Session: "s1", ThreadID: "sub-1"},
+		ParentThreadID: "parent-1",
+	})
+
+	rec := l.records[0]
+	want := e.hasher.idHash("thread", "parent-1")
+	if got, ok := stringAttr(rec, "thread.parent"); !ok || got != want {
+		t.Errorf("thread.parent = %q, %v, want %q, true", got, ok, want)
+	}
+}
+
+// TestEmitterPingWithNoParentOmitsThreadParent checks the other side of the same fix: a ping with no
+// parent (the common case) still emits no thread.parent at all, as a request with no parent does.
+func TestEmitterPingWithNoParentOmitsThreadParent(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l)
+
+	e.Ping(Ping{Ping: accountant.Ping{Session: "s1", ThreadID: "main"}})
+
+	rec := l.records[0]
+	if hasAttr(rec, "thread.parent") {
+		t.Errorf("thread.parent present, want absent for a ping with no parent")
+	}
+}
+
 // TestEmitterRequestDeniedSkipsBodyOutAndThreadState checks §6.5/§6.6: a denied response (the request
 // did not go upstream) skips body.out, common_prefix and the per-thread state update.
 func TestEmitterRequestDeniedSkipsBodyOutAndThreadState(t *testing.T) {

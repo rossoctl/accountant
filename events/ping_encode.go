@@ -70,18 +70,18 @@ func (e *Emitter) encodePing(window string, usage accountant.CallUsage, f PingHo
 	}
 	if f.Kind != "" {
 		attrs = append(attrs, attribute.String("cg.ping.kind",
-			enumOr(f.Kind, "plain", "sweep_question", "summary", "extra_slot", "manual")))
+			enumOrOther(f.Kind, "plain", "sweep_question", "summary", "extra_slot", "manual")))
 	}
 	if f.Index != nil {
 		attrs = append(attrs, attribute.Int64("cg.ping.index", int64(*f.Index)))
 	}
 	var outcome string
 	if f.Outcome != "" {
-		outcome = enumOr(f.Outcome, "sent", "refused", "failed")
+		outcome = enumOrOther(f.Outcome, "sent", "refused", "failed")
 		attrs = append(attrs, attribute.String("cg.ping.outcome", outcome))
 	}
 	if f.RefuseReason != "" {
-		attrs = append(attrs, attribute.String("cg.ping.refuse_reason", enumOr(f.RefuseReason, pingRefuseReasons...)))
+		attrs = append(attrs, attribute.String("cg.ping.refuse_reason", enumOrOther(f.RefuseReason, pingRefuseReasons...)))
 	}
 	if f.ScheduledOffsetMs != nil {
 		attrs = append(attrs, attribute.Int64("cg.ping.scheduled_offset_ms", int64(*f.ScheduledOffsetMs)))
@@ -96,7 +96,7 @@ func (e *Emitter) encodePing(window string, usage accountant.CallUsage, f PingHo
 		attrs = append(attrs, attribute.Int64("cg.ping.status", int64(*f.Status)))
 	}
 	if f.ErrorKind != "" {
-		attrs = append(attrs, attribute.String("cg.ping.error_kind", enumOr(f.ErrorKind, pingErrorKinds...)))
+		attrs = append(attrs, attribute.String("cg.ping.error_kind", enumOrOther(f.ErrorKind, pingErrorKinds...)))
 	}
 	if f.LatencyMs != nil {
 		attrs = append(attrs, attribute.Int64("cg.ping.latency_ms", int64(*f.LatencyMs)))
@@ -111,7 +111,7 @@ func (e *Emitter) encodePing(window string, usage accountant.CallUsage, f PingHo
 	}
 	if f.Currency != "" {
 		// As cost.currency (docs/events/events.md §6.10, §6.7): usd | credits | other (E1).
-		attrs = append(attrs, attribute.String("cg.ping.currency", enumOr(f.Currency, "usd", "credits", "other")))
+		attrs = append(attrs, attribute.String("cg.ping.currency", enumOrOther(f.Currency, "usd", "credits", "other")))
 	}
 	return attrs
 }

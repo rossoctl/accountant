@@ -12,6 +12,12 @@ type Ping struct {
 	// PingOps puts in PingFacts.PingWindow. The module hashes it.
 	Window string
 
+	// ParentThreadID is thread.parent for this ping (§6.2): the thread this one was forked from, "" if
+	// none. accountant.Ping carries no parent (it is the library's own, generic type, used by PingOps
+	// too, which has no need for it), so the host gives it here when it has one. The module hashes it
+	// the same way as a request's thread.parent.
+	ParentThreadID string
+
 	// Host holds the §6.10 fields marked H, the §6.2 identity (without request_hash and thread.turn,
 	// which a ping does not carry), and the config JSON for cg.engine.config_hash.
 	Host PingHostFacts

@@ -77,7 +77,7 @@ func (e *Emitter) encodeExtraValue(key string, t ExtraType, v any) (attribute.Ke
 		if !ok {
 			return attribute.KeyValue{}, false
 		}
-		return attribute.String(name, enumOr(s, t.values...)), true
+		return attribute.String(name, enumOrOther(s, t.values...)), true
 	case extraHashed:
 		s, ok := v.(string)
 		if !ok {

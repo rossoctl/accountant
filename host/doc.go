@@ -66,6 +66,18 @@
 // says why it books no figure, and fails open on a library panic. The primary-thread-to-"main" mapping
 // and the body rewrites a host reports as operations stay with the host.
 //
+// snapshot/ saves and restores a host's accounting state to one file, so a restart does not drop the
+// state of every live thread (accountant#150). snapshot.Save writes a snapshot.Payload atomically
+// (temp file, sync, rename), creating the directory if it is missing; snapshot.Load reads it back and
+// cleans an old-enough temp file a crash left behind, a bound that also keeps Load safe to call while
+// a Save or a Keep is in flight on the same path. A Payload carries the opaque library blob
+// (accountant.Trackers.Snapshot's output) plus any further opaque JSON a host keeps beside it, and a
+// SavedAt the age is measured from -- the content's own timestamp, never the file's mtime, so a copy
+// or a backup cannot corrupt the age. snapshot.Keep is the one-goroutine periodic saver: it skips the
+// write on a tick whose build reports nothing changed, and does a final save on cancellation. The max age, any
+// version gate and any size bound stay with the host: each is a host policy, and trimming needs the
+// payload's shape this package does not have.
+//
 // examplehost/ is a worked, runnable skeleton of this wiring: about 140 lines that show the four
 // steps a host repeats for each request (Begin, the host's own rewrite, End, Price), over made-up
 // bodies and usage. It is not a real proxy. Run it with "cd host && go run ./examplehost". A new

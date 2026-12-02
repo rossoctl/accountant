@@ -1116,6 +1116,9 @@ type Ping struct {
                            // only Usage stays zero
     Window string          // the keep-alive window id: accountant.PingWindowID(thread, window start), the
                            // same id PingOps puts in PingFacts.PingWindow; the module hashes it
+    ParentThreadID string  // thread.parent (§6.2): the thread this one was forked from, hashed the same
+                           // way as a request's; "" when the thread has no parent (accountant.Ping has no
+                           // Parent field, so the host gives it here)
     Host   PingHostFacts   // §6.10 fields marked H, the §6.2 identity (without request_hash and thread.turn), and
                            // the config JSON for cg.engine.config_hash
     Extra  map[string]any  // §6.12; declared keys only
