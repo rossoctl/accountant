@@ -361,9 +361,9 @@ and can be reported as unpriced ([R19](spec.md#r19)).
      count_tokens call), it sets `Size.Tokens`. The library uses them as they are, and does not mark
      that size `Estimated`. `Tokens` 0 means not measured, and the bytes are converted.
 8. **The engine reports a change that `apply` writes, under the context operator that decided it.**
-   `toolschema`, `toolfilter` and `cachesplit` are marker components: their `Reformat()` does
-   nothing, and `apply` performs the rewrite (`apply/envelope.go`, `apply/prefixsplit.go`). `apply`
-   holds the only exact numbers (`Trace.FilteredDeclTokens`, `Trace.SplitStableTokens`). So `apply`
+   `toolschema` and `toolfilter` are marker components: their `Reformat()` does
+   nothing, and `apply` performs the rewrite (`apply/envelope.go`). `apply`
+   holds the only exact numbers (`Trace.FilteredDeclTokens`). So `apply`
    builds the context operation and sets `Operator` to the marker component's name. The mixed-TTL head
    (`apply/headttl.go`) has no component; its context operations use `Operator = "context-guru.headttl"`.
 
@@ -493,10 +493,6 @@ no tokens, and the `Saved` and `Caused` tiers are zero. Seven kinds cover it:
   or empty when nobody did. It is a cost.
 - **`rescue`: a prefix is warmed.** The provider read an entry that a keep-alive ping kept alive, so it
   did not expire (`cold` to `hot`). The `ChangeID` is the keep-alive window.
-- **`split`: a prefix is warmed by a split.** A split of the system block means the stable half is read,
-  not written, when the volatile tail changed. If the client's system section did not change since the
-  previous request, the client body would have read the same prefix, and the split saved nothing: no effect
-  (accountant#20). The `ChangeID` is the split's `rewrite`.
 - **`ttlPremium` and `ttlRescue`: a prefix is protected.** A breakpoint changes for how long content is
   cached. Example: the head of the request is held for 1h, not 5m. It has **two legs:** a cost on
   **every request that writes** the head at 1h (`ttlPremium`), and a saving on each request that reads
@@ -723,7 +719,7 @@ Rules that follow from the table:
   Its `ChangeID` is the `ChangeID` of the operation of this request that covers the previous request's host
   breakpoint, or empty. It is an approximation: the operation that covered the breakpoint when the entry was
   written may not be reported now, and attribution is all it affects, not the token count (as for `markPremium`).
-  A request that already holds a split, a rescue (a ping rescue or a mixed-TTL tail rescue) or a `ttlRescue` is
+  A request that already holds a rescue (a ping rescue or a mixed-TTL tail rescue) or a `ttlRescue` is
   not given one: they book their own tokens, and a token is in one effect only. Where the provider does not find the host's entry (the 20-block lookback), the bill shows no read
   there, so `n` is 0. After the TTL the entry is gone and there is nothing to read. A `ChangeID` that keeps the
   premium shows a negative total until a later request reads the entry, and a positive one after
@@ -917,21 +913,6 @@ body the host's entry.
 Without this rule every saving replayed on the request is priced at the write rate, although the provider read
 those tokens (accountant#21). A client edit inside the extent makes the provider read less, so the rule does not
 apply to it.
-
-The rule has one exception: a delivered cachesplit, a client diff before the end of the system section (the
-tools section counts too), and a read that stops at the split. The split exists for the turn where the volatile
-tail moved: the client body would miss from the system block on, and the forwarded body reads only the stable
-half. On a short conversation that half is within the read tolerance (one read step plus 2%; 128 tokens by default) of the whole previous
-extent, so the read looks like a full read. It is not proof that nothing broke. The exception holds when the
-billed read is at most the forwarded prefix before the first forwarded difference (`upTo(fwd, fwdFD-1)`), with
-no tolerance. Then the full-read rule does not apply. B* is not moved to the end of the extent, so it stays where
-the hashes put it (none, or before the changed block), and the split effect is booked (context-guru#909).
-
-If the read is within the tolerance of the whole extent AND reaches past the forwarded first difference, the
-exception does not hold. A real tail change always stops the read at the tail, short of the extent. A read that
-passes it read text the hashes call changed, so the hash difference moved no content (a cache mark moved onto the
-system block). The full-read rule applies: B* is the end of the extent, the split effect is not booked, and the
-client body would have read the entry in full too (accountant#20, #21).
 
 All three terms are in client space (§4.3). `prevCachedExtent` is the previous request's cached
 extent, mapped from its forwarded body back into its client body through its splices. That is the
@@ -1331,7 +1312,7 @@ type RequestMeta struct {
 type CompactionTrigger string
 
 // 1. Before the pass. The client body is hashed once, here (the body before any plugin), with the
-//    client's own cache breakpoints, which B* needs (§5.1) and which cachesplit and headttl are
+//    client's own cache breakpoints, which B* needs (§5.1) and which headttl is
 //    priced against.
 func (ts *Trackers) BeginRequest(meta RequestMeta, client Body, clientBreakpoints []Breakpoint) *Request
 
@@ -1522,16 +1503,16 @@ breakpoint. If the last breakpoint before the break is the end of `system`, the 
 the messages costs the same as a break at `messages[0]` when there is no breakpoint between them.
 The new tail after B\* is written anyway, so it is not counted.
 
-**A rescue.** A `rescue` or `split` effect moves its tokens from the write tier to the read tier, over its range: for a keep-alive and a system split. For a breakpoint TTL there
+**A rescue.** A `rescue` effect moves its tokens from the write tier to the read tier, over its range: for a keep-alive. For a breakpoint TTL there
 are two legs (§4.4): on a reading request, from write (the 5m entry would have expired) to read; on
 every writing request, the premium alone, as `Caused.CacheWrite1h` minus the 5m write it replaced.
 
-**Changes to the breakpoints.** `cachesplit` and `headttl` change no content. They change the
-breakpoints. So the library finds them by comparing the client breakpoints with the forwarded ones:
-a breakpoint that a context operator added, moved or gave a longer TTL. Their saving is the
+**Changes to the breakpoints.** `headttl` changes no content. It changes the
+breakpoints. So the library finds it by comparing the client breakpoints with the forwarded ones:
+a breakpoint that a context operator added, moved or gave a longer TTL. Its saving is the
 difference between the bill with the client breakpoints and the bill with the forwarded ones, on the
-same content. `cachesplit` reports a `rewrite` with equal sizes, whose `ChangeID` names the split; the
-library adds a `split` or `ttlPremium` effect with that `ChangeID`.
+same content. `headttl` reports a `rewrite` with equal sizes, whose `ChangeID` names the change; the
+library adds a `ttlPremium` effect with that `ChangeID`.
 
 **The long-context tier.** Some models bill every token of a request at a higher rate when the
 prompt is past a size threshold. A change that moves a request below the threshold changes the rate
@@ -1697,7 +1678,7 @@ type TierTokens struct {
 // The interaction is priced whole at the size without the operations.
 // The output tokens (Observation.Output, never part of the prompt size) are re-rated the same way.
 
-type CacheEffectKind string // break | rescue | split | ttlPremium | ttlRescue | markPremium | markPayback
+type CacheEffectKind string // break | rescue | ttlPremium | ttlRescue | markPremium | markPayback
 
 // CacheEffect is a change in how the provider bills content that is already there (§4.4). It is
 // output only. ID is unique inside the Result: "ce:" + a number.
@@ -1948,15 +1929,15 @@ the sum of the nets is the size difference, so a re-rate always has an owner tod
 | `ByComponent` | Net dollars of each operator: saved minus caused, plus the breaks and mark effects it owns, plus its re-rate share. |
 | `ByComponentFirst`, `ByComponentReplay` | The Saved tokens by tier: write and input (a first removal, with the re-rate share of a net saver) and read (a replay). An adder's re-rate share is in `ByComponent` only. |
 | `ByComponentSaved`, `ByComponentSavedAsRead` | The Saved tokens at their own tier, and the same tokens priced as reads. A host that must hold back an uncertain figure builds its lower bound from them. |
-| `KeepAliveSavedUSD`, `SplitUSD`, `TTLUSD` | The rescue, split, and head-TTL (premium plus rescue) effects. |
+| `KeepAliveSavedUSD`, `TTLUSD` | The rescue and head-TTL (premium plus rescue) effects. |
 | `EndedBreakUSD` | The break an ended change left behind. No operation owns it. Negative. |
 | `UnattributedBreakUSD` | Breaks the client body has too (`InBaseline`), and breaks of a change no counted operation made. Shown, never counted. |
 | `UnownedMarkUSD`, `UnownedReRateUSD` | Mark effects and the re-rate that no operation owns. The host chooses the row. |
 | `InteractionUSD` | `Interaction` minus `InteractionCaused`, at the size without the operations. |
 | `CallUSD` | The cost of the `spend` calls, each at its own model and size. A separate bill: not in `DeltaUSD` or `TotalUSD`. |
 | `DeltaUSD` | `ByComponent` + `EndedBreakUSD` + `UnownedMarkUSD` + `UnownedReRateUSD`. |
-| `CountedUSD()` | `DeltaUSD` + interaction. The figure a host counts when it shows keep-alive, split and TTL on their own rows. |
-| `TotalUSD()` | The bill difference: `DeltaUSD` + keep-alive + split + TTL + interaction. |
+| `CountedUSD()` | `DeltaUSD` + interaction. The figure a host counts when it shows keep-alive and TTL on their own rows. |
+| `TotalUSD()` | The bill difference: `DeltaUSD` + keep-alive + TTL + interaction. |
 | `Lines`, `Effects` | Every priced amount, by operator and tier, and every priced effect. The `metrics` sink labels its counters from them. |
 | `Unpriced`, `Estimated` | `Unpriced` has one form, `"opID:reason"`, split at the first colon. A reason with no operation has an empty opID: `":effect_<kind>_unknown_kind"` for an effect of an unknown kind. A call on an operation that is not a spend gives `"opID:not_spend"`. `Estimated` is the estimated mark of the counted operations and effects. |
 
@@ -2000,7 +1981,7 @@ func RemovalSaving(in RemovalInput, p SizedPricer) RemovalFigure
   stay when the two sizes sit on different sides of a price line, as `Figure` does. With rates that rise with
   size, that term is positive, so the figure is a lower bound of the full counterfactual.
 - **Rules version (R46).** `RemovalFigure.Version` is `RulesVersion`, the same number as `Result.Version`. A host
-  that records the figure stores it as `OpsVersion`. A change to the tier rule or the size rule changes it. It stays 1 with the `Ratio` API: that path is opt-in and a nil `Ratio` changes no figure.
+  that records the figure stores it as `OpsVersion`. A change to the tier rule or the size rule changes it. It is 2 since the cache split effect was removed: a request that carries a `cg:cachesplit:` item prices differently. The `Ratio` API did not change it: that path is opt-in and a nil `Ratio` changes no figure.
 
 ### 6.7 When a host books no saving
 

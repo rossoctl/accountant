@@ -343,9 +343,8 @@ it. From then on the two threads are separate. A change that ends in one does no
 An earlier draft matched each request against the last 4 fingerprints of the session by longest
 common prefix. That answered a weaker question. After interleaved subagent requests the best prefix
 match can be an older request, and a main thread whose previous turn is more than 4 requests back
-drops out of the window. `cachesplit`'s saving depends on comparing the volatile tail with **this
-thread's immediately previous request** (`cachesplitSavedUSD`, `TailChanged`), so a stale match
-would misattribute it. Keying by thread gives the right baseline for every rule that needs one.
+drops out of the window. A saving that depends on comparing a block with **this
+thread's immediately previous request** would be misattributed by a stale match. Keying by thread gives the right baseline for every rule that needs one.
 
 ### W5.3 Limits
 
@@ -476,7 +475,6 @@ observe mode. The only `spend` operations come from `PingOps`. The proxy adds th
 | Tool declarations removed, added or rewritten | `cg:<component>:decl-removed:…`, `decl-added:…`, `decl-rewritten:…`. Removed declarations are one operation with `Spans` in `SectionTools`. | `proxy/accountant_envelope.go` |
 | The system prompt rewritten | `cg:<component>:system-rewritten:…` | `proxy/accountant_envelope.go` |
 | A cache mark relabelled in place to another lifetime (`headttl`) | `headttl:<hash>`, with no `cg:` prefix. It is its own operation, so the library can book its premium (W7.1). | `proxy/accountant_envelope.go` |
-| The cache split | `cg:cachesplit:<hash>` | `proxy/accountant_envelope.go` |
 | A message inserted or rewritten by the tool deferral | `cg:tooldefer:msg-inserted:<i>`, `cg:tooldefer:msg-rewritten:<i>:<hash>`. Operator `context-guru.tooldefer`. | `proxy/accountant_envelope.go`, `proxy/accountant_wire.go` |
 
 Rules the proxy follows:
@@ -756,11 +754,11 @@ The proxy computes its dollar savings from `accountant.Compute`. This is built (
    request's model (`dash/accountant_price.go`). `dash.Event.PriceMode` then accepts the figure, or
    falls back to the proxy's own rules (`uniqueRate`, `repeatRate`) and logs the reason (W6.5).
 6. The dashboard reads `ComponentSavedUSD` for each component, `BaselineCostUSD` (`CostUSD` plus the
-   library's delta), `KeepAliveSavedUSD` (rescues), `CachesplitSavedUSD` (splits), `DeferNetUSD`
+   library's delta), `KeepAliveSavedUSD` (rescues), `DeferNetUSD`
    (tool deferral), `AccTokens` (tokens per tier) and `EstimatedSavedUSD` (W6.5).
 
-The `cachesplit` and keep-alive savings are cache effects now (§4.4), found by the library, so the proxy
-prices them through `accountant.Compute` too. Their old rules (`cachesplitSavedUSD`, `keepaliveSavedUSD`)
+The keep-alive saving is a cache effect now (§4.4), found by the library, so the proxy
+prices it through `accountant.Compute` too. Its old rule (`keepaliveSavedUSD`)
 and `baselineDeltaUSD` are removed. `uniqueRate` and `repeatRate` stay, as the fallback when the proxy
 does not accept the library's figure.
 
@@ -817,7 +815,7 @@ Each step merges alone and leaves the totals correct.
 | 7 | Cortex | **The Cortex use of the Tracker.** `pctx.ReportOps` calls `Add`; the context-guru plugin passes `apply.Result.Ops` through it; one Tracker per `thread.Key`; `cgModel` fills `ModelCall`; `pingEmitter` converts each `KeepAliveReport` with the library; a detached call reaches the host through `pipeline.LateOpsAccountant` (W4.8 B). `plugins.Deps.Costs` and `core/cost/spend` are removed. No pricing change. | The cache cases (design §5.2) pass through the Cortex Tracker. | Not started |
 | 8 | Cortex | tool-prune and context-guru report context operations beside their current events. `settle` computes both figures, writes the current one, logs the difference. | Each logged difference matches a `differs` entry; also the Cortex / cg proxy / control comparison test (`62333ee9` on `feat/contextguru-keepalive`). | Not started |
 | 9 | Cortex | `settle` switches to `accountant.Compute`. The new event fields. | Ledger totals before and after on the same replay. | Not started |
-| 10 | both | Remove the current events, `saving.go`, `unique.go`, the per-operator draft functions, and the proxy's rules that `accountant` replaced (`uniqueRate`, `repeatRate`, the reduction part of `baselineDeltaUSD`, `cachesplitSavedUSD`, `keepaliveSavedUSD`). **Do not remove a rule that a `notCovered` entry still uses, nor any path spec §9.1 keeps** (gates, events, tool inventory, holdout replay, `KeepAliveReport`). **Done in the proxy:** `cachesplitSavedUSD`, `keepaliveSavedUSD` and `baselineDeltaUSD` are removed. `uniqueRate` and `repeatRate` stay, as the fallback of W6.5. | `go mod tidy -diff` in every module. All cases pass in both repos. | Partly done in the proxy |
+| 10 | both | Remove the current events, `saving.go`, `unique.go`, the per-operator draft functions, and the proxy's rules that `accountant` replaced (`uniqueRate`, `repeatRate`, the reduction part of `baselineDeltaUSD`, `keepaliveSavedUSD`). **Do not remove a rule that a `notCovered` entry still uses, nor any path spec §9.1 keeps** (gates, events, tool inventory, holdout replay, `KeepAliveReport`). **Done in the proxy:** `keepaliveSavedUSD` and `baselineDeltaUSD` are removed. The split saving (`cachesplitSavedUSD`) was removed with the split effect, and no host prices it now. `uniqueRate` and `repeatRate` stay, as the fallback of W6.5. | `go mod tidy -diff` in every module. All cases pass in both repos. | Partly done in the proxy |
 | 11 | Cortex | agentop's per-change view. | TUI tests. | Not started |
 
 **Where Cortex is (2026-11-17).** Cortex `main` imports `accountant` only indirectly, through

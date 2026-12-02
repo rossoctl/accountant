@@ -296,7 +296,7 @@ func TestUnpricedSpendBooksNoCallUsage(t *testing.T) {
 func TestEstimatedCacheEffectMarksTheRequest(t *testing.T) {
 	s, r := newSink(t)
 	o := obs("m")
-	o.Result.CacheEffects = []accountant.CacheEffect{{ID: "ce:1", Kind: accountant.EffectSplit, Estimated: true,
+	o.Result.CacheEffects = []accountant.CacheEffect{{ID: "ce:1", Kind: accountant.EffectRescue, Estimated: true,
 		Saved: accountant.TierTokens{CacheRead: 10}}}
 	s.Observe(o)
 	if n := sumI(collect(t, r)["llm.savings.estimated"]); n != 1 {
@@ -305,7 +305,7 @@ func TestEstimatedCacheEffectMarksTheRequest(t *testing.T) {
 
 	s2, r2 := newSink(t)
 	o2 := obs("guess") // flat{} marks this model a fallback
-	o2.Result.CacheEffects = []accountant.CacheEffect{{ID: "ce:1", Kind: accountant.EffectSplit,
+	o2.Result.CacheEffects = []accountant.CacheEffect{{ID: "ce:1", Kind: accountant.EffectRescue,
 		Saved: accountant.TierTokens{CacheRead: 10}}}
 	s2.Observe(o2)
 	if n := sumI(collect(t, r2)["llm.savings.estimated"]); n != 1 {

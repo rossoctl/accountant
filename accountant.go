@@ -194,8 +194,9 @@ const (
 // [USDFigure] for the fields, and docs/design.md for the rules.
 func Figure(in FigureInput, p SizedPricer) USDFigure { return engine.Figure(in, p) }
 
-// RulesVersion is the version of the accountant rules (R46). Result.Version and RemovalFigure.Version carry it. It stays 1
-// with the Ratio API: the Ratio path is opt-in, and a nil Ratio changes no figure.
+// RulesVersion is the version of the accountant rules (R46). Result.Version and RemovalFigure.Version carry it. It is 2:
+// the cache split effect was removed, so a request with a cache-split item prices differently (see design §6.6).
+// The Ratio API did not change it: the Ratio path is opt-in, and a nil Ratio changes no figure.
 const RulesVersion = engine.RulesVersion
 
 // HeadTier is the tier the head of a request's prefix was billed at, from its usage.
@@ -335,7 +336,6 @@ const (
 
 	EffectBreak       = engine.EffectBreak
 	EffectRescue      = engine.EffectRescue
-	EffectSplit       = engine.EffectSplit
 	EffectTTLPremium  = engine.EffectTTLPremium
 	EffectTTLRescue   = engine.EffectTTLRescue
 	EffectMarkPremium = engine.EffectMarkPremium

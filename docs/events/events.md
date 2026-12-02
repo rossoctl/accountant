@@ -909,7 +909,7 @@ The context-guru proxy declares these extras. They exist only in that host.
 | Key | Type | Event | Meaning |
 |---|---|---|---|
 | `booked_preset` | `Float` | request | The **pipeline's** saving: the cost the request would have had with no pipeline component, minus `cost.amount`. It leaves out the levers below, which the proxy books apart. So `cost.amount` + `booked_preset` is the pipeline baseline (the dashboard's `baseline_cost_usd`), and the pipeline share is `booked_preset` ÷ (`cost.amount` + `booked_preset`). |
-| `booked_keepalive`, `booked_defer`, `booked_split`, `booked_manual` | `Float` | request | The savings of the levers that the proxy books apart from `booked_preset`: keep-alive credit (gross, before the cost of the pings), the net of tool deferral (its searches and loads taken off), the cache split, and a manual ping (net). |
+| `booked_keepalive`, `booked_defer`, `booked_manual` | `Float` | request | The savings of the levers that the proxy books apart from `booked_preset`: keep-alive credit (gross, before the cost of the pings), the net of tool deferral (its searches and loads taken off), and a manual ping (net). |
 | `acc_fallback` | `Enum` | request | Why the proxy did not accept the accountant's figure, and booked its own: the reason of the first gate that failed, in the order of cortex-wiring.md §W6.5. `unpriced` \| `server_held_history` \| `no_result` \| `ops_dropped` \| `observe` \| `check_sum` \| `check_unique_change` \| `check_spans` \| `check_other` \| `size_unknown` (only in log lines of proxy versions before context-guru #1529) \| `implausible_size` \| `figure_without_row` \| `duplicate_name` \| `acted_without_figure`. Absent when the proxy accepted the figure. It is a host decision with host inputs (`OpsDropped`, a server-held history), so no view can compute it again. |
 | `booked_low` | `Float` | request | On a request whose pipeline saving was held as an estimate (`acct.estimate_held`), the floor of that held saving: every removed token priced at the read rate. |
 | `billed_token_factor` | `Float` | request | Tokens per token, not bytes per token. The proxy counts tokens with its own tokenizer, and the provider bills more tokens for the same text. The factor is billed tokens divided by the proxy's count, measured for each model family: 1.6857 for Sonnet and Opus, 1.3686 for Haiku, 1.0 when the family was not measured. The proxy multiplies its booked savings by it. |
@@ -954,7 +954,7 @@ These values are not sent, because other fields already give them. A host must n
 | The tool the agent waits for | `resp.tool_use_by` of the previous response. |
 | Subscription in use; a limit was seen | `route.billing_mode` `subscription`; a present `limit.sub.*`. |
 | Pings in a gap; a manual ping | The ping events of the window; `cg.ping.kind` `manual`. |
-| Tokens by cache effect kind (keep-alive, split, TTL, ended, total) | Sum of `cache.effects` by `kind`. |
+| Tokens by cache effect kind (keep-alive, TTL, ended, total) | Sum of `cache.effects` by `kind`. |
 | Saved and caused tokens, and savings, for each component | Sum of `acct.ops` by `operator`. |
 | Cost of context-guru's own model calls | The `call.cost` of the spend operations, plus the `cg.ping.cost` of its pings (§6.9). |
 | Expands caused by the sweep | `cg.expand.by_origin` with `origin` `sweep`. |
@@ -1197,7 +1197,7 @@ groups arrive as JSON text. Researchers do not query this table.
 | `threads` | one thread: request count, first and last time, tokens by tier, cache hit ratio, trigger counts |
 | `signals` | one client signal, with the session's next request, if there is one |
 | `gaps` | one gap in `producer.seq`: `producer_id`, `producer_run_id`, first missing seq, `missing` count |
-| `savings` | one `producer_id`, day and currency: the total saving, as the dashboard's `total_saved_usd`. It is `booked_preset` − the `call.cost` of the spend operations + `booked_split` + (`booked_keepalive` − the `cg.ping.cost` of the sent pings whose `cg.ping.kind` is not `manual`) + `booked_manual` + `booked_defer`. `booked_manual` is net, so a manual ping's cost is not taken off a second time. A ping has no `cost.currency`, so its cost joins on `cg.ping.currency` = `cost.currency`. (X2, K5) |
+| `savings` | one `producer_id`, day and currency: the total saving, as the dashboard's `total_saved_usd`. It is `booked_preset` − the `call.cost` of the spend operations + (`booked_keepalive` − the `cg.ping.cost` of the sent pings whose `cg.ping.kind` is not `manual`) + `booked_manual` + `booked_defer`. `booked_manual` is net, so a manual ping's cost is not taken off a second time. A ping has no `cost.currency`, so its cost joins on `cg.ping.currency` = `cost.currency`. (X2, K5) |
 
 **Derived columns.** Some checks need a value that other fields give. The views compute each one once, so
 each monitor does not write it again, and no field sends it twice (§6.14). A column can read fields of

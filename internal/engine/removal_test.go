@@ -111,7 +111,7 @@ func TestRemovalUnsizedAndUnknown(t *testing.T) {
 }
 
 func TestCountedUSDIsDeltaPlusInteraction(t *testing.T) {
-	f := USDFigure{DeltaUSD: 3, InteractionUSD: -1, KeepAliveSavedUSD: 100, SplitUSD: 100, TTLUSD: 100}
+	f := USDFigure{DeltaUSD: 3, InteractionUSD: -1, KeepAliveSavedUSD: 100, TTLUSD: 100}
 	if f.CountedUSD() != 2 {
 		t.Fatalf("CountedUSD = %g, want 2", f.CountedUSD())
 	}

@@ -262,7 +262,6 @@ func TestPartsAddUpToTheBillDifference(t *testing.T) {
 			{Kind: accountant.EffectBreak, Saved: accountant.TierTokens{CacheRead: 3_000}, Caused: accountant.TierTokens{CacheWrite5m: 3_000}},
 			{Kind: accountant.EffectTTLPremium, Saved: accountant.TierTokens{CacheWrite5m: 1_000}, Caused: accountant.TierTokens{CacheWrite1h: 1_000}},
 			{Kind: accountant.EffectMarkPremium, Saved: tok(1_000), Caused: accountant.TierTokens{CacheWrite5m: 1_000}},
-			{Kind: accountant.EffectSplit, Saved: accountant.TierTokens{CacheWrite5m: 2_000}, Caused: accountant.TierTokens{CacheRead: 2_000}},
 			{Kind: accountant.EffectBreak, InBaseline: true, Saved: accountant.TierTokens{CacheRead: 7_000}, Caused: accountant.TierTokens{CacheWrite5m: 7_000}},
 		},
 		Interaction:       accountant.TierTokens{CacheWrite5m: 6_000},
