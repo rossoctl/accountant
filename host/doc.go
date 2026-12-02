@@ -22,4 +22,13 @@
 // retention. A host's own provider classification (an endpoint path's wire dialect, or a provider
 // value its own request pipeline set) stays with the host: For only needs the dialect, not which
 // company serves it.
+//
+// sse/ reads the payload of a Server-Sent Events stream (sse.Data, sse.EventData, sse.DataLine),
+// the framing a provider's streamed response uses.
+//
+// thinkcount/ keeps the token count of each thinking block a model made (accountant design D16),
+// so a host can price a block at its own count when the client sends it back
+// (accountant.NewBodyCounted). A Table is a bounded, concurrency-safe, JSON-(un)marshalable map
+// from a thinking signature's accountant.OpaqueKey to its token count; FromBody and Collector read
+// the count and the signatures from a provider's response, buffered or streamed.
 package host
