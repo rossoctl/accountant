@@ -277,6 +277,10 @@ func TestParse_StructuralEdgeCases(t *testing.T) {
 		// wantEmpty is true when raw parses but has no messages/input array, so Parse gives an
 		// empty body and no breakpoints.
 		wantEmpty bool
+		// wantTools, wantSystem, wantMessages pin the parsed sizes for a case that is neither an
+		// error nor empty: a wrong rule (last-key-wins, reading into a string, stopping early)
+		// must change one of these, or the case does not test what its comment claims.
+		wantTools, wantSystem, wantMessages []int
 	}{
 		{name: "empty", raw: ``, wantErr: true},
 		{name: "invalid", raw: `{"messages":[{"role":"user"`, wantErr: true},
@@ -287,26 +291,37 @@ func TestParse_StructuralEdgeCases(t *testing.T) {
 		{
 			// scan's first-key-wins rule (the same rule gjson.Get itself follows) must hold for
 			// every section, not just one: a duplicate system or messages key is read from its
-			// first occurrence, the second is ignored.
-			name: "duplicate keys",
-			raw:  `{"messages":[{"role":"user","content":"a"}],"messages":[{"role":"user","content":"b"}],"system":"x","system":"y"}`,
+			// first occurrence, the second (and its own message) is ignored, not merged with it.
+			// The two occurrences of each key are given different lengths, so a last-key-wins
+			// bug, or one that merges both arrays, changes the size this pins.
+			name:         "duplicate keys",
+			raw:          `{"messages":[{"role":"user","content":"aaaa"}],"messages":[{"role":"user","content":"b"}],"system":"x","system":"yyy"}`,
+			wantSystem:   []int{3},
+			wantMessages: []int{32},
 		},
 		{
-			name: "whitespace",
-			raw:  " \n{ \"messages\" : [ { \"role\" : \"user\" } ] , \"system\" : [ \"s\" ] }",
+			name:         "whitespace",
+			raw:          " \n{ \"messages\" : [ { \"role\" : \"user\" } ] , \"system\" : [ \"s\" ] }",
+			wantSystem:   []int{3},
+			wantMessages: []int{19},
 		},
 		{
 			// A content string that happens to contain the literal text of a JSON object plus a
 			// "messages" key must not be read as a real top-level field: scan reads the root
-			// object's own keys, not text that merely looks like JSON.
-			name: "escaped key text",
-			raw:  `{"messages":[{"role":"user","content":"a\"messages\":[]"}],"nested":{"messages":[1]}}`,
+			// object's own keys, not text that merely looks like JSON. A scan that read
+			// nested.messages instead would give one 1-byte position (the "1" of [1]) here.
+			name:         "escaped key text",
+			raw:          `{"messages":[{"role":"user","content":"a\"messages\":[]"}],"nested":{"messages":[1]}}`,
+			wantMessages: []int{44},
 		},
 		{
 			// field order must not change the body: a large first message must not change how a
 			// later system or tools field is read.
-			name: "messages first",
-			raw:  `{"messages":[{"role":"user","content":"` + big + `"}],"system":"s","tools":[{"name":"t"}]}`,
+			name:         "messages first",
+			raw:          `{"messages":[{"role":"user","content":"` + big + `"}],"system":"s","tools":[{"name":"t"}]}`,
+			wantTools:    []int{12},
+			wantSystem:   []int{3},
+			wantMessages: []int{2028},
 		},
 	}
 	for _, c := range cases {
@@ -325,7 +340,11 @@ func TestParse_StructuralEdgeCases(t *testing.T) {
 				if len(body.Pos) != 0 || len(bps) != 0 {
 					t.Errorf("want an empty body and no breakpoints, got %+v, %+v", body, bps)
 				}
+				return
 			}
+			assertSizes(t, "tools", sectionSizes(body, accountant.SectionTools), c.wantTools)
+			assertSizes(t, "system", sectionSizes(body, accountant.SectionSystem), c.wantSystem)
+			assertSizes(t, "messages", sectionSizes(body, accountant.SectionMessages), c.wantMessages)
 		})
 	}
 }
@@ -336,8 +355,8 @@ func TestParse_StructuralEdgeCases(t *testing.T) {
 // (the text matches), but FindCacheMark's precise check (a real object key, not a substring) must
 // still find nothing to delete there.
 func TestParse_SubstringNotKey(t *testing.T) {
-	raw := []byte(`{"messages":[{"role":"user","content":"cache_control in text"}]}`)
-	plain := []byte(`{"messages":[{"role":"user","content":"no mark here at all, just text"}]}`)
+	elem := `{"role":"user","content":"cache_control in text"}`
+	raw := []byte(`{"messages":[` + elem + `]}`)
 
 	body, bps, err := Parse(raw)
 	if err != nil {
@@ -346,18 +365,13 @@ func TestParse_SubstringNotKey(t *testing.T) {
 	if len(bps) != 0 {
 		t.Errorf("got %d breakpoints for a content string that only contains the text \"cache_control\", want 0: %+v", len(bps), bps)
 	}
-	plainBody, _, err := Parse(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if body.Pos[0].Bytes == plainBody.Pos[0].Bytes {
-		t.Fatal("test setup: the two content strings must differ in length to tell a stripped mark from an intact one")
-	}
-	// WithoutCacheMarks must return the position byte for byte, not a copy with something
-	// deleted from it: its size must equal the size Parse itself recorded for that position.
-	if int(body.Pos[0].Bytes) != len(`{"role":"user","content":"cache_control in text"}`) {
-		t.Errorf("position size is %d, want the untouched element size %d: the text was wrongly treated as a mark",
-			body.Pos[0].Bytes, len(`{"role":"user","content":"cache_control in text"}`))
+	// Bytes alone cannot catch a wrongly stripped mark: Parse sizes every position from the
+	// untouched element regardless of what WithoutCacheMarks returns (parse.go's sizes/add). Only
+	// the hash reflects WithoutCacheMarks's output, so the hash is what must match the untouched
+	// element's own hash for this to prove nothing was deleted.
+	want := accountant.NewBody(nil, nil, [][]byte{[]byte(elem)})
+	if body.Pos[0].Hash != want.Pos[0].Hash {
+		t.Error("the hash differs from the untouched element's own hash: the text was wrongly treated as a mark and stripped")
 	}
 }
 
