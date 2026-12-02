@@ -51,6 +51,7 @@ The module imports only the standard library, so any host can use it. `boundary_
 | `test/gen/` | The Python generator that writes the cases |
 | `metrics/` | A nested module, `import "github.com/rossoctl/accountant/metrics"`: counters, labels and the `Pricer` contract |
 | `host/` | A nested module, `import "github.com/rossoctl/accountant/host"`: the shared host runtime a provider-API proxy needs |
+| `events/` | A nested module, `import "github.com/rossoctl/accountant/events"`: structural event collection for each request and ping |
 | `docs/` | Specification, design, examples |
 
 ## Documents

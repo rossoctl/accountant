@@ -16,6 +16,7 @@ const rootModule = "github.com/rossoctl/accountant"
 // caller skips this module's own packages before it ever calls isAllowed.
 var excludedNested = []string{
 	rootModule + "/metrics",
+	rootModule + "/events",
 }
 
 // allowedExternal are the only third-party packages this module may ever depend on, named exactly
@@ -89,6 +90,8 @@ func TestIsAllowed(t *testing.T) {
 		{"github.com/rossoctl/accountant/test/cases", true},
 		{"github.com/rossoctl/accountant/metrics", false},       // a different nested module, not the root
 		{"github.com/rossoctl/accountant/metrics/attrs", false}, // its subpackage too
+		{"github.com/rossoctl/accountant/events", false},        // same, for the events nested module
+		{"github.com/rossoctl/accountant/events/attrs", false},  // its subpackage too
 		{"github.com/tidwall/gjson", true},
 		{"github.com/tidwall/sjson", true},
 		{"github.com/tidwall/match", true},
