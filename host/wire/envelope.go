@@ -1,0 +1,331 @@
+package wire
+
+import (
+	"encoding/json"
+	"strconv"
+	"strings"
+
+	"github.com/rossoctl/accountant"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+)
+
+// The envelope is the part of a request no context operation describes: the tools array, the system
+// section, and the cache marks. A host changes it in several places -- it rewrites or drops tool
+// declarations, relabels a mark to the one-hour tier, injects a declaration of its own -- and some
+// of those changes report no operation. The engine's sum check then fails on the tools or system
+// section, and the request books no saving.
+//
+// EnvelopeOps reports each change from the two bodies instead: the client body and the body that
+// went upstream. A reporter that diffs the bodies cannot miss a rewrite that forgot to report
+// itself, which is why it is one function here and not a report at each change site.
+//
+// The forms are the shared cases' (accountant test/cases):
+//   - a declaration the forwarded body added is a rewrite at its forwarded index, SizeBefore 0;
+//   - declarations it removed are one rewrite with a span for each, at the client indexes,
+//     SizeAfter 0;
+//   - a declaration both bodies carry with different bytes is a rewrite in place;
+//   - a system block whose bytes changed in place (a ttl label, a moved mark) is a rewrite in place.
+//
+// Every ChangeID is derived from what changed, never from the turn, so the same change gets the
+// same ChangeID on every request and the engine's "a reported operation replaces the active one
+// with its ChangeID" keeps it applied once.
+
+// Owner, when it returns ok=true for name, names the operator component of an ADDED tools
+// declaration whose name is name -- a declaration a host's own injector added, which the default
+// attribution (OpToolSchema for a rewrite, OpToolFilter for a removal) does not cover. A host with
+// injectors like this gives their names and components here, so this package does not import the
+// injector packages. A nil Owner means no host injector: every added declaration then gets the
+// default attribution.
+type Owner func(name string) (component string, ok bool)
+
+// naming carries the host-specific strings EnvelopeOps cannot invent, so the helpers below need no
+// extra arguments: the operator prefix the host books on every operator, the host's ChangeID
+// namespace for the envelope ops, and the host's Owner for an added declaration.
+type naming struct {
+	operatorPrefix string
+	changeNS       string
+	owner          Owner
+}
+
+// EnvelopeOps lists the operations that explain the difference between the client body and the
+// forwarded body, in the tools array, the system section, and the top-level cache_control TTL. It
+// returns nil when either body has no conversation (no messages array). On the Responses wire the
+// system section is instructions and the messages section is input.
+//
+// operatorPrefix is the host's own prefix on every booked operator: this package cannot name a host
+// (accountant#150), so the host passes the prefix it books on its other operators, and EnvelopeOps
+// puts it on each operator here too, so the engine groups the two alike. A metrics sink cuts it off
+// again for the component label.
+//
+// changeNS is the host's ChangeID namespace for the envelope ops. It does not reach the one-hour
+// relabel (OpHeadTTL): the engine keys that by its own prefix "headttl:" (design §4.4), the same on
+// every host, so that op keeps the bare "headttl:" ChangeID whatever the namespace is.
+//
+// owner names the operator of a declaration a host injector added; see Owner.
+func EnvelopeOps(client, forwarded []byte, operatorPrefix, changeNS string, owner Owner) []accountant.Operation {
+	secCl, secFw := scan(client), scan(forwarded)
+	if !secCl.messages.IsArray() || !secFw.messages.IsArray() {
+		return nil
+	}
+	n := naming{operatorPrefix: operatorPrefix, changeNS: changeNS, owner: owner}
+	ops := n.toolsOps(secCl.tools.Array(), secFw.tools.Array())
+	ops = append(ops, n.systemOps(systemBlocks(secCl), systemBlocks(secFw))...)
+	return append(ops, n.rootTTLOps(secCl, client, forwarded)...)
+}
+
+// ownerOf names the operator component of a tools change. An injector adds a declaration under a
+// name only it uses, which the Owner callback names; every other tools change is the envelope
+// rewrite a host attributes to OpToolSchema (a rewrite in place) or OpToolFilter (a removal).
+func (n naming) ownerOf(name string, added, removed bool) string {
+	if added && n.owner != nil {
+		if component, ok := n.owner(name); ok {
+			return component
+		}
+	}
+	if removed {
+		return OpToolFilter
+	}
+	return OpToolSchema
+}
+
+// rootTTLOps reports the relabel of the TOP-LEVEL cache_control to the one-hour tier (automatic
+// caching). The root mark sits in no section, so no section diff finds it: the relabel changes it
+// and nothing else reports it, and the engine would book neither the 1h premium nor the rescue. The
+// change moves no section bytes, so the operation is anchored on the first element of the first
+// section that has one (system, tools, messages) with the same size before and after, which keeps
+// the sum check whole.
+func (n naming) rootTTLOps(sec sections, client, forwarded []byte) []accountant.Operation {
+	if !headTTLRelabelled(string(client), string(forwarded)) {
+		return nil
+	}
+	var at accountant.Position
+	var raw string
+	switch sys := systemBlocks(sec); {
+	case len(sys) > 0:
+		at, raw = accountant.Position{Section: accountant.SectionSystem}, sys[0]
+	case len(sec.tools.Array()) > 0:
+		at, raw = accountant.Position{Section: accountant.SectionTools}, sec.tools.Array()[0].Raw
+	case len(sec.messages.Array()) > 0:
+		at, raw = accountant.Position{Section: accountant.SectionMessages}, sec.messages.Array()[0].Raw
+	default:
+		return nil
+	}
+	return []accountant.Operation{n.opID(OpHeadTTL, at, len(raw), len(raw), ContentChangeID("headttl:root:", json.RawMessage(raw)))}
+}
+
+// toolsOps matches declarations by toolDeclName, the name the inventory and the removal use: the
+// function name on any wire, else a connector's server, else its type. An unnamed declaration is
+// matched by its position among the unnamed ones. A name that repeats is matched by its occurrence:
+// the second "x" of the client body is the second "x" of the forwarded body, so an append or an
+// in-place rewrite keeps matching the bytes. A removal among repeated names cannot be placed (the
+// declarations are indistinguishable, so which one went is unknown), and the reporter returns nil:
+// the sum check then sends the event to the no-saving fallback, as for any change it cannot explain.
+func (n naming) toolsOps(cl, fw []gjson.Result) []accountant.Operation {
+	repeated := false
+	key := func(arr []gjson.Result) ([]string, map[string]int) {
+		keys, at := make([]string, len(arr)), map[string]int{}
+		seen := map[string]int{}
+		for i, d := range arr {
+			base := toolDeclName(d)
+			if base == "" {
+				base = "\x00" // unnamed declarations share one counter
+			}
+			// The first occurrence keeps the bare name, so the owner check and the ChangeID hash see
+			// the name as before; a repeat gets its occurrence number.
+			k := base
+			if m := seen[base]; m > 0 {
+				k = base + "\x00" + strconv.Itoa(m)
+			}
+			seen[base]++
+			repeated = repeated || seen[base] > 1
+			keys[i] = k
+			at[k] = i
+		}
+		return keys, at
+	}
+	ck, cat := key(cl)
+	fk, fat := key(fw)
+	var ops []accountant.Operation
+	var removed []accountant.Span
+	removedBytes, removedNames := 0, []string(nil)
+	for i, k := range ck {
+		if _, ok := fat[k]; ok {
+			continue
+		}
+		b := len(cl[i].Raw)
+		removed = append(removed, accountant.Span{Section: accountant.SectionTools, From: i, To: i,
+			SizeBefore: accountant.Size{Bytes: b}, SizeAfter: accountant.Size{Bytes: 0}})
+		removedBytes += b
+		removedNames = append(removedNames, k)
+	}
+	if len(removed) > 0 && repeated {
+		return nil
+	}
+	if len(removed) > 0 {
+		op := n.op(OpToolFilter, accountant.Position{Section: accountant.SectionTools, Index: removed[0].From},
+			removedBytes, 0, TextChangeID("decl-removed:", strings.Join(removedNames, "\x00")+"\x00"))
+		if len(removed) > 1 {
+			op.Spans = removed
+		}
+		ops = append(ops, op)
+	}
+	for i, k := range fk {
+		j, inClient := cat[k]
+		switch {
+		case !inClient:
+			ops = append(ops, n.op(n.ownerOf(k, true, false),
+				accountant.Position{Section: accountant.SectionTools, Index: i}, 0, len(fw[i].Raw), TextChangeID("decl-added:", k)))
+		case cl[j].Raw != fw[i].Raw:
+			at := accountant.Position{Section: accountant.SectionTools, Index: j}
+			// A host rewrites the declaration first and relabels its mark to 1h last, so the rewrite
+			// ends at the forwarded bytes without the ttl. Reported as one operation, the relabel would
+			// carry no "headttl:" ChangeID and the engine would not book its premium.
+			if mid, ok := withoutHeadTTL(cl[j].Raw, fw[i].Raw); ok {
+				if mid != cl[j].Raw {
+					ops = append(ops, n.op(n.ownerOf(k, false, false), at, len(cl[j].Raw), len(mid),
+						TextChangeID("decl-rewritten:", k)))
+				}
+				ops = append(ops, n.opID(OpHeadTTL, at, len(mid), len(fw[i].Raw), TextChangeID("headttl:", k)))
+				continue
+			}
+			ops = append(ops, n.op(n.ownerOf(k, false, false), at, len(cl[j].Raw), len(fw[i].Raw),
+				TextChangeID("decl-rewritten:", k)))
+		}
+	}
+	return ops
+}
+
+// systemOps explains the system section. The forwarded body has the client's blocks, any block
+// possibly relabelled in place (headttl) or rewritten. Nothing in a host changes the system block
+// count, so a count change is one this reporter cannot explain: the sum check says so.
+func (n naming) systemOps(cl, fw []string) []accountant.Operation {
+	if len(fw) != len(cl) {
+		return nil
+	}
+	var ops []accountant.Operation
+	for i := range cl {
+		pos := accountant.Position{Section: accountant.SectionSystem, Index: i}
+		switch {
+		case cl[i] == fw[i]:
+		case headTTLRelabelled(cl[i], fw[i]):
+			// The engine finds the head by the prefix "headttl:" (design §4.4); the block index goes
+			// right after it, so two blocks with the same text keep two ChangeIDs. The system block
+			// count never changes (see the func comment), so the index is stable across requests.
+			ops = append(ops, n.opID(OpHeadTTL, pos, len(cl[i]), len(fw[i]), TextChangeID("headttl:"+strconv.Itoa(i)+":", textOf(cl[i]))))
+		default:
+			// An in-place edit that is no relabel: a declaration filter taking a listing out of the
+			// system section (the Responses wire keeps that listing there). The block index keeps two
+			// blocks with the same text apart, as for the relabel case above.
+			ops = append(ops, n.op(OpToolFilter, pos, len(cl[i]), len(fw[i]), TextChangeID("system-rewritten:"+strconv.Itoa(i)+":", textOf(cl[i]))))
+		}
+	}
+	return ops
+}
+
+// systemBlocks is the system section as accountant.NewBody hashes it: a string system prompt is one
+// block. On the Responses wire instructions stand in for system, as scan already folds them.
+func systemBlocks(sec sections) []string {
+	s := sec.system
+	switch {
+	case s.IsArray():
+		var out []string
+		s.ForEach(func(_, v gjson.Result) bool { out = append(out, v.Raw); return true })
+		return out
+	case s.Exists():
+		return []string{s.Raw}
+	}
+	return nil
+}
+
+// toolDeclName is the name a tools[] element goes by, on any wire: a function name (a top-level
+// "name" on Anthropic and Responses, nested under "function" on Chat Completions), else a
+// connector's "mcp_server_name" or "server_label", else its "type" (a provider tool such as
+// web_search). It is the one string the inventory shows, the removal matches, and the ChangeID
+// keys on. The two name places never both hold a name on one wire, so the reader needs no wire
+// argument.
+func toolDeclName(t gjson.Result) string {
+	if nm := t.Get("name").String(); nm != "" {
+		return nm
+	}
+	if nm := t.Get("function.name").String(); nm != "" {
+		return nm
+	}
+	if nm := t.Get("mcp_server_name").String(); nm != "" {
+		return nm
+	}
+	if nm := t.Get("server_label").String(); nm != "" {
+		return nm
+	}
+	return t.Get("type").String()
+}
+
+// withHeadTTL is client with its cache mark relabelled to 1h, when forwarded carries a 1h mark and
+// the client's did not: the bytes a 1h relabel leaves a block before anything else rewrites it. It
+// is client itself when there is no relabel to explain.
+//
+// It relies on a host only ever relabelling a mark the client already sent. If a host learns to ADD
+// a mark where the client had none, headTTLRelabelled is false for it, the relabel is absorbed into
+// the split or the rewrite, and the engine never books the 1h premium. Change both together.
+func withHeadTTL(client, forwarded string) string {
+	if !headTTLRelabelled(client, forwarded) {
+		return client
+	}
+	out, err := sjson.Set(client, "cache_control.ttl", "1h")
+	if err != nil {
+		return client
+	}
+	return out
+}
+
+// withoutHeadTTL splits a tools declaration's change at the relabel: mid is the forwarded
+// declaration without the 1h label, the bytes the declaration's own rewrite produced. ok is false
+// when the forwarded declaration carries no relabel. When relabelling the client's declaration
+// gives the forwarded one exactly, mid is the client's, and the change is the relabel alone.
+func withoutHeadTTL(client, forwarded string) (mid string, ok bool) {
+	if !headTTLRelabelled(client, forwarded) {
+		return "", false
+	}
+	if withHeadTTL(client, forwarded) == forwarded {
+		return client, true
+	}
+	mid, err := sjson.Delete(forwarded, "cache_control.ttl")
+	if err != nil {
+		return "", false
+	}
+	return mid, true
+}
+
+// headTTLRelabelled is true when the forwarded mark asks for 1h and the client's did not.
+func headTTLRelabelled(client, forwarded string) bool {
+	cc := gjson.Get(client, "cache_control")
+	return cc.IsObject() && cc.Get("ttl").String() != "1h" && gjson.Get(forwarded, "cache_control.ttl").String() == "1h"
+}
+
+// textOf is the text of a block: the block itself when it is a plain string, else its "text" field.
+func textOf(raw string) string {
+	r := gjson.Parse(raw)
+	if r.Type == gjson.String {
+		return r.String()
+	}
+	return r.Get("text").String()
+}
+
+// op is one rewrite whose ChangeID is the host's namespace, the component, and the key:
+// <changeNS><component>:<key>.
+func (n naming) op(component string, at accountant.Position, before, after int, key string) accountant.Operation {
+	return n.opID(component, at, before, after, n.changeNS+component+":"+key)
+}
+
+// opID is one rewrite with a ready ChangeID, for the one-hour relabel whose ChangeID is keyed by its
+// own "headttl:" prefix, not the host namespace.
+func (n naming) opID(component string, at accountant.Position, before, after int, changeID string) accountant.Operation {
+	return accountant.Operation{
+		Kind:       accountant.KindRewrite,
+		Operator:   n.operatorPrefix + component,
+		At:         at,
+		SizeBefore: accountant.Size{Bytes: before},
+		SizeAfter:  accountant.Size{Bytes: after},
+		ChangeID:   changeID,
+	}
+}

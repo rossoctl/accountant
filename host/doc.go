@@ -15,7 +15,12 @@
 // wire/ reads a provider's inference request body into accountant.Body and []accountant.Breakpoint
 // (wire.Parse), and answers whether every cache_control mark in a body asks for the one-hour tier
 // (wire.AllMarksAsk1h). A host's own endpoint-to-wire-format mapping stays with the host: Parse does not
-// need it, since it detects the body's own shape.
+// need it, since it detects the body's own shape. wire.EnvelopeOps diffs the two bodies a host sends --
+// the client body and the forwarded body -- and reports the operations that explain their difference in
+// the tools array, the system section, and the top-level cache_control TTL (accountant#150), with
+// wire.ContentChangeID and wire.TextChangeID for the stable ChangeIDs. A host passes its own operator
+// prefix and ChangeID namespace, and a wire.Owner callback that names the operator of a declaration the
+// host's own injector added, so this package imports no host injector.
 //
 // providerfacts/ gives the accountant.EntryFacts a provider's prompt cache has for a model
 // (providerfacts.For): Anthropic's two breakpoint tiers, and OpenAI's documented GPT-5.6+ minimum

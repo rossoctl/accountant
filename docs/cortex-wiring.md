@@ -500,8 +500,57 @@ observe mode. The only `spend` operations come from `PingOps`. The proxy adds th
 | A restored output (`expand_restore`) | `cg:restore:<anchor>`. A `MessageSplice` that inserts one message. | `apply/restore.go` |
 | Tool declarations removed, added or rewritten | `cg:<component>:decl-removed:…`, `decl-added:…`, `decl-rewritten:…`. Removed declarations are one operation with `Spans` in `SectionTools`. | `proxy/accountant_envelope.go` |
 | The system prompt rewritten | `cg:<component>:system-rewritten:…` | `proxy/accountant_envelope.go` |
-| A cache mark relabelled in place to another lifetime (`headttl`) | `headttl:<hash>`, with no `cg:` prefix. It is its own operation, so the library can book its premium (W7.1). | `proxy/accountant_envelope.go` |
+| A cache mark relabelled in place to another lifetime (`headttl`) | `headttl:<hash>` on the proxy; `wire.EnvelopeOps` keys a tools declaration's relabel the same way, but a system block's relabel carries its block index too, `headttl:<index>:<hash>` (two system blocks with the same text need two ChangeIDs). No `cg:` prefix either way. It is its own operation, so the library can book its premium (W7.1). | `proxy/accountant_envelope.go` |
 | A message inserted or rewritten by the tool deferral | `cg:tooldefer:msg-inserted:<i>`, `cg:tooldefer:msg-rewritten:<i>:<hash>`. Operator `context-guru.tooldefer`. | `proxy/accountant_envelope.go`, `proxy/accountant_wire.go` |
+
+**The envelope diff now lives in `host/wire`** (`wire.EnvelopeOps`, accountant#150). It holds the rows
+above for tool declarations removed, added or rewritten, the system prompt rewritten, and the in-place
+head-TTL relabel, plus the top-level `cache_control` relabel (automatic caching). A host passes three
+things it cannot invent in a generic library:
+
+- Its **operator prefix** (`"context-guru."`), because the library may not name a host. The library
+  puts it on every operator; a metrics sink cuts it off again for the component label.
+- Its **ChangeID namespace** (`"cg:"`). The head-TTL op keeps the bare `headttl:` ChangeID whatever the
+  namespace is, because the engine keys the 1h premium on that prefix (design §4.4).
+- A **`wire.Owner` callback** that names the operator of a declaration the host's own injector added
+  (`expand`, `adjudicate`). It replaces each host's direct import of its injector packages: the proxy
+  imported `adjudicate`/`expand` for `adjudicate.ToolName`/`expand.ToolName`, and Cortex hardcoded the
+  literal `"context_guru_adjudicate"` to avoid the same import. A nil `Owner`, or an `Owner` that
+  misses a name, means no injector for that declaration: it gets the default attribution,
+  `toolschema` for an added or rewritten declaration. A removal always gets `toolfilter`; `Owner` is
+  never asked about one.
+
+What moved and what stayed:
+
+- **Moved to `host/wire`:** the operator components `headttl`, `toolschema`, `toolfilter` (as
+  `OpHeadTTL`, `OpToolSchema`, `OpToolFilter`), and the ChangeID helpers `ContentChangeID`/`TextChangeID`.
+- **Stayed host-specific:** `OperatorPrefix` (`"context-guru."`) names the host. `OpExpand` and
+  `OpAdjudicate` did not move either: the host names those through the `Owner` callback, so the library
+  imports no injector. The registry list (`OpTailBreakpoint`, `OpToolDefer`, `OpExpandRestore`,
+  `OpKeeper`, `OperatorsOutsideRegistry`) stays, and the tool-deferral message ops
+  (`MessageOps`/`deferEnvelopeOps`) stay too: they depend on the billed body, stub detection and the
+  deferral's own names, all host concepts.
+
+**Differential check.** The port matched the proxy's `accwire` envelope ops byte for byte across 14
+body pairs: a tool added by an injector (owner hit), added with no owner match, removed (one and many),
+rewritten in place, a head-TTL relabel alone, a head-TTL relabel combined with a rewrite (the split), a
+system block relabel, a system block rewrite, both dialects, a connector tool named by its server, and
+the top-level `cache_control` relabel. Against Cortex's own copy, 13 of 14 matched; the one disagreement
+is the **top-level `cache_control` relabel**: the proxy reports a `headttl:root:<hash>` op for it, Cortex
+reports nothing (its port lacks the `rootTTLOps` the proxy has). The shared library takes the proxy's
+behavior, because `host/wire` already models the top-level `cache_control` mark (automatic caching), so a
+relabel of it is a real change the sum check must see.
+
+One form changed after the differential check ran: a round-1 review on the port's PR found that two
+system blocks with the same text got one ChangeID in the first cut of `systemOps`, which trips the
+engine's unique-change check. The fix put the block index into the system relabel's ChangeID
+(`headttl:<index>:<hash>`), so a system block relabel no longer matches the proxy's bare `headttl:<hash>`
+byte for byte. A host switching a live thread from the proxy's own port to `wire.EnvelopeOps` holds active
+changes keyed by the old form; the engine replaces an active change only on an exact ChangeID match, so
+the request that reports the new form fails the sum check against the old change's surviving spans and
+withholds its whole figure (W6.5 gate 6, `check_sum`) until the old change ends, rather than booking a
+wrong one. Phase 5 (the context-guru switchover) should call this out in `docs/accountant/cg-differences.md`,
+alongside the other real behavior differences the port's differential checks found.
 
 Rules the proxy follows:
 
