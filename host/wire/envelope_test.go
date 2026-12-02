@@ -57,15 +57,15 @@ func TestEnvelopeOpsOwnerNamesAnInjectedDeclaration(t *testing.T) {
 	fw := `{"tools":[{"name":"a"},{"name":"inject"}],"messages":[{"role":"user","content":"hi"}]}`
 	owner := func(name string) (string, bool) {
 		if name == "inject" {
-			return "expand", true
+			return "injector", true
 		}
 		return "", false
 	}
 	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, owner))
-	if op.Operator != testPrefix+"expand" {
-		t.Errorf("owner operator = %q, want %q", op.Operator, testPrefix+"expand")
+	if op.Operator != testPrefix+"injector" {
+		t.Errorf("owner operator = %q, want %q", op.Operator, testPrefix+"injector")
 	}
-	if op.ChangeID != testNS+"expand:"+TextChangeID("decl-added:", "inject") {
+	if op.ChangeID != testNS+"injector:"+TextChangeID("decl-added:", "inject") {
 		t.Errorf("owner ChangeID = %q", op.ChangeID)
 	}
 }
@@ -196,8 +196,26 @@ func TestEnvelopeOpsSystemRelabel(t *testing.T) {
 	if op.Operator != testPrefix+OpHeadTTL || op.At.Section != accountant.SectionSystem {
 		t.Errorf("system relabel op = %+v", op)
 	}
-	if op.ChangeID != TextChangeID("headttl:", textOf(clBlk)) {
+	if op.ChangeID != TextChangeID("headttl:0:", textOf(clBlk)) {
 		t.Errorf("system relabel ChangeID = %q", op.ChangeID)
+	}
+}
+
+func TestEnvelopeOpsSystemRelabelTwoBlocksSameTextGetTwoChangeIDs(t *testing.T) {
+	blk := func(ttl string) string {
+		if ttl == "" {
+			return `{"type":"text","text":"rules","cache_control":{"type":"ephemeral"}}`
+		}
+		return `{"type":"text","text":"rules","cache_control":{"type":"ephemeral","ttl":"` + ttl + `"}}`
+	}
+	cl := `{"system":[` + blk("") + `,` + blk("") + `],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"system":[` + blk("1h") + `,` + blk("1h") + `],"messages":[{"role":"user","content":"hi"}]}`
+	ops := EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil)
+	if len(ops) != 2 {
+		t.Fatalf("got %d ops, want 2: %+v", len(ops), ops)
+	}
+	if ops[0].ChangeID == ops[1].ChangeID {
+		t.Errorf("two system blocks with the same text got one ChangeID: %q", ops[0].ChangeID)
 	}
 }
 
@@ -208,7 +226,7 @@ func TestEnvelopeOpsSystemRewrite(t *testing.T) {
 	if op.Operator != testPrefix+OpToolFilter || op.At.Section != accountant.SectionSystem {
 		t.Errorf("system rewrite op = %+v", op)
 	}
-	if op.ChangeID != testNS+OpToolFilter+":"+TextChangeID("system-rewritten:", "sys one") {
+	if op.ChangeID != testNS+OpToolFilter+":"+TextChangeID("system-rewritten:0:", "sys one") {
 		t.Errorf("system rewrite ChangeID = %q", op.ChangeID)
 	}
 }

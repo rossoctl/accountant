@@ -209,13 +209,15 @@ func (n naming) systemOps(cl, fw []string) []accountant.Operation {
 		switch {
 		case cl[i] == fw[i]:
 		case headTTLRelabelled(cl[i], fw[i]):
-			// The engine finds the head by the prefix "headttl:" (design §4.4). Its state is per
-			// thread, so the thread part of a spelled-out form is not needed to keep two heads apart.
-			ops = append(ops, n.opID(OpHeadTTL, pos, len(cl[i]), len(fw[i]), TextChangeID("headttl:", textOf(cl[i]))))
+			// The engine finds the head by the prefix "headttl:" (design §4.4); the block index goes
+			// right after it, so two blocks with the same text keep two ChangeIDs. The system block
+			// count never changes (see the func comment), so the index is stable across requests.
+			ops = append(ops, n.opID(OpHeadTTL, pos, len(cl[i]), len(fw[i]), TextChangeID("headttl:"+strconv.Itoa(i)+":", textOf(cl[i]))))
 		default:
 			// An in-place edit that is no relabel: a declaration filter taking a listing out of the
-			// system section (the Responses wire keeps that listing there).
-			ops = append(ops, n.op(OpToolFilter, pos, len(cl[i]), len(fw[i]), TextChangeID("system-rewritten:", textOf(cl[i]))))
+			// system section (the Responses wire keeps that listing there). The block index keeps two
+			// blocks with the same text apart, as for the relabel case above.
+			ops = append(ops, n.op(OpToolFilter, pos, len(cl[i]), len(fw[i]), TextChangeID("system-rewritten:"+strconv.Itoa(i)+":", textOf(cl[i]))))
 		}
 	}
 	return ops

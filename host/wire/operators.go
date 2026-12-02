@@ -5,10 +5,10 @@ package wire
 // reads these to match an envelope op's operator, and the engine keys the 1h relabel on OpHeadTTL's
 // own ChangeID prefix "headttl:" (design §4.4).
 //
-// The injector operators a host once hardcoded here (an added tool declaration an "expand" or
-// "adjudicate" injector owns) do NOT live in this package: a host names them through the Owner
-// callback instead, so this package imports no injector. A host's own operator prefix is not here
-// either, because it names the host; the host passes it to EnvelopeOps.
+// The operator of a declaration a host's own injector added does NOT live in this package: a host
+// names it through the Owner callback instead, so this package imports no injector and names no
+// injector component. A host's own operator prefix is not here either, because it names the host;
+// the host passes it to EnvelopeOps.
 const (
 	// OpHeadTTL is the relabel of a cache mark to the one-hour tier, in place. It is its own
 	// operation so the engine can book the 1h premium; the engine finds it by the ChangeID prefix

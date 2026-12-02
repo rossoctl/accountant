@@ -491,9 +491,10 @@ things it cannot invent in a generic library:
 - A **`wire.Owner` callback** that names the operator of a declaration the host's own injector added
   (`expand`, `adjudicate`). It replaces each host's direct import of its injector packages: the proxy
   imported `adjudicate`/`expand` for `adjudicate.ToolName`/`expand.ToolName`, and Cortex hardcoded the
-  literal `"context_guru_adjudicate"` to avoid the same import. A nil `Owner` means no injector, so
-  every added declaration gets the default attribution (`toolschema` for a rewrite, `toolfilter` for a
-  removal).
+  literal `"context_guru_adjudicate"` to avoid the same import. A nil `Owner`, or an `Owner` that
+  misses a name, means no injector for that declaration: it gets the default attribution,
+  `toolschema` for an added or rewritten declaration. A removal always gets `toolfilter`; `Owner` is
+  never asked about one.
 
 What moved and what stayed:
 
