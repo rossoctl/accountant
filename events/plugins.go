@@ -48,9 +48,9 @@ func encodePlugins(plugins []PluginFact, names Names) []attribute.KeyValue {
 	out := make([]map[string]any, 0, len(plugins))
 	for _, p := range plugins {
 		m := map[string]any{
-			"name":      nameOr(p.Name, names.Plugins),
-			"direction": enumOr(p.Direction, "inbound", "outbound"),
-			"phase":     enumOr(p.Phase, "request", "response"),
+			"name":      nameOrOther(p.Name, names.Plugins),
+			"direction": enumOrOther(p.Direction, "inbound", "outbound"),
+			"phase":     enumOrOther(p.Phase, "request", "response"),
 			"mutated":   p.Mutated,
 			"shadow":    p.Shadow,
 			"late":      p.Late,
@@ -61,7 +61,7 @@ func encodePlugins(plugins []PluginFact, names Names) []attribute.KeyValue {
 		if p.Reason != "" {
 			// The reason enum is keyed by the host's real plugin name, so an unallowlisted plugin (whose
 			// name becomes "other") has no enum and its reason becomes "other" too.
-			m["reason"] = nameOr(p.Reason, names.Reasons["plugin:"+p.Name])
+			m["reason"] = nameOrOther(p.Reason, names.Reasons["plugin:"+p.Name])
 		}
 		if p.DurationMs != nil {
 			m["duration_ms"] = *p.DurationMs
