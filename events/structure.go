@@ -203,7 +203,7 @@ func encodeBreakpoints(prefix string, bps []accountant.Breakpoint) []attribute.K
 // id_hash("prefix", PosHash.Hash) at that breakpoint's position, as a list of hashes (A->M,
 // docs/events/events.md §6.5). PosHash.Hash is a uint64, so it is formatted base-16 before hashing. Equal
 // values mean an equal prefix across requests and users. It skips a breakpoint whose position is out of
-// the body's range. An empty result emits nothing.
+// its own section's range (bodyPosIndex). An empty result emits nothing.
 func (e *Emitter) encodePrefixAtBreakpoints(prefix string, b accountant.Body, bps []accountant.Breakpoint) []attribute.KeyValue {
 	if len(bps) == 0 {
 		return nil
@@ -272,15 +272,19 @@ func commonPrefix(prev *accountant.Body, fwd accountant.Body) *CommonPrefix {
 	return &CommonPrefix{Section: pos.Section, Index: pos.Index, Bytes: bytes}
 }
 
-// bodyPosIndex maps a Position to its index in b.Pos, using b.Start for the section offset. ok is false
-// when the section is unknown or the index falls outside b.Pos.
+// bodyPosIndex maps a Position to its index in b.Pos, using b.Start for the section offset. ok is
+// false when the section is unknown, or the index falls outside that section's own bounds (not just
+// outside b.Pos as a whole): a breakpoint at {tools, n} past the end of the tools section must not
+// read a position that actually belongs to system or messages, which follow it in the same flat
+// b.Pos array.
 func bodyPosIndex(b accountant.Body, pos accountant.Position) (int, bool) {
 	s := sectionOrdinal(pos.Section)
 	if s < 0 || pos.Index < 0 {
 		return 0, false
 	}
-	idx := b.Start[s] + pos.Index
-	if idx < 0 || idx >= len(b.Pos) {
+	start, end := sectionBounds(b, s)
+	idx := start + pos.Index // pos.Index >= 0 (checked above), so idx is never below start
+	if idx >= end {
 		return 0, false
 	}
 	return idx, true

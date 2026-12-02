@@ -1,7 +1,8 @@
 # Events spec implementation plan
 
-Cross-repo plan for implementing `docs/events/events.md`. Not yet started; nothing here is committed
-behavior. Update checkboxes as work lands.
+Cross-repo plan for implementing `docs/events/events.md`. Phase 1 (the `events` module in this repo) is
+nearly done; Phases 2-4 (the other repos and the collector) have not started. Update checkboxes as work
+lands.
 
 ## Status check
 
@@ -20,17 +21,19 @@ the root module (R3, `boundary_test.go`). Precedent: `metrics/` already does thi
       `otel/attribute`, replaces `accountant` with `../`. (PR, branch `feat/events-module-scaffold`)
 - [x] `Hasher`/`NewHasher` (§5 keyed hashing).
 - [x] `Producer`/`NewProducer`/`ResourceAttributes` (§6.1).
-- [x] `Emitter`/`New`, `Names`, `WithNames`, `WithExtra`, `WithStatsInterval`, `WithStatsExtras` — scaffold
-      only: option validation, envelope-only emission (`schema_version`, `event_id`, `producer.seq`),
-      seq counting (E7), fail-open (E8). `WithMaxThreads` and `ForgetThread` deferred: no per-thread state
-      exists yet because no request-body encoding exists yet.
+- [x] `Emitter`/`New`, `Names`, `WithNames`, `WithExtra`, `WithStatsInterval`, `WithStatsExtras` — landed
+      at scaffold time with option validation, envelope-only emission (`schema_version`, `event_id`,
+      `producer.seq`), seq counting (E7), fail-open (E8). At that point `WithMaxThreads` and
+      `ForgetThread` were deferred, since no per-thread state existed yet; both landed later, with the
+      per-thread state below.
 - [x] `Request`/`Ping`/`Signal` types (shapes only, per §8); `HostFacts`/`PingHostFacts` declared as empty
       placeholder structs — fields land with each §6 group's encoding (follow-up PRs).
-- [x] `Emitter.Request` / `.Ping` / `.Signal` / `.Close` / `.ExportErrorHandler` — envelope only, no
-      §6.2–§6.13 field encoding yet. `.ForgetThread` not yet added (see above).
-- [ ] Per-thread state for `common_prefix` (bounded by `WithMaxThreads`), `producer.seq` counters,
-      periodic `accountant.stats` emission. (seq counting is done; `common_prefix` state and the
-      periodic — as opposed to close-time-only — stats snapshot are still open.)
+- [x] `Emitter.Request` / `.Ping` / `.Signal` / `.Close` / `.ExportErrorHandler` — landed at scaffold time,
+      envelope only. The §6.2–§6.14 field encoding and `.ForgetThread` landed later, with the two items
+      below.
+- [x] Per-thread state for `common_prefix` (bounded by `WithMaxThreads`, `threadstate.go`, a
+      `container/list` LRU keyed on session+thread id), `producer.seq` counters, periodic
+      `accountant.stats` emission. Landed with the field-encoding integration pass below.
 - [x] PR #160 review round 1 (both reviewers blocking): fixed `hash_key_id` missing from the envelope,
       `ResourceAttributes` not re-checking formats (now drops an invalid field, E4), `events/`'s own
       boundary test (otel API only, never the SDK), `host/boundary_test.go` missing `events` in
@@ -69,12 +72,38 @@ the root module (R3, `boundary_test.go`). Precedent: `metrics/` already does thi
           state update are skipped when `resp.error_kind` is `denied` (request not forwarded, §6.5/§6.6).
           All green under `go1.26.4` (this repo's pinned version) and the newer local toolchain, with
           `-race`, at the repo root and in `host`/`metrics`/`events`.
-- [ ] Test fixtures from the §11 checklist: restart/new `run_id`, refused ping, rescue window, E2
-      reflection test, fuzz test on attribute strings, failed `sum` check with numbers, one MCP tool
-      request, each signal, a Cortex request a plugin denied (no `Compute`), host enum with no declared
-      list.
-- [ ] `docs/events/events.md`: flip §8 from "proposed" to implemented; record the left-to-builder
-      decisions actually made.
+    - [x] Review round 1 on PR #166 (both reviewers blocking, 12 findings, 8 confirmed by both):
+          `Timestamp` was the emit time instead of the event's own time (`Request.Meta.At`/`Ping.Ping.At`,
+          now with `ObservedTimestamp` set separately); §6.12 extras were declared but their values never
+          encoded (new `extravalue.go`, real `stats.extra_dropped` counting, `WithStatsExtras` now
+          actually called); `resp.tool_use_by` was missing entirely; `trigger.tool_results_by` (and the
+          new `resp.tool_use_by`) carried raw host tool names instead of tool keys (new
+          `(e *Emitter) toolKey`/`toolKeyMap` in `tooldecl.go`, allowlisted name else the declaration's
+          hashed id); `acct.ops[].call.model` and `cg.ping.currency` had no format/enum check;
+          `cg.components[].gates` keys and `plugins[].action` had no enum-value-format check (neither has
+          a closed list, so a format check is what E1 can enforce); the per-thread `common_prefix` state
+          kept a pointer into the host's own `Body` instead of a copy (E6: `threadstate.go`'s `put` now
+          copies `Pos`); a ping (or request) on the primary thread with `ThreadID` `""` hashed `""` instead
+          of normalizing to the literal `"main"`; the omit-zero tier-map convention
+          (`opsTierMap`/`opsUsageTierMap`) was inconsistent with `cache.effects`/`acct.interaction`'s
+          always-write-every-tier convention, now unified (`tierMap`, new `callUsageTierMap`,
+          `acct.storage_tokens` always written too); `callMap` fabricated a `call` map with `"other"`/zero
+          values when there was nothing to report, now `nil` in that case; no §7 E2 reflection test
+          existed, now `e2_test.go` walks every host-facing input type by reflection and fails on a
+          string-shaped field with no allowlist entry naming its rule. Round 2: both reviewers approved.
+          Fix commit `f0122fd`, merged to `main` as part of PR #166 (`0eceb88`).
+- [x] Test fixtures from the §11 checklist, now all landed. One thread of three requests with one ping
+      and a rescue, a refused ping, two pings in one window and one rescue, a restart (new `run_id`), a
+      fuzz test that no input string reaches an attribute unchecked, a failed `sum` check with its
+      numbers, a request with one MCP tool, each signal, a plugin-denied request with no `Compute`, and a
+      host enum with no declared list all landed in PR #172 (`test/events-s11-fixtures-v2`, merged
+      `ccc93d9`); one request per `trigger.kind` and an extra of each type/an undeclared extra/a
+      wrong-type extra were already covered by `trigger_test.go` and `extravalue_test.go` from PR #166;
+      the E2 reflection test is `e2_test.go`, also from PR #166. §11 says "a Cortex request that a plugin
+      denied"; this repo cannot build a Cortex request, so the fixture (`TestPluginDeniedRequestHasNoComputeButPluginEncodes`)
+      uses a generic one instead — same shape, no Cortex-specific fields to assert.
+- [x] `docs/events/events.md`: flip §8 from "proposed" to implemented; record the left-to-builder
+      decisions actually made. Done in PR #171 (`docs/events-flip-s8`, merged `46f45a8`).
 
 ## Phase 2 — `context-guru` repo
 
