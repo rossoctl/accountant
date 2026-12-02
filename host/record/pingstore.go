@@ -24,7 +24,9 @@ type PingStore struct {
 // NewPingStore returns an empty store holding at most PingStoreMax threads.
 func NewPingStore() *PingStore { return &PingStore{m: map[string]accountant.PingFacts{}} }
 
-// NotePriced counts one priced ping. Nil-safe.
+// NotePriced counts one priced ping. Nil-safe. A host calls it from its own pricing path, once a
+// ping's facts (read via Peek, then dropped once the outcome is known) actually priced a request —
+// the count this package keeps is the metric a host exposes for "pings that earned a saving".
 func (s *PingStore) NotePriced() {
 	if s != nil {
 		s.priced.Add(1)
@@ -69,10 +71,24 @@ func (s *PingStore) Peek(key string) (accountant.PingFacts, bool) {
 	return f, ok
 }
 
-// Take is Peek and Drop in one step.
+// Take reads and removes the facts for key in one critical section. Unlike Peek+Drop, it removes
+// them whatever the caller does next with them, so it is for a caller that will not price the
+// request from them (a test, or a host's own unconditional cleanup) — a request's own read-then-
+// price flow should use Peek, then Drop(key, window) only once it knows the outcome (review of
+// accountant#167: a Peek-then-Drop pair done across two locks let a Put racing between them be
+// deleted by a taker that never saw it, through Drop's own empty-window wildcard rule; this reads
+// and removes under one lock instead, so a race either takes the one entry that was there or takes
+// nothing, never removes an entry a concurrent Put just wrote).
 func (s *PingStore) Take(key string) (accountant.PingFacts, bool) {
-	f, ok := s.Peek(key)
-	s.Drop(key, f.PingWindow)
+	if s == nil {
+		return accountant.PingFacts{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, ok := s.m[key]
+	if ok {
+		delete(s.m, key)
+	}
 	return f, ok
 }
 

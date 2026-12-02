@@ -52,10 +52,15 @@ func (s *SiblingStore) session(id string) *siblingSession {
 		return ss
 	}
 	if len(s.m) >= siblingsMax {
-		oldest, at := "", uint64(0)
+		// found, not oldest == "", is the "no candidate yet" sentinel: a session id of "" would
+		// otherwise collide with it and could be replaced unconditionally by the next entry seen,
+		// evicting the wrong session (review of accountant#167).
+		var oldest string
+		var at uint64
+		found := false
 		for k, v := range s.m {
-			if oldest == "" || v.used < at {
-				oldest, at = k, v.used
+			if !found || v.used < at {
+				oldest, at, found = k, v.used, true
 			}
 		}
 		delete(s.m, oldest)
@@ -85,14 +90,22 @@ func (s *SiblingStore) SharedWarm(session, thread string, at time.Time, ttl time
 		sibs = append(sibs, accountant.Sibling{Body: e.fwd, Breakpoints: e.bps})
 	}
 	if _, ok := ss.threads[thread]; !ok && len(ss.threads) >= siblingThreadsMax {
-		oldest := ""
+		// found, not oldest == "", is the sentinel, for the same reason as in session: the library's
+		// primary thread id can be "" (a host maps it to "main" itself, not every host may), and that
+		// must not collide with "no candidate yet" (review of accountant#167).
+		var oldest string
+		found := false
 		for id, e := range ss.threads {
-			if oldest == "" || e.at.Before(ss.threads[oldest].at) {
-				oldest = id
+			if !found || e.at.Before(ss.threads[oldest].at) {
+				oldest, found = id, true
 			}
 		}
 		delete(ss.threads, oldest)
 	}
+	// fwd and bps are kept by reference: a caller that reuses or mutates the slice it passed after
+	// this call changes what the store remembers for this thread (review of accountant#167). A host
+	// gives SharedWarm a body and breakpoints it is done with for this request, as every known caller
+	// does, so this is not copied here.
 	ss.threads[thread] = siblingEntry{at: at, fwd: fwd, bps: bps}
 	return accountant.SharedWarmFrom(fwd, sibs)
 }

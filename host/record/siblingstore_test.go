@@ -104,6 +104,27 @@ func TestSharedWarmBoundsThreadsPerSession(t *testing.T) {
 	}
 }
 
+// A thread id of "" (the library's own primary-thread id, before a host maps it) must not collide
+// with the "no candidate yet" sentinel the eviction scan used to use: when "" is the OLDEST entry,
+// it must still be the one evicted, and when it is not the oldest, it must survive (review of
+// accountant#167).
+func TestSharedWarmThreadEvictionHandlesEmptyThreadID(t *testing.T) {
+	s := NewSiblingStore()
+	t0 := time.Unix(1_700_000_000, 0)
+	// "" is the oldest: fill the cap with "" first, then siblingThreadsMax more, newest last.
+	s.SharedWarm("s1", "", t0, time.Hour, sharedBody("a"), nil)
+	for i := 0; i < siblingThreadsMax; i++ {
+		s.SharedWarm("s1", fmt.Sprintf("t%03d", i), t0.Add(time.Duration(i+1)*time.Second), time.Hour, sharedBody("a"), nil)
+	}
+	ss := s.session("s1")
+	if _, ok := ss.threads[""]; ok {
+		t.Fatal(`"" was the oldest thread and must have been evicted`)
+	}
+	if _, ok := ss.threads[fmt.Sprintf("t%03d", siblingThreadsMax-1)]; !ok {
+		t.Fatal("the newest thread was dropped instead")
+	}
+}
+
 // The store keeps at most siblingsMax sessions and drops the least recently used.
 func TestSharedWarmBoundsSessions(t *testing.T) {
 	s := NewSiblingStore()
