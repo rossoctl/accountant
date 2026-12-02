@@ -272,15 +272,19 @@ func commonPrefix(prev *accountant.Body, fwd accountant.Body) *CommonPrefix {
 	return &CommonPrefix{Section: pos.Section, Index: pos.Index, Bytes: bytes}
 }
 
-// bodyPosIndex maps a Position to its index in b.Pos, using b.Start for the section offset. ok is false
-// when the section is unknown or the index falls outside b.Pos.
+// bodyPosIndex maps a Position to its index in b.Pos, using b.Start for the section offset. ok is
+// false when the section is unknown, or the index falls outside that section's own bounds (not just
+// outside b.Pos as a whole): a breakpoint at {tools, n} past the end of the tools section must not
+// read a position that actually belongs to system or messages, which follow it in the same flat
+// b.Pos array.
 func bodyPosIndex(b accountant.Body, pos accountant.Position) (int, bool) {
 	s := sectionOrdinal(pos.Section)
 	if s < 0 || pos.Index < 0 {
 		return 0, false
 	}
-	idx := b.Start[s] + pos.Index
-	if idx < 0 || idx >= len(b.Pos) {
+	start, end := sectionBounds(b, s)
+	idx := start + pos.Index
+	if idx < start || idx >= end {
 		return 0, false
 	}
 	return idx, true

@@ -6,35 +6,14 @@ import "encoding/json"
 // docs/events/events.md §7).
 const otherValue = "other"
 
-// enumOr returns v if it equals one of allowed, else "other" (E1). Use it for the fixed closed lists
-// the spec gives literally (ping kind/outcome/refuse_reason, signal event/kind/effect, plugin
-// direction/phase). The caller leaves the field absent for an empty v (E4: absent is unknown).
-func enumOr(v string, allowed ...string) string {
-	for _, a := range allowed {
-		if v == a {
-			return v
-		}
-	}
-	return otherValue
-}
-
 // enumOrOther returns v when v is one of allowed, else "other" (E1, docs/events/events.md §7). It is
 // the one shared copy of the "else other" rule for a closed enum whose values the schema fixes (for
-// example cache.phase, trigger.kind, resp.error_kind): several spec-group encoders need it, so it lives
-// here rather than in any one group's file.
+// example cache.phase, trigger.kind, resp.error_kind, ping kind/outcome/refuse_reason, signal
+// event/kind/effect, plugin direction/phase): every spec-group encoder uses this one copy, so it lives
+// here rather than in any one group's file. The caller leaves the field absent for an empty v (E4:
+// absent is unknown).
 func enumOrOther(v string, allowed ...string) string {
 	for _, a := range allowed {
-		if v == a {
-			return v
-		}
-	}
-	return otherValue
-}
-
-// nameOr returns v if it is in list, else "other". Use it for host allowlists of names (plugins,
-// per-plugin reasons), which are declared through WithNames rather than fixed in the spec.
-func nameOr(v string, list []string) string {
-	for _, a := range list {
 		if v == a {
 			return v
 		}

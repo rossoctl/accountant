@@ -189,6 +189,22 @@ func TestCommonPrefixSectionMapping(t *testing.T) {
 	}
 }
 
+// TestBodyPosIndexRejectsIndexPastItsOwnSection checks that a breakpoint whose index is past the end
+// of its own section is rejected, even when the flat index it would compute still falls inside
+// b.Pos as a whole because a later section continues there. A body with one tools position and two
+// messages positions has len(b.Pos) == 3; {tools, 1} computes flat index 1, which is messages[0], not
+// a tools position, so it must be rejected rather than silently read as a tools position.
+func TestBodyPosIndexRejectsIndexPastItsOwnSection(t *testing.T) {
+	b := accountant.NewBody([][]byte{filled('t', 4)}, nil, [][]byte{filled('a', 4), filled('b', 4)})
+	if _, ok := bodyPosIndex(b, accountant.Position{Section: accountant.SectionTools, Index: 1}); ok {
+		t.Errorf("bodyPosIndex(tools, 1) = ok, want rejected (tools has only index 0)")
+	}
+	// The real messages position at the same flat index is still reachable through its own section.
+	if idx, ok := bodyPosIndex(b, accountant.Position{Section: accountant.SectionMessages, Index: 0}); !ok || idx != 1 {
+		t.Errorf("bodyPosIndex(messages, 0) = %d, %v, want 1, true", idx, ok)
+	}
+}
+
 // TestEncodeCommonPrefix checks the per-member attributes, and that a nil prefix emits nothing.
 func TestEncodeCommonPrefix(t *testing.T) {
 	if kv := encodeCommonPrefix("body.out", nil); len(kv) != 0 {

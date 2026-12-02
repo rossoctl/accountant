@@ -145,6 +145,24 @@ func TestEmitterPingTimestampIsPingTime(t *testing.T) {
 	}
 }
 
+// TestEmitterPingCarriesThreadParent checks that a ping with a parent thread emits thread.parent,
+// hashed the same way as a request's: Emitter.Ping previously built the identity thread with no
+// Parent at all, so a subagent's ping was indistinguishable in parentage from a top-level thread's.
+func TestEmitterPingCarriesThreadParent(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l)
+
+	e.Ping(Ping{
+		Ping:           accountant.Ping{Session: "s1", ThreadID: "sub-1"},
+		ParentThreadID: "main",
+	})
+
+	rec := l.records[0]
+	if got, ok := stringAttr(rec, "thread.parent"); !ok || got != "main" {
+		t.Errorf("thread.parent = %q, %v, want %q, true", got, ok, "main")
+	}
+}
+
 // TestEmitterRequestDeniedSkipsBodyOutAndThreadState checks §6.5/§6.6: a denied response (the request
 // did not go upstream) skips body.out, common_prefix and the per-thread state update.
 func TestEmitterRequestDeniedSkipsBodyOutAndThreadState(t *testing.T) {
