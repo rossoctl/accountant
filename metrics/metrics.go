@@ -100,6 +100,13 @@ type Sink struct {
 
 	interactionUSD metric.Float64Counter
 
+	// The cache.* family (docs/metrics/metrics.md). A host books into these with [Sink.ObserveMiss]
+	// and [Sink.CountTTLDowngrade]. A host that never calls them leaves them at zero, so they emit no
+	// series, and Observe is untouched.
+	cacheMisses        metric.Int64Counter
+	cacheMissCostUSD   metric.Float64Counter
+	cacheTTLDowngrades metric.Int64Counter
+
 	allowed map[string]bool // nil: accept the first maxComponents names
 	// seen is copy-on-write: the hot path reads it with no lock. mu serialises the add of a new name,
 	// at most maxComponents times in the life of the sink. Once seen is full, no call takes mu.
@@ -140,6 +147,9 @@ func New(m metric.Meter, p Pricer, opts ...Option) (*Sink, error) {
 	i64(&s.estimated, "llm.savings.estimated", "Requests whose figure is marked estimated.")
 	i64(&s.checkFailures, "llm.savings.check_failures", "Failed accountant checks.")
 	i64(&s.withheld, "llm.savings.withheld", "Requests whose savings the sink did not book, because the figure failed a gate, by reason.")
+	i64(&s.cacheMisses, "llm.cache.misses", "Requests that read nothing from the cache, by cause and model. The host detects the cause; the library counts it (ObserveMiss).")
+	f64(&s.cacheMissCostUSD, "llm.cache.miss_cost_usd", "Write-vs-read premium of cache-miss requests (accountant.MissCost), by cause and model. Only an api-billed request books it.")
+	i64(&s.cacheTTLDowngrades, "llm.cache.ttl_downgrades", "Requests that asked for the 1h cache tier and were billed at 5m (a host-detected downgrade), by model (CountTTLDowngrade).")
 	if err != nil {
 		return nil, err
 	}

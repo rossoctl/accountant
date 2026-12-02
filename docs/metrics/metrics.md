@@ -20,6 +20,9 @@ by id (R34, R45, R47, §5.2, §5.7). [The spec ids](#the-spec-ids) below state e
    sink falls back to the base `Pricer.Price(model, at, tier)`, which has no endpoint parameter, so
    `Observation.Endpoint` is dropped for that one call.
 3. Use `metrics.Multi` to give the same observation to several observers.
+4. For a cache miss, call `sink.ObserveMiss(cause, mode, in)`. For a TTL downgrade, call
+   `sink.CountTTLDowngrade(model)`. Both are additive: a host that never calls them books nothing. See
+   [The cache metrics](#the-cache-metrics).
 
 The hook lives in this module, not in the root. `Observer` is a one-method interface,
 `Observe(Observation)`, and `Sink` is the OpenTelemetry one. A host with another consumer, such as a
@@ -142,6 +145,50 @@ OTel names use dots. The collector converts them to Prometheus names (`llm_savin
 | `llm.savings.unpriced` | `reason` | Operations the library did not price: `Result.Unpriced`, as the library lists it. It does not move with the billing mode. The extra entries of `Figure.Unpriced` (an effect of an unknown kind, a call on an op that is not a spend) are not counted here: they are host-side findings, and only a money request has them. |
 | `llm.savings.check_failures` | `check` | Failed library checks. |
 | `llm.savings.estimated` | none | Requests with an estimated figure. |
+
+The `cache.*` family is a separate set, booked by the two hooks below, not by `Observe`:
+
+| Counter | Labels | Meaning |
+|---|---|---|
+| `llm.cache.misses` | `cause`, `model` | Requests that read nothing from the cache. One per `ObserveMiss`. |
+| `llm.cache.miss_cost_usd` | `cause`, `model` | The write-vs-read premium of a miss (`accountant.MissCost`). Only an `api`-billed miss books it. |
+| `llm.cache.ttl_downgrades` | `model` | Requests that asked for the 1h tier and were billed at 5m. One per `CountTTLDowngrade`. |
+
+## The cache metrics
+
+A host books two cache facts the savings set does not hold: a cache miss and a TTL downgrade. The
+instruments are created with the savings set in `New`, so a host builds one `Sink` for all of them. A
+host that never calls the two hooks leaves the `cache.*` counters at zero, and they emit no series.
+
+### A cache miss — `ObserveMiss(cause, mode, in)`
+
+A miss is a request that read nothing from the cache.
+
+- `cause` is an **opaque string** the host supplies for the `cause` label. The library names no cause
+  and reads no host state. **Why the detection stays host-specific:** the cause is read from the host's
+  own request state (its thread record, its phase, its own operation names), and two hosts source it
+  differently. context-guru has its own cause set (`prefix_change`, `compaction_after_rewrite`,
+  `bypass_flip`) that Cortex cannot see, so the cause set is duplicated across hosts, not the detection.
+  Keep the set small: `cause` is a label, and §5.7 budgets the series of one machine.
+- `mode` is `Meta.Billing.Mode`. Money follows it (design §7.1), the same gate `Observe` applies: the
+  count always books; a non-`api` mode books no `miss_cost_usd`.
+- `in` is an `accountant.MissInput`. The library prices the premium with `accountant.MissCost(in,
+  pricer)`: the rewritten prefix at the write rate minus the read rate, never negative, with the host's
+  own `Pricer`. So a host never prices a miss itself (R47). The host fills `in`: `Prefix` is the
+  rewritten prefix, `OneHour` or the `HeadTokens`/`HeadAlive` split gives its tier, and `PromptTokens`
+  and `Endpoint` pick the rate. Those facts depend on the host's cache state (whether a 1h head still
+  lives), which is why the host builds `in` and the library only prices it.
+- `MissCost`'s `estimated` return is not booked: the `cache.*` family has no estimated-cost counter.
+
+### A TTL downgrade — `CountTTLDowngrade(model)`
+
+A downgrade is a request that asked for the 1h cache tier and was billed at 5m. The hook adds 1 to
+`llm.cache.ttl_downgrades`, labeled by `model`.
+
+**Why the detection stays host-specific:** whether a request was downgraded depends on the host's own
+cache state — its `record.TierStore` and billed-lifetime rule (`accountant/host/doc.go`), which that
+doc already keeps host-side. The library only counts the fact the host reports. (context-guru has no
+such metric today; the hook is net-new observability for it.)
 
 ## The net saving
 
