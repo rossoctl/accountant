@@ -408,6 +408,19 @@ are context-guru issues.
 | A panic before the forward | `drop` the open record. | A record that never ends must not stay in memory. | `proxy/proxy.go` (`accDrop`) |
 | A panic in `Compute` or in ping pricing | Recover, log, book no figure. The fallback reason is `no_result`; the log names `compute_panicked`. | The keeper runs pings in its own goroutine, so a panic would end the process (#918). | `proxy/accountant_savings.go` (`computeSafe`), `proxy/accountant_ping.go` |
 
+`host/skip` (accountant#150) now holds the shared structural rows of this table: `skip.Reason` over
+`skip.Input` returns `no_record`, `server_held_history`, `rejected_status`, `deferral_unplaced` or
+`upstream_rounds=N`, in this order; `skip.Rejected` is the status rule; `skip.ServerHeldHistory` reads
+the body. Two rows stay with the host, by one decision each:
+
+- **No usage (`no_usage`).** Not in `skip.Reason`. Whether the usage is priceable is a separate axis
+  (W6.5 gate 1, `unpriced`), and the two hosts order it differently against the structural reasons:
+  context-guru labels a rejected request with no usage `no_usage`; Cortex keeps it `rejected_status`
+  and checks the usage only after `skip.Reason` passes. So each host runs its own usage check around
+  the shared answer.
+- **`compute_panicked`.** Not in `skip.Input`. A library panic is the result of the `Compute` call,
+  caught by the host's own recover wrapper, not a fact known before the call.
+
 ### W6.2 When the calls run
 
 1. **Before the pipeline**, the proxy keeps the client body. The session is known only after the
