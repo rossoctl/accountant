@@ -56,20 +56,27 @@ func TestFor_Unknown(t *testing.T) {
 // undocumented, unproven retention (LifetimeUnknown).
 func TestFor_OpenAI(t *testing.T) {
 	cases := []struct {
-		name         string
-		model        string
-		wantLifetime accountant.LifetimeKind
-		wantTTL      time.Duration
+		name          string
+		model         string
+		allMarksAsk1h bool
+		wantLifetime  accountant.LifetimeKind
+		wantTTL       time.Duration
 	}{
-		{"gpt-5.6, documented 30-minute minimum", "gpt-5.6", accountant.LifetimeMinimum, 30 * time.Minute},
-		{"gpt-5.6 with a routing prefix", "azure/gpt-5.6-luna", accountant.LifetimeMinimum, 30 * time.Minute},
-		{"gpt-6, also covered by the 5.6+ gate", "gpt-6", accountant.LifetimeMinimum, 30 * time.Minute},
-		{"gpt-5, older than the gate", "gpt-5", accountant.LifetimeUnknown, 5 * time.Minute},
-		{"an unknown model name", "mystery-model", accountant.LifetimeUnknown, 5 * time.Minute},
+		{"gpt-5.6, documented 30-minute minimum", "gpt-5.6", false, accountant.LifetimeMinimum, 30 * time.Minute},
+		{"gpt-5.6 with a routing prefix", "azure/gpt-5.6-luna", false, accountant.LifetimeMinimum, 30 * time.Minute},
+		{"gpt-6, also covered by the 5.6+ gate", "gpt-6", false, accountant.LifetimeMinimum, 30 * time.Minute},
+		{"gpt-5, older than the gate", "gpt-5", false, accountant.LifetimeUnknown, 5 * time.Minute},
+		{"an unknown model name", "mystery-model", false, accountant.LifetimeUnknown, 5 * time.Minute},
+		// The OpenAI row ignores allMarksAsk1h: a gateway can put cache_control marks on a Chat or
+		// Responses body (wire.AllMarksAsk1h's own gateway caveat), but OpenAI's wire has no
+		// breakpoints of its own, so a mark there changes nothing here. These two cases pin that a
+		// later edit cannot make the OpenAI row silently start honouring the flag.
+		{"gpt-5.6, every mark asks 1h, still the 30-minute minimum", "gpt-5.6", true, accountant.LifetimeMinimum, 30 * time.Minute},
+		{"gpt-5.5, every mark asks 1h, still unknown", "gpt-5.5", true, accountant.LifetimeUnknown, 5 * time.Minute},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := For(OpenAI, c.model, false)
+			got := For(OpenAI, c.model, c.allMarksAsk1h)
 			if got.Lifetime != c.wantLifetime {
 				t.Errorf("Lifetime = %v, want %v", got.Lifetime, c.wantLifetime)
 			}

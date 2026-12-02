@@ -544,13 +544,15 @@ How the proxy books what passes:
   `LifetimeMinimum` when it knows the provider. The provider-to-lifetime table itself (Anthropic's two
   tiers, OpenAI's GPT-5.6+ minimum) now also lives in `host/providerfacts` (`For`, accountant#150): a
   plain, bifrost-free copy with the same rows, so a new host can call it directly. Neither host has
-  switched to it yet; `apply.CacheLifetime` and `core/accounting/facts` each still carry their own copy,
-  checked against it by its own tests (`accrec.EntryFacts` and `facts.For` agree with it on every case
-  tried, including the OpenAI-unknown row: `apply.CacheLifetime` alone returns a bare `0` duration there,
-  but `accrec.EntryFacts`'s switch has no case for `CacheLifetimeUnknown`, so the proxy's real
-  `EntryFacts.TTL` stays at its 5m starting value regardless -- the two hosts do not actually disagree,
-  only a lower-level helper's unused return value does). With `LifetimeExact`, `TTL` is 1h only when every
-  breakpoint asks for 1h. When the usage shows that a 1h ask was billed as
+  switched to it yet. `apply.CacheLifetime` and `core/accounting/facts` each still carry their own copy.
+  They were checked against `host/providerfacts.For` once, during accountant#150's own PR: 3,048
+  composed cases, through `accrec.EntryFacts` and `facts.For` (not the lower-level helpers), all agreed.
+  No test in this repo keeps them in agreement; a future edit to one copy can still drift from the
+  others. One of those 3,048 checks looked like a disagreement and was not: `apply.CacheLifetime` alone
+  returns a bare `0` duration for the OpenAI-unknown row, but its caller `accrec.EntryFacts` has no
+  switch case for that row, so the proxy's real `EntryFacts.TTL` keeps its 5m starting value regardless.
+  With `LifetimeExact`, `TTL` is 1h only when every breakpoint asks for 1h. When the usage shows that a
+  1h ask was billed as
   5m, the proxy calls `LowerTTL(5m)` before `Compute` (#919). A store of at most 8192 entries remembers
   each thread's billed tier (#1078). The rule is `accountant.HeadLifetimeOneHour` (added for cortex#2259;
   `accrec.BilledTTL` calls it too, as `keepalive.HeadLifetimeOneHour` before the move):
