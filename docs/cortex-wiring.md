@@ -541,8 +541,16 @@ How the proxy books what passes:
   threads of the session, inside the TTL and not later than this request.
 - **Billed lifetime** (`proxy/accountant_wire.go`, `proxy/accountant_tier.go`). `EntryFacts` starts as
   `TTL` 5m and `LifetimeUnknown`. `apply.CacheLifetime` (the cold gate's rule) sets `LifetimeExact` or
-  `LifetimeMinimum` when it knows the provider. With `LifetimeExact`, `TTL` is 1h only when every breakpoint
-  asks for 1h. When the usage shows that a 1h ask was billed as
+  `LifetimeMinimum` when it knows the provider. The provider-to-lifetime table itself (Anthropic's two
+  tiers, OpenAI's GPT-5.6+ minimum) now also lives in `host/providerfacts` (`For`, accountant#150): a
+  plain, bifrost-free copy with the same rows, so a new host can call it directly. Neither host has
+  switched to it yet; `apply.CacheLifetime` and `core/accounting/facts` each still carry their own copy,
+  checked against it by its own tests (`accrec.EntryFacts` and `facts.For` agree with it on every case
+  tried, including the OpenAI-unknown row: `apply.CacheLifetime` alone returns a bare `0` duration there,
+  but `accrec.EntryFacts`'s switch has no case for `CacheLifetimeUnknown`, so the proxy's real
+  `EntryFacts.TTL` stays at its 5m starting value regardless -- the two hosts do not actually disagree,
+  only a lower-level helper's unused return value does). With `LifetimeExact`, `TTL` is 1h only when every
+  breakpoint asks for 1h. When the usage shows that a 1h ask was billed as
   5m, the proxy calls `LowerTTL(5m)` before `Compute` (#919). A store of at most 8192 entries remembers
   each thread's billed tier (#1078). The rule is `accountant.HeadLifetimeOneHour` (added for cortex#2259;
   `accrec.BilledTTL` calls it too, as `keepalive.HeadLifetimeOneHour` before the move):
