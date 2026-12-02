@@ -39,14 +39,8 @@ type Producer struct {
 // characters, kind must not be empty, and version and engineVersion (when given) must match the
 // client.version format (§6.3). RunID is set to a new random id.
 func NewProducer(id, kind, version string) (Producer, error) {
-	if !producerIDPattern.MatchString(id) {
-		return Producer{}, fmt.Errorf("events: producer id %q does not match %s", id, producerIDPattern)
-	}
-	if kind == "" {
-		return Producer{}, fmt.Errorf("events: producer kind must not be empty")
-	}
-	if !producerVersionPattern.MatchString(version) {
-		return Producer{}, fmt.Errorf("events: producer version %q does not match %s", version, producerVersionPattern)
+	if err := checkProducerFields(id, kind, version, ""); err != nil {
+		return Producer{}, err
 	}
 	runID, err := randomHex(16)
 	if err != nil {
@@ -55,18 +49,66 @@ func NewProducer(id, kind, version string) (Producer, error) {
 	return Producer{ID: id, Kind: kind, Version: version, RunID: runID}, nil
 }
 
+// checkProducer re-checks the formats of p, so a Producer built by hand cannot skip them
+// (docs/events/events.md §8).
+func checkProducer(p Producer) error {
+	if err := checkProducerFields(p.ID, p.Kind, p.Version, p.EngineVersion); err != nil {
+		return err
+	}
+	if p.RunID == "" {
+		return fmt.Errorf("events: producer run id must not be empty")
+	}
+	return nil
+}
+
+// checkProducerFields checks the formats NewProducer and checkProducer share: id, kind, version and,
+// when given, engineVersion. It leaves RunID to the caller, because NewProducer checks the others before
+// it makes one.
+func checkProducerFields(id, kind, version, engineVersion string) error {
+	if !validProducerID(id) {
+		return fmt.Errorf("events: producer id %q does not match %s", id, producerIDPattern)
+	}
+	if kind == "" {
+		return fmt.Errorf("events: producer kind must not be empty")
+	}
+	if !validProducerVersion(version) {
+		return fmt.Errorf("events: producer version %q does not match %s", version, producerVersionPattern)
+	}
+	if engineVersion != "" && !validProducerVersion(engineVersion) {
+		return fmt.Errorf("events: producer engine version %q does not match %s", engineVersion, producerVersionPattern)
+	}
+	return nil
+}
+
+func validProducerID(id string) bool     { return producerIDPattern.MatchString(id) }
+func validProducerVersion(v string) bool { return producerVersionPattern.MatchString(v) }
+
 // ResourceAttributes gives the §6.1 OTel resource attributes of p: the fields that do not change inside
 // one run, and so are sent once for each export batch rather than on every record. The host adds them to
 // the resource of the LoggerProvider it builds, before it calls New.
+//
+// ResourceAttributes checks the same formats New does (docs/events/events.md §8: "New and
+// ResourceAttributes check the formats again, so a Producer built by hand cannot skip them"), so a
+// Producer built by hand with a bad field never puts that field on the resource in clear. A field that
+// fails its check is left out, not sent as given (E4: absent is unknown).
 func ResourceAttributes(p Producer) []attribute.KeyValue {
-	attrs := []attribute.KeyValue{
-		attribute.String("service.instance.id", p.ID),
-		attribute.String("producer.run_id", p.RunID),
-		attribute.String("service.name", p.Kind),
-		attribute.String("service.version", p.Version),
-		attribute.String("producer.accountant.version", accountantVersion()),
+	var attrs []attribute.KeyValue
+	if validProducerID(p.ID) {
+		attrs = append(attrs, attribute.String("service.instance.id", p.ID))
 	}
-	if p.EngineVersion != "" {
+	if p.RunID != "" {
+		attrs = append(attrs, attribute.String("producer.run_id", p.RunID))
+	}
+	if p.Kind != "" {
+		attrs = append(attrs, attribute.String("service.name", p.Kind))
+	}
+	if validProducerVersion(p.Version) {
+		attrs = append(attrs, attribute.String("service.version", p.Version))
+	}
+	if v := accountantVersion(); v != "" {
+		attrs = append(attrs, attribute.String("producer.accountant.version", v))
+	}
+	if p.EngineVersion != "" && validProducerVersion(p.EngineVersion) {
 		attrs = append(attrs, attribute.String("cg.engine.version", p.EngineVersion))
 	}
 	return attrs

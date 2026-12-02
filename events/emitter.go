@@ -36,8 +36,9 @@ type Emitter struct {
 	statsInterval time.Duration
 	statsExtras   func() map[string]any
 
-	seq     atomic.Uint64
-	refused atomic.Uint64
+	seq          atomic.Uint64
+	refused      atomic.Uint64 // a validation rule in §7 failed (E7/E8); counted as a record
+	exportErrors atomic.Uint64 // the OTel export path failed, after a record was already emitted (§6.11: a count of errors, not of records)
 }
 
 // Option configures an Emitter at New.
@@ -96,6 +97,9 @@ func WithExtra(key string, t ExtraType) Option {
 // extras (docs/events/events.md §6.12.2).
 func WithStatsExtras(f func() map[string]any) Option {
 	return func(e *Emitter) error {
+		if f == nil {
+			return fmt.Errorf("events: stats extras function must not be nil")
+		}
 		e.statsExtras = f
 		return nil
 	}
@@ -126,27 +130,6 @@ func New(l log.Logger, h *Hasher, p Producer, opts ...Option) (*Emitter, error) 
 		}
 	}
 	return e, nil
-}
-
-// checkProducer re-checks the formats of p, so a Producer built by hand cannot skip them
-// (docs/events/events.md §8).
-func checkProducer(p Producer) error {
-	if !producerIDPattern.MatchString(p.ID) {
-		return fmt.Errorf("events: producer id %q does not match %s", p.ID, producerIDPattern)
-	}
-	if p.Kind == "" {
-		return fmt.Errorf("events: producer kind must not be empty")
-	}
-	if !producerVersionPattern.MatchString(p.Version) {
-		return fmt.Errorf("events: producer version %q does not match %s", p.Version, producerVersionPattern)
-	}
-	if p.EngineVersion != "" && !producerVersionPattern.MatchString(p.EngineVersion) {
-		return fmt.Errorf("events: producer engine version %q does not match %s", p.EngineVersion, producerVersionPattern)
-	}
-	if p.RunID == "" {
-		return fmt.Errorf("events: producer run id must not be empty")
-	}
-	return nil
 }
 
 // nextSeq takes the next producer.seq, before validation (E7, docs/events/events.md §7): a refused event
@@ -183,6 +166,7 @@ func (e *Emitter) emit(eventName string, extra func(*log.Record)) {
 	rec.AddAttributes(
 		attribute.Int64("schema_version", schemaVersion),
 		attribute.String("event_id", id),
+		attribute.String("hash_key_id", e.hasher.HashKeyID()),
 		attribute.Int64("producer.seq", int64(seq)),
 	)
 	if extra != nil {
@@ -209,9 +193,10 @@ func (e *Emitter) Close() { e.emit(eventStats, nil) }
 
 // ExportErrorHandler gives an otel.ErrorHandler the host registers for the export path of the
 // LoggerProvider it built for this Emitter, so an export failure is observable the same way as any other
-// OTel error.
+// OTel error. It counts into exportErrors, not refused: an export failure happens after a record was
+// already emitted with a producer.seq, so it is an error, not a lost record (docs/events/events.md §6.11).
 func (e *Emitter) ExportErrorHandler() otel.ErrorHandler {
 	return otel.ErrorHandlerFunc(func(err error) {
-		e.refused.Add(1)
+		e.exportErrors.Add(1)
 	})
 }

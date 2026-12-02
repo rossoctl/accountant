@@ -9,7 +9,7 @@ type Request struct {
 	Meta                accountant.RequestMeta
 	Thread              accountant.Thread
 	Client              accountant.Body // body.in
-	Forward             accountant.Body // body.out
+	Forwarded           accountant.Body // body.out
 	ClientBP, ForwardBP []accountant.Breakpoint
 	Facts               accountant.EntryFacts
 

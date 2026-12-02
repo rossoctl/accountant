@@ -2,7 +2,7 @@ package events
 
 import "testing"
 
-func validProducerID() string { return "0123456789abcdef0123456789abcdef" }
+func testProducerID() string { return "0123456789abcdef0123456789abcdef" }
 
 func TestNewProducer(t *testing.T) {
 	tests := []struct {
@@ -12,14 +12,14 @@ func TestNewProducer(t *testing.T) {
 		version string
 		wantErr bool
 	}{
-		{"ok", validProducerID(), "context-guru-proxy", "1.2.3", false},
-		{"ok prerelease", validProducerID(), "cortex", "1.2.3-rc.1", false},
+		{"ok", testProducerID(), "context-guru-proxy", "1.2.3", false},
+		{"ok prerelease", testProducerID(), "cortex", "1.2.3-rc.1", false},
 		{"bad id not hex", "not-hex-not-hex-not-hex-not-hexxx", "cortex", "1.2.3", true},
 		{"bad id too short", "0123456789abcdef", "cortex", "1.2.3", true},
 		{"bad id uppercase", "0123456789ABCDEF0123456789ABCDEF", "cortex", "1.2.3", true},
-		{"empty kind", validProducerID(), "", "1.2.3", true},
-		{"bad version", validProducerID(), "cortex", "v1.2.3", true},
-		{"bad version two parts", validProducerID(), "cortex", "1.2", true},
+		{"empty kind", testProducerID(), "", "1.2.3", true},
+		{"bad version", testProducerID(), "cortex", "v1.2.3", true},
+		{"bad version two parts", testProducerID(), "cortex", "1.2", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -41,11 +41,11 @@ func TestNewProducer(t *testing.T) {
 }
 
 func TestNewProducerRunIDChangesEachCall(t *testing.T) {
-	p1, err := NewProducer(validProducerID(), "cortex", "1.2.3")
+	p1, err := NewProducer(testProducerID(), "cortex", "1.2.3")
 	if err != nil {
 		t.Fatalf("NewProducer: %v", err)
 	}
-	p2, err := NewProducer(validProducerID(), "cortex", "1.2.3")
+	p2, err := NewProducer(testProducerID(), "cortex", "1.2.3")
 	if err != nil {
 		t.Fatalf("NewProducer: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestNewProducerRunIDChangesEachCall(t *testing.T) {
 }
 
 func TestResourceAttributes(t *testing.T) {
-	p, err := NewProducer(validProducerID(), "cortex", "1.2.3")
+	p, err := NewProducer(testProducerID(), "cortex", "1.2.3")
 	if err != nil {
 		t.Fatalf("NewProducer: %v", err)
 	}
@@ -86,5 +86,28 @@ func TestResourceAttributes(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("ResourceAttributes did not send cg.engine.version with EngineVersion set")
+	}
+}
+
+func TestResourceAttributesDropsInvalidFields(t *testing.T) {
+	// A hand-built Producer can skip NewProducer's checks. ResourceAttributes must not send an
+	// invalid field in clear: it drops it instead (docs/events/events.md §8, E4).
+	p := Producer{ID: "not-hex", Kind: "cortex", Version: "not-a-version", RunID: "r1"}
+	attrs := ResourceAttributes(p)
+	got := map[string]bool{}
+	for _, a := range attrs {
+		got[string(a.Key)] = true
+	}
+	if got["service.instance.id"] {
+		t.Errorf("ResourceAttributes sent service.instance.id with a bad id")
+	}
+	if got["service.version"] {
+		t.Errorf("ResourceAttributes sent service.version with a bad version")
+	}
+	if !got["service.name"] {
+		t.Errorf("ResourceAttributes dropped a valid service.name")
+	}
+	if !got["producer.run_id"] {
+		t.Errorf("ResourceAttributes dropped a valid producer.run_id")
 	}
 }

@@ -86,3 +86,24 @@ jobs:
         run: go test ./...
       - name: Tidy
         run: go mod tidy -diff
+
+  # events is a nested module too (accountant#85): the structural event collection module, which may
+  # import the OpenTelemetry logs API. The root job above does not build it.
+  events:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: events
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: events/go.mod
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: Tidy
+        run: go mod tidy -diff

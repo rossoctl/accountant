@@ -24,7 +24,7 @@ func testEmitter(t *testing.T, logger log.Logger, opts ...Option) *Emitter {
 	if err != nil {
 		t.Fatalf("NewHasher: %v", err)
 	}
-	p, err := NewProducer(validProducerID(), "cortex", "1.2.3")
+	p, err := NewProducer(testProducerID(), "cortex", "1.2.3")
 	if err != nil {
 		t.Fatalf("NewProducer: %v", err)
 	}
@@ -47,12 +47,25 @@ func int64Attr(r log.Record, key string) int64 {
 	return got
 }
 
+// stringAttr gives the string value of the attribute key in r, and whether r has it.
+func stringAttr(r log.Record, key string) (string, bool) {
+	var got string
+	var ok bool
+	r.WalkAttributes(func(kv attribute.KeyValue) bool {
+		if string(kv.Key) == key {
+			got, ok = kv.Value.AsString(), true
+		}
+		return true
+	})
+	return got, ok
+}
+
 func TestNewRejectsInvalidInputs(t *testing.T) {
 	h, err := NewHasher(validKey(), "study1")
 	if err != nil {
 		t.Fatalf("NewHasher: %v", err)
 	}
-	p, err := NewProducer(validProducerID(), "cortex", "1.2.3")
+	p, err := NewProducer(testProducerID(), "cortex", "1.2.3")
 	if err != nil {
 		t.Fatalf("NewProducer: %v", err)
 	}
@@ -86,6 +99,11 @@ func TestEmitterRequestEmitsEnvelope(t *testing.T) {
 		if r.AttributesLen() == 0 {
 			t.Errorf("record %d: no attributes", i)
 		}
+		// hash_key_id is on every record (docs/events/events.md §6.1), so a researcher can tell
+		// which key made its hashes.
+		if got, ok := stringAttr(r, "hash_key_id"); !ok || got != "study1" {
+			t.Errorf("record %d: hash_key_id = %q, %v, want %q, true", i, got, ok, "study1")
+		}
 	}
 }
 
@@ -113,7 +131,7 @@ func TestEmitterSeqIncrementsAcrossEventKinds(t *testing.T) {
 
 func TestWithExtraRejectsBadKeyAndDuplicate(t *testing.T) {
 	h, _ := NewHasher(validKey(), "study1")
-	p, _ := NewProducer(validProducerID(), "cortex", "1.2.3")
+	p, _ := NewProducer(testProducerID(), "cortex", "1.2.3")
 	l := &recordingLogger{}
 
 	if _, err := New(l, h, p, WithExtra("Bad-Key", Int)); err == nil {
@@ -127,9 +145,33 @@ func TestWithExtraRejectsBadKeyAndDuplicate(t *testing.T) {
 	}
 }
 
+func TestWithStatsExtrasRejectsNil(t *testing.T) {
+	h, _ := NewHasher(validKey(), "study1")
+	p, _ := NewProducer(testProducerID(), "cortex", "1.2.3")
+	l := &recordingLogger{}
+
+	if _, err := New(l, h, p, WithStatsExtras(nil)); err == nil {
+		t.Errorf("WithStatsExtras(nil): want error")
+	}
+}
+
+func TestExportErrorHandlerCountsSeparatelyFromRefused(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l)
+
+	e.ExportErrorHandler().Handle(context.Canceled)
+
+	if got := e.refused.Load(); got != 0 {
+		t.Errorf("refused = %d, want 0: an export error is not a refused record", got)
+	}
+	if got := e.exportErrors.Load(); got != 1 {
+		t.Errorf("exportErrors = %d, want 1", got)
+	}
+}
+
 func TestWithNamesRejectsBadEnumValue(t *testing.T) {
 	h, _ := NewHasher(validKey(), "study1")
-	p, _ := NewProducer(validProducerID(), "cortex", "1.2.3")
+	p, _ := NewProducer(testProducerID(), "cortex", "1.2.3")
 	l := &recordingLogger{}
 
 	_, err := New(l, h, p, WithNames(Names{

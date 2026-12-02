@@ -14,6 +14,12 @@ operations in tokens per billing tier. See [README.md](README.md) and [docs/](do
   non-standard besides this repo's own root module; `host/boundary_test.go` fails on any other
   import. The "generic, no host concept" rule and the no-host-names rule apply to it exactly as to
   the root module -- see `docs/cortex-wiring.md` for what a host still keeps itself.
+- `events/` is a nested module, `github.com/rossoctl/accountant/events`, for structural event
+  collection (accountant#85): one OTel log record for each request and each keep-alive ping. It may
+  additionally import the OpenTelemetry logs API only -- `go.opentelemetry.io/otel`,
+  `go.opentelemetry.io/otel/log` and `go.opentelemetry.io/otel/attribute` -- never the OTel SDK,
+  nothing else non-standard besides this repo's own root module; `events/boundary_test.go` fails on
+  any other import. See `docs/events/events.md` for the schema.
 - **The accountant is generic.** It knows cache tiers, the concept of a rate (the host's `SizedPricer`, never a rate value), ratios, operations, pings, misses and
   requests. It has no concept of one host: not the sweep, not a keep-alive substitute, not a preset, not
   a host component name. A host reports plain facts, for example context-guru's
@@ -34,8 +40,8 @@ operations in tokens per billing tier. See [README.md](README.md) and [docs/](do
    - `gofmt -l .` (it must print nothing; always give it a path)
    - `go vet ./...`
    - `go test ./...`
-   If you changed `metrics/` or `host/`, run the same three from inside that directory too: each
-   is its own Go module, and `./...` from the repo root does not reach into it.
+   If you changed `metrics/`, `host/` or `events/`, run the same three from inside that directory
+   too: each is its own Go module, and `./...` from the repo root does not reach into it.
 3. If you changed a dependency or removed an import, run `go mod tidy -diff`. CI gates on it.
 4. If you changed `test/gen/gen_cases.py`, run `go generate ./test/cases`. CI fails when the JSON cases are
    out of date.

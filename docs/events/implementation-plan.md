@@ -31,6 +31,13 @@ the root module (R3, `boundary_test.go`). Precedent: `metrics/` already does thi
 - [ ] Per-thread state for `common_prefix` (bounded by `WithMaxThreads`), `producer.seq` counters,
       periodic `accountant.stats` emission. (seq counting is done; `common_prefix` state and the
       periodic — as opposed to close-time-only — stats snapshot are still open.)
+- [x] PR #160 review round 1 (both reviewers blocking): fixed `hash_key_id` missing from the envelope,
+      `ResourceAttributes` not re-checking formats (now drops an invalid field, E4), `events/`'s own
+      boundary test (otel API only, never the SDK), `host/boundary_test.go` missing `events` in
+      `excludedNested`, CI/release jobs and tags for `events/`, `RELEASING.md`/`README.md`/`CLAUDE.md`
+      not mentioning `events/`, `ExportErrorHandler` sharing the `refused` counter with E7/E8 (now a
+      separate `exportErrors` counter), `WithStatsExtras(nil)` accepted, `Request.Forward` renamed to
+      `Forwarded` to match §8.
 - [ ] Field-encoding logic for every table in §6.1–§6.13, the §6.14 "fields not recorded" list, and the
       validation rules in §7 (E1 unknown enum → `other`, E3 filtering, E4 null vs zero, E7 seq-before-
       validation).
