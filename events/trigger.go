@@ -38,14 +38,15 @@ type TriggerFacts struct {
 // encodeTrigger encodes t into trigger.* attributes. trigger.kind and trigger.basis are always present
 // (an unlisted or empty value becomes "other", E1). The optional fields emit only when the host gave
 // them (E4), and trigger.tool_results_by emits only when non-empty, as one JSON-string attribute
-// (jsonStringAttr; the collector reads the tool-key map one level later, §9.1).
-func encodeTrigger(t TriggerFacts) []attribute.KeyValue {
+// (jsonStringAttr; the collector reads the tool-key map one level later, §9.1), keyed by tool key
+// (§6.5.2, resolved against decls) rather than the host's raw tool names.
+func (e *Emitter) encodeTrigger(t TriggerFacts, decls []ToolDecl) []attribute.KeyValue {
 	kv := []attribute.KeyValue{
 		attribute.String("trigger.kind", enumOrOther(t.Kind, triggerKinds...)),
 		attribute.String("trigger.basis", enumOrOther(t.Basis, triggerBases...)),
 	}
 	if len(t.ToolResultsBy) > 0 {
-		if a, ok := jsonStringAttr("trigger.tool_results_by", t.ToolResultsBy); ok {
+		if a, ok := jsonStringAttr("trigger.tool_results_by", e.toolKeyMap(t.ToolResultsBy, decls)); ok {
 			kv = append(kv, a)
 		}
 	}

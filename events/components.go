@@ -61,11 +61,18 @@ func (e *Emitter) componentMap(c ComponentFact) map[string]any {
 		m["duration_ms"] = *c.DurationMs
 	}
 	if len(c.Gates) > 0 {
+		// gates keys are a map enum -> int with no closed list (docs/events/events.md §6.9.2); E1 still
+		// applies, so a key is kept only when it matches the enum-value format (extraKeyPattern), and
+		// dropped otherwise rather than forwarded as an arbitrary host string.
 		gates := make(map[string]any, len(c.Gates))
 		for k, v := range c.Gates {
-			gates[k] = v
+			if extraKeyPattern.MatchString(k) {
+				gates[k] = v
+			}
 		}
-		m["gates"] = gates
+		if len(gates) > 0 {
+			m["gates"] = gates
+		}
 	}
 	return m
 }

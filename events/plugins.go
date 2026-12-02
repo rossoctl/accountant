@@ -35,11 +35,12 @@ type PluginFact struct {
 //
 // Judgment call on `action` (docs/events/events.md §6.9.4 row): the spec row is
 // "`action` | enum | `Invocation.Action`, including `deny`." It names the type "enum" but gives no
-// closed list, and marks the value host-reported. So there is no list to validate against and no basis
-// to fall back to "other". This encoder keeps a non-empty Action verbatim. E1 still holds, because an
-// action is a short host-chosen verb (allow, deny, rewrite, ...), not a host or client identifier. If a
-// deployment later wants this tightened, it declares a list (for example Names.Enums["plugins.action"])
-// and this encoder validates against it, the same way reason is validated now.
+// closed list, and marks the value host-reported. There is no list to validate against and no basis to
+// fall back to "other", but E1 still holds: action is kept only when it matches the enum-value format
+// (extraKeyPattern, the same format a declared Names.Enums value must match), and dropped otherwise,
+// so an arbitrary host string never reaches the collector. If a deployment later wants this tightened
+// to a closed list, it declares one (for example Names.Enums["plugins.action"]) and this encoder
+// validates against it, the same way reason is validated now.
 func encodePlugins(plugins []PluginFact, names Names) []attribute.KeyValue {
 	if len(plugins) == 0 {
 		return nil
@@ -54,8 +55,8 @@ func encodePlugins(plugins []PluginFact, names Names) []attribute.KeyValue {
 			"shadow":    p.Shadow,
 			"late":      p.Late,
 		}
-		if p.Action != "" {
-			m["action"] = p.Action // host-reported, kept verbatim (see doc above)
+		if p.Action != "" && extraKeyPattern.MatchString(p.Action) {
+			m["action"] = p.Action // host-reported, format-checked, no closed list (see doc above)
 		}
 		if p.Reason != "" {
 			// The reason enum is keyed by the host's real plugin name, so an unallowlisted plugin (whose

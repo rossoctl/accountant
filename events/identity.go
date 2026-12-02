@@ -214,9 +214,11 @@ func (e *Emitter) appendHash(rec *log.Record, key, kind, value string) {
 }
 
 // threadID gives thread.id / thread.parent (§6.2): the literal "main", or id_hash("thread", id). The
-// literal "main" is the one identity value that is not a hash (§6.2).
+// literal "main" is the one identity value that is not a hash (§6.2). "" is the primary thread
+// (accountant.Thread.ID's own doc: `"main" for the primary thread`; PingWindowID applies the same
+// rule), so it normalizes to "main" too, the same as a request or a ping that already spells it out.
 func (e *Emitter) threadID(id string) string {
-	if id == "main" {
+	if id == "" || id == "main" {
 		return "main"
 	}
 	return e.hasher.idHash("thread", id)

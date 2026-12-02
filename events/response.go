@@ -32,9 +32,6 @@ var (
 // Status is plain int in the spec table: the host always reports it. The other fields are optional
 // (int?, enum?, bool?): a nil pointer means the host did not report the value, so the module writes
 // no attribute for it (E4: absent is unknown).
-//
-// resp.tool_use_by (H→M, a tool-key map, §6.5.2) is not here: it belongs to the Tools group's
-// tool-key-map encoding, not to this scalar Response group.
 type ResponseFacts struct {
 	// Status is resp.status: the status sent to the client. Always reported.
 	Status int
@@ -49,14 +46,19 @@ type ResponseFacts struct {
 	BlkText *int
 	// BlkThinking is resp.blk.thinking: output thinking blocks. Optional.
 	BlkThinking *int
+	// ToolUseBy is resp.tool_use_by (H→M, §6.5.2): the tool calls of the response, by raw tool name.
+	// The module resolves each key to its tool key before it emits (encodeResponse's decls parameter).
+	// Empty when the response made no tool call.
+	ToolUseBy map[string]int
 	// SSEBuffered is resp.sse_buffered: the host buffered the stream before it sent it. Optional.
 	SSEBuffered *bool
 }
 
 // encodeResponse appends the §6.6 Response attributes of host to rec (docs/events/events.md §6.6).
 // It applies to the accountant.request event only. It writes Status always, each optional scalar
-// only when its pointer is non-nil, and each optional enum normalized to its allowlist (E1).
-func (e *Emitter) encodeResponse(rec *log.Record, host ResponseFacts) {
+// only when its pointer is non-nil, and each optional enum normalized to its allowlist (E1). decls is
+// the request's tools.decl entries, used to resolve resp.tool_use_by's keys to tool keys (§6.5.2).
+func (e *Emitter) encodeResponse(rec *log.Record, host ResponseFacts, decls []ToolDecl) {
 	attrs := []attribute.KeyValue{
 		attribute.Int64("resp.status", int64(host.Status)),
 	}
@@ -74,6 +76,11 @@ func (e *Emitter) encodeResponse(rec *log.Record, host ResponseFacts) {
 	}
 	if host.BlkThinking != nil {
 		attrs = append(attrs, attribute.Int64("resp.blk.thinking", int64(*host.BlkThinking)))
+	}
+	if len(host.ToolUseBy) > 0 {
+		if a, ok := jsonStringAttr("resp.tool_use_by", e.toolKeyMap(host.ToolUseBy, decls)); ok {
+			attrs = append(attrs, a)
+		}
 	}
 	if host.SSEBuffered != nil {
 		attrs = append(attrs, attribute.Bool("resp.sse_buffered", *host.SSEBuffered))

@@ -158,6 +158,44 @@ func TestEncodeCacheAcctActiveOpsZeroIsReal(t *testing.T) {
 	}
 }
 
+// TestEncodeCacheAcctStorageTokensZeroIsReal checks E4: acct.storage_tokens is Source A, always
+// computed by Compute, so 0 is a real 0 and the attribute is always present when res != nil, the same
+// as acct.active_ops.
+func TestEncodeCacheAcctStorageTokensZeroIsReal(t *testing.T) {
+	res := &accountant.Result{Phase: accountant.PhaseHot, StorageTokens: 0}
+	kvs := encodeCacheAcct(nil, testHasher(t), res, accountant.EntryFacts{}, CacheHostFacts{}, Names{})
+	if got := kvInt(t, kvs, "acct.storage_tokens"); got != 0 {
+		t.Errorf("acct.storage_tokens = %d, want 0 (present)", got)
+	}
+}
+
+// TestEncodeCacheAcctInteractionAlwaysPresent checks that acct.interaction and
+// acct.interaction_caused are always written when Compute ran, every tier included, the same
+// convention as tierMap.
+func TestEncodeCacheAcctInteractionAlwaysPresent(t *testing.T) {
+	res := &accountant.Result{Phase: accountant.PhaseHot, Interaction: accountant.TierTokens{Input: 3}}
+	kvs := encodeCacheAcct(nil, testHasher(t), res, accountant.EntryFacts{}, CacheHostFacts{}, Names{})
+	var m map[string]int
+	if err := unmarshalString(kvString(t, kvs, "acct.interaction"), &m); err != nil {
+		t.Fatalf("unmarshal acct.interaction: %v", err)
+	}
+	if m["input"] != 3 {
+		t.Errorf("acct.interaction.input = %v, want 3", m["input"])
+	}
+	if _, ok := m["cache_write_5m"]; !ok {
+		t.Errorf("acct.interaction.cache_write_5m absent, want present (zero is a real value)")
+	}
+	// acct.interaction_caused is absent-checked by kvString itself (fatals if missing): a rescued
+	// request still has a defined, all-zero, value on every tier (see the type's own doc).
+	var mc map[string]int
+	if err := unmarshalString(kvString(t, kvs, "acct.interaction_caused"), &mc); err != nil {
+		t.Fatalf("unmarshal acct.interaction_caused: %v", err)
+	}
+	if mc["input"] != 0 {
+		t.Errorf("acct.interaction_caused.input = %v, want 0", mc["input"])
+	}
+}
+
 func TestEncodeCacheAcctEffectsAllFieldsAndTierMaps(t *testing.T) {
 	h := testHasher(t)
 	res := &accountant.Result{

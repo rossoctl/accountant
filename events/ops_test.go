@@ -181,6 +181,72 @@ func TestEncodeOpsChangeHashAndMarkerBytes(t *testing.T) {
 	}
 }
 
+// TestEncodeOpsSavedCausedAlwaysWriteEveryTier checks E4: saved and caused are Source A (the library
+// always computes all four tiers), so every tier is always written, including a real zero, the same
+// convention as cache.effects (cacheacct.go's tierMap).
+func TestEncodeOpsSavedCausedAlwaysWriteEveryTier(t *testing.T) {
+	e := namedEmitter(t)
+	ops := []accountant.PricedOp{{OpID: "op1", Kind: accountant.KindRewrite,
+		Saved:  accountant.TierTokens{Input: 5},
+		Caused: accountant.TierTokens{}, // all zero
+	}}
+	list := decodeList(t, e.encodeOps(ops, nil, OpsHostFacts{}), "acct.ops")
+	saved, ok := list[0]["saved"].(map[string]any)
+	if !ok {
+		t.Fatalf("saved absent, want a tier map")
+	}
+	for _, key := range []string{"input", "cache_write_5m", "cache_write_1h", "cache_read"} {
+		if _, ok := saved[key]; !ok {
+			t.Errorf("saved.%s absent, want present (zero is a real value)", key)
+		}
+	}
+	caused, ok := list[0]["caused"].(map[string]any)
+	if !ok {
+		t.Fatalf("caused absent, want a tier map (all-zero is still a real value)")
+	}
+	if caused["cache_write_5m"] != float64(0) {
+		t.Errorf("caused.cache_write_5m = %v, want 0", caused["cache_write_5m"])
+	}
+}
+
+// TestEncodeOpsCallAbsentWhenNothingToReport checks E4/E6: a spend op with no model call and no host
+// CallFacts reports no call map at all, rather than a map of fabricated "other"/zero values.
+func TestEncodeOpsCallAbsentWhenNothingToReport(t *testing.T) {
+	e := namedEmitter(t)
+	ops := []accountant.PricedOp{{OpID: "s1", Kind: accountant.KindSpend}}
+	list := decodeList(t, e.encodeOps(ops, nil, OpsHostFacts{}), "acct.ops")
+	if _, ok := list[0]["call"]; ok {
+		t.Errorf("call = %v, want absent (nothing to report)", list[0]["call"])
+	}
+}
+
+// TestEncodeOpsCallModelFormatCheck checks E1: call.model is checked against the §6.3 model-id format,
+// the same as model.requested/model.sent, instead of sent verbatim.
+func TestEncodeOpsCallModelFormatCheck(t *testing.T) {
+	e := namedEmitter(t)
+	ops := []accountant.PricedOp{{OpID: "s1", Kind: accountant.KindSpend,
+		Call: &accountant.ModelCall{Model: "a model a user typed, not a catalogue id"}}}
+	list := decodeList(t, e.encodeOps(ops, nil, OpsHostFacts{}), "acct.ops")
+	call := list[0]["call"].(map[string]any)
+	if call["model"] != "other" {
+		t.Errorf("call.model = %v, want other (fails the model-id format)", call["model"])
+	}
+}
+
+// TestEncodeOpsCallComponentPurposeAbsentWhenEmpty checks E4: component and purpose are optional H
+// fields, absent (not "other") when the host gave nothing.
+func TestEncodeOpsCallComponentPurposeAbsentWhenEmpty(t *testing.T) {
+	e := namedEmitter(t)
+	ops := []accountant.PricedOp{{OpID: "s1", Kind: accountant.KindSpend, Call: &accountant.ModelCall{Model: "m"}}}
+	list := decodeList(t, e.encodeOps(ops, nil, OpsHostFacts{}), "acct.ops")
+	call := list[0]["call"].(map[string]any)
+	for _, k := range []string{"component", "purpose"} {
+		if _, ok := call[k]; ok {
+			t.Errorf("call.%s = %v, want absent (host gave nothing)", k, call[k])
+		}
+	}
+}
+
 func TestEncodeOpsRepeatedIDMatchesNothing(t *testing.T) {
 	e := namedEmitter(t)
 	inputs := []accountant.Operation{

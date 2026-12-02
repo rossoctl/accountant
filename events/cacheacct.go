@@ -49,6 +49,29 @@ func tierMap(t accountant.TierTokens) tierMapJSON {
 	return tierMapJSON{Input: t.Input, CacheWrite5m: t.CacheWrite5m, CacheWrite1h: t.CacheWrite1h, CacheRead: t.CacheRead}
 }
 
+// callUsageTierMapJSON is a tier map plus output, as it appears inside a JSON-encoded call/ping tokens
+// attribute (docs/events/events.md §6.9 call.tokens, §6.10 cg.ping.tokens). Like tierMapJSON, the
+// library always computes every member (Source A), so every member is always written.
+type callUsageTierMapJSON struct {
+	Input        int `json:"input"`
+	CacheWrite5m int `json:"cache_write_5m"`
+	CacheWrite1h int `json:"cache_write_1h"`
+	CacheRead    int `json:"cache_read"`
+	Output       int `json:"output"`
+}
+
+// callUsageTierMap builds a callUsageTierMapJSON from a CallUsage. The 5-minute write is CacheWrite
+// minus its 1-hour part, the same split the accountant books.
+func callUsageTierMap(u accountant.CallUsage) callUsageTierMapJSON {
+	return callUsageTierMapJSON{
+		Input:        u.Input,
+		CacheWrite5m: u.CacheWrite - u.CacheWrite1h,
+		CacheWrite1h: u.CacheWrite1h,
+		CacheRead:    u.CacheRead,
+		Output:       u.Output,
+	}
+}
+
 // positionJSON is a {section, index} position inside a JSON-encoded list attribute.
 type positionJSON struct {
 	Section string `json:"section"`
@@ -192,9 +215,9 @@ func encodeCacheAcct(dst []attribute.KeyValue, h *Hasher, res *accountant.Result
 		dst = append(dst, attribute.String("acct.compaction",
 			enumOrOther(string(res.Compaction.Trigger), string(accountant.CompactionManual), string(accountant.CompactionAuto), string(accountant.CompactionUnknown))))
 	}
-	if res.StorageTokens > 0 {
-		dst = append(dst, attribute.Int("acct.storage_tokens", res.StorageTokens))
-	}
+	// acct.storage_tokens is Source A, always computed by Compute, so 0 is a real 0 (E4), the same as
+	// acct.active_ops below.
+	dst = append(dst, attribute.Int("acct.storage_tokens", res.StorageTokens))
 	// acct.active_ops and acct.oldest_op_turns count the thread state (0 is a real value). They are left
 	// absent for a result that does not read the thread state: end_request_missing (and a standalone
 	// result, which the host does not send as a request). The end_request_missing case is the one the

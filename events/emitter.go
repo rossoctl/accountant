@@ -42,6 +42,7 @@ type Emitter struct {
 	refused      atomic.Uint64 // a validation rule in §7 failed (E7/E8); counted as a record
 	exportErrors atomic.Uint64 // the OTel export path failed, after a record was already emitted (§6.11: a count of errors, not of records)
 	emitted      atomic.Uint64 // records handed to the OTel logger (§6.11 stats.emitted); counted in emit
+	extraDropped atomic.Uint64 // a §6.12 extra value dropped (undeclared key, type mismatch, not finite, over the per-event limit); §6.11 stats.extra_dropped
 
 	started time.Time // set in New; §6.11 stats.uptime_s
 
@@ -174,7 +175,13 @@ func newEventID() (string, error) {
 // emit builds the envelope of one record and hands it to the OTel logger (E5: no I/O, no lock held
 // across it). A panic while building the record is recovered and counted as refused (E8); the request
 // that caused it is not affected.
-func (e *Emitter) emit(eventName string, extra func(*log.Record)) {
+//
+// at is the wall time the event describes (§6): a request's t0, a ping's decision time, or the
+// snapshot/accept time for stats and signal, which the caller takes at call time (time.Now()).
+// ObservedTimestamp is always the time emit runs, which can be later: a request's own Timestamp is
+// t0, but Emitter.Request is called after the response finished, so the gap between the two is the
+// request's own duration.
+func (e *Emitter) emit(eventName string, at time.Time, extra func(*log.Record)) {
 	seq := e.nextSeq()
 	defer func() {
 		if r := recover(); r != nil {
@@ -188,7 +195,8 @@ func (e *Emitter) emit(eventName string, extra func(*log.Record)) {
 	}
 	var rec log.Record
 	rec.SetEventName(eventName)
-	rec.SetTimestamp(time.Now())
+	rec.SetTimestamp(at)
+	rec.SetObservedTimestamp(time.Now())
 	rec.AddAttributes(
 		attribute.Int64("schema_version", schemaVersion),
 		attribute.String("event_id", id),
@@ -205,12 +213,12 @@ func (e *Emitter) emit(eventName string, extra func(*log.Record)) {
 // Request emits one accountant.request event: the envelope (emit) plus every §6.2–§6.9.4 field this
 // module knows how to encode.
 func (e *Emitter) Request(r Request) {
-	e.emit(eventRequest, func(rec *log.Record) {
+	e.emit(eventRequest, r.Meta.At, func(rec *log.Record) {
 		e.encodeIdentity(rec, r.Meta.Session, r.Meta.RequestID, &r.Thread, r.Host.Identity)
 		e.encodeClientRoute(rec, r.Meta, r.Host.Route)
 		e.encodeConfigHash(rec, r.Host.ConfigJSON)
 		e.encodeTiming(rec, r.Host.Timing)
-		e.encodeResponse(rec, r.Host.Response)
+		e.encodeResponse(rec, r.Host.Response, r.Host.ToolDecls)
 		e.encodeLimits(rec, r.Host.Limits)
 
 		var attrs []attribute.KeyValue
@@ -230,10 +238,10 @@ func (e *Emitter) Request(r Request) {
 			key := threadKey(r.Meta.Session, r.Thread.ID)
 			prev := e.threads.get(key)
 			attrs = append(attrs, encodeCommonPrefix("body.out", commonPrefix(prev, r.Forwarded))...)
-			e.threads.put(key, &r.Forwarded)
+			e.threads.put(key, r.Forwarded)
 		}
 
-		attrs = append(attrs, encodeTrigger(r.Host.Trigger)...)
+		attrs = append(attrs, e.encodeTrigger(r.Host.Trigger, r.Host.ToolDecls)...)
 		attrs = append(attrs, e.encodeToolDecls(r.Host.ToolDecls, r.Host.ToolDeclsKnown)...)
 
 		attrs = encodeTokensCost(attrs, r.Usage, r.UsagePresent, r.Host.Cost, r.Meta.Billing.Mode == accountant.BillingAPI)
@@ -244,6 +252,7 @@ func (e *Emitter) Request(r Request) {
 		}
 		attrs = append(attrs, e.encodeCGEngine(r.Host.CG)...)
 		attrs = append(attrs, encodePlugins(r.Host.Plugins, e.names)...)
+		attrs = append(attrs, e.encodeExtraValues(r.Extra)...)
 
 		rec.AddAttributes(attrs...)
 	})
@@ -268,20 +277,22 @@ func (e *Emitter) encodeConfigHash(rec *log.Record, configJSON string) {
 // Ping emits one accountant.ping event: the envelope plus §6.2 identity (without request_hash and
 // thread.turn) and the §6.10 cg.ping.* fields.
 func (e *Emitter) Ping(p Ping) {
-	e.emit(eventPing, func(rec *log.Record) {
+	e.emit(eventPing, p.Ping.At, func(rec *log.Record) {
 		thread := &accountant.Thread{ID: p.Ping.ThreadID}
 		ident := p.Host.Identity
 		ident.ThreadTurn = nil // a ping carries no thread.turn (§6.2)
 		e.encodeIdentity(rec, p.Ping.Session, "", thread, ident)
 		e.encodeConfigHash(rec, p.Host.ConfigJSON)
 		rec.AddAttributes(e.encodePing(p.Window, p.Ping.Usage, p.Host.Fields)...)
+		rec.AddAttributes(e.encodeExtraValues(p.Extra)...)
 	})
 }
 
 // Signal emits one accountant.signal event: the envelope plus §6.2 identity (without request_hash and
-// thread.*) and the §6.13 signal.* fields.
+// thread.*) and the §6.13 signal.* fields. Timestamp is the accept time, which the host gives by
+// calling Signal synchronously as it accepts the signal, so time.Now() here is that time.
 func (e *Emitter) Signal(s Signal) {
-	e.emit(eventSignal, func(rec *log.Record) {
+	e.emit(eventSignal, time.Now(), func(rec *log.Record) {
 		e.encodeIdentity(rec, s.Session, "", nil, IdentityFacts{UserHash: s.User, TenantHash: s.Tenant})
 		rec.AddAttributes(encodeSignal(s)...)
 	})

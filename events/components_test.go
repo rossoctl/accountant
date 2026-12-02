@@ -59,3 +59,22 @@ func TestEncodeComponentsGates(t *testing.T) {
 		t.Errorf("first = %v, want true", list[0]["first"])
 	}
 }
+
+// TestEncodeComponentsGatesDropsMalformedKeys checks E1: a gates key with no closed list to check
+// against must still match the enum-value format, or it is dropped rather than forwarded.
+func TestEncodeComponentsGatesDropsMalformedKeys(t *testing.T) {
+	e := namedEmitter(t)
+	comps := []ComponentFact{{Name: "sweep", Action: "acted",
+		Gates: map[string]int{"warm": 1, "Not-A-Valid-Key!": 2}}}
+	list := decodeList(t, e.encodeComponents(comps), "cg.components")
+	gates, ok := list[0]["gates"].(map[string]any)
+	if !ok {
+		t.Fatalf("gates absent, want {warm:1}")
+	}
+	if _, bad := gates["Not-A-Valid-Key!"]; bad {
+		t.Errorf("gates kept a malformed key: %v", gates)
+	}
+	if gates["warm"] != float64(1) || len(gates) != 1 {
+		t.Errorf("gates = %v, want only warm:1", gates)
+	}
+}

@@ -1,6 +1,7 @@
 package events
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -18,14 +19,28 @@ func TestEncodeResponseAllFieldsPresent(t *testing.T) {
 		Bytes:       respPtr(4096),
 		BlkText:     respPtr(3),
 		BlkThinking: respPtr(1),
+		ToolUseBy:   map[string]int{"Read": 1},
 		SSEBuffered: respPtr(true),
 	}
 
 	var rec log.Record
-	e.encodeResponse(&rec, host)
+	e.encodeResponse(&rec, host, nil)
 
 	if got := int64Attr(rec, "resp.status"); got != 200 {
 		t.Errorf("resp.status = %d, want 200", got)
+	}
+	if a, ok := stringAttr(rec, "resp.tool_use_by"); ok {
+		var by map[string]int
+		if err := unmarshalString(a, &by); err != nil {
+			t.Fatalf("unmarshal resp.tool_use_by: %v", err)
+		}
+		// "Read" is not declared allowlisted in this test's Names, so it resolves to a hashed tool key,
+		// not the raw name (E1, anti-goal 1): see TestEncodeResponseToolUseByHashesUnallowlistedNames.
+		if _, ok := by["Read"]; ok {
+			t.Errorf("resp.tool_use_by leaked the raw tool name %q", "Read")
+		}
+	} else {
+		t.Errorf("resp.tool_use_by missing")
 	}
 	if got, ok := stringAttr(rec, "resp.error_kind"); !ok || got != "upstream_timeout" {
 		t.Errorf("resp.error_kind = %q, %v, want upstream_timeout, true", got, ok)
@@ -54,14 +69,14 @@ func TestEncodeResponseOptionalFieldsAbsent(t *testing.T) {
 	host := ResponseFacts{Status: 503}
 
 	var rec log.Record
-	e.encodeResponse(&rec, host)
+	e.encodeResponse(&rec, host, nil)
 
 	if !hasAttr(rec, "resp.status") {
 		t.Fatalf("resp.status missing")
 	}
 	optional := []string{
 		"resp.error_kind", "resp.stop_reason", "resp.bytes", "resp.blk.text",
-		"resp.blk.thinking", "resp.sse_buffered",
+		"resp.blk.thinking", "resp.tool_use_by", "resp.sse_buffered",
 	}
 	for _, key := range optional {
 		if hasAttr(rec, key) {
@@ -82,13 +97,46 @@ func TestEncodeResponseEnumFallbackToOther(t *testing.T) {
 	}
 
 	var rec log.Record
-	e.encodeResponse(&rec, host)
+	e.encodeResponse(&rec, host, nil)
 
 	if got, ok := stringAttr(rec, "resp.error_kind"); !ok || got != "other" {
 		t.Errorf("resp.error_kind = %q, %v, want other, true", got, ok)
 	}
 	if got, ok := stringAttr(rec, "resp.stop_reason"); !ok || got != "other" {
 		t.Errorf("resp.stop_reason = %q, %v, want other, true", got, ok)
+	}
+}
+
+// TestEncodeResponseToolUseByHashesUnallowlistedNames checks that resp.tool_use_by, like
+// trigger.tool_results_by, never sends a raw tool name outside Names.BuiltinTools in clear (E1,
+// anti-goal 1, §6.5.2).
+func TestEncodeResponseToolUseByHashesUnallowlistedNames(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l, WithNames(Names{BuiltinTools: []string{"Bash"}}))
+
+	host := ResponseFacts{Status: 200, ToolUseBy: map[string]int{"Bash": 1, "mcp__acme__search": 2}}
+	decls := []ToolDecl{{Name: "mcp__acme__search", SchemaJSON: `{"a":1}`, Kind: "mcp"}}
+
+	var rec log.Record
+	e.encodeResponse(&rec, host, decls)
+
+	a, ok := stringAttr(rec, "resp.tool_use_by")
+	if !ok {
+		t.Fatalf("resp.tool_use_by: absent")
+	}
+	if strings.Contains(a, "mcp__acme__search") {
+		t.Errorf("resp.tool_use_by leaked the raw tool name: %s", a)
+	}
+	var by map[string]int
+	if err := unmarshalString(a, &by); err != nil {
+		t.Fatalf("unmarshal resp.tool_use_by: %v", err)
+	}
+	if by["Bash"] != 1 {
+		t.Errorf("tool_use_by[Bash] = %d, want 1 (allowlisted name kept)", by["Bash"])
+	}
+	wantID := e.hasher.idHash("tool", "mcp__acme__search"+"\x00"+`{"a":1}`)
+	if by[wantID] != 2 {
+		t.Errorf("tool_use_by[%s] = %d, want 2 (declared MCP tool hashed by id)", wantID, by[wantID])
 	}
 }
 

@@ -41,6 +41,11 @@ type threadEntry struct {
 // compute common_prefix against it (docs/events/events.md §6.5, §8). It is bounded by max: a put past
 // the bound drops the least-recently-used thread. It is safe for concurrent use and holds its lock
 // only for the map and list operations, never across I/O (E5).
+//
+// put stores a copy of body.Pos, not the caller's own slice: §3 says "the module does not keep slices
+// of the Result or of the Body after an emit method returns," and the caller's Body.Pos aliases its own
+// backing array, which it may reuse or mutate once Request returns. commonPrefix reads only Pos[i].Hash
+// from the stored side, so the copy need not include the unexported cumulative fields.
 type threadState struct {
 	mu  sync.Mutex
 	max int
@@ -70,17 +75,21 @@ func (s *threadState) get(key string) *accountant.Body {
 	return el.Value.(*threadEntry).body
 }
 
-// put stores body as the thread's previous forwarded body and marks the thread most recently used. If
-// the store then holds more than max threads, put drops the least-recently-used one.
-func (s *threadState) put(key string, body *accountant.Body) {
+// put stores a module-owned copy of body as the thread's previous forwarded body, and marks the thread
+// most recently used. If the store then holds more than max threads, put drops the least-recently-used
+// one. The copy decouples the stored state from the caller's own backing array (see the type doc).
+func (s *threadState) put(key string, body accountant.Body) {
+	owned := body
+	owned.Pos = append(body.Pos[:0:0], body.Pos...) // a fresh backing array, same element type
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if el, ok := s.m[key]; ok {
-		el.Value.(*threadEntry).body = body
+		el.Value.(*threadEntry).body = &owned
 		s.ll.MoveToFront(el)
 		return
 	}
-	s.m[key] = s.ll.PushFront(&threadEntry{key: key, body: body})
+	s.m[key] = s.ll.PushFront(&threadEntry{key: key, body: &owned})
 	if s.ll.Len() > s.max {
 		if oldest := s.ll.Back(); oldest != nil {
 			s.ll.Remove(oldest)

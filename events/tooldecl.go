@@ -85,3 +85,34 @@ func (e *Emitter) allowedToolName(name string) bool {
 	}
 	return false
 }
+
+// toolKey gives the §6.5.2 tool key of a raw tool name: the allowlisted name itself, else the id of
+// the matching declaration (the same id tools.decl uses), else, when no declaration matches, the id
+// hashed from the name alone. A tool key never carries an unallowlisted name in clear (E1, anti-goal
+// 1): trigger.tool_results_by and resp.tool_use_by use it so they join to tools.decl.
+func (e *Emitter) toolKey(name string, decls []ToolDecl) string {
+	if e.allowedToolName(name) {
+		return name
+	}
+	for _, d := range decls {
+		if d.Name == name {
+			return e.hasher.idHash("tool", d.Name+"\x00"+d.SchemaJSON)
+		}
+	}
+	// No declaration for this request matches the name: hash the name alone. This id does not join
+	// tools.decl's id for the same tool (which also hashes the schema), but it never leaks the name.
+	return e.hasher.idHash("tool", name)
+}
+
+// toolKeyMap resolves every key of raw to its tool key (docs/events/events.md §6.5.2), for
+// trigger.tool_results_by and resp.tool_use_by. Returns nil for an empty raw.
+func (e *Emitter) toolKeyMap(raw map[string]int, decls []ToolDecl) map[string]int {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(raw))
+	for name, n := range raw {
+		out[e.toolKey(name, decls)] += n
+	}
+	return out
+}

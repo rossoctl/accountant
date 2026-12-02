@@ -73,3 +73,17 @@ func TestEncodePlugins(t *testing.T) {
 		t.Errorf("duration_ms should be absent when nil")
 	}
 }
+
+// TestEncodePluginsActionDropsMalformedValue checks E1: action has no closed list, but still must
+// match the enum-value format, or it is dropped rather than forwarded as an arbitrary host string.
+func TestEncodePluginsActionDropsMalformedValue(t *testing.T) {
+	plugins := []PluginFact{{Name: "guard", Direction: "inbound", Phase: "request", Action: "Deny Now!"}}
+	attrs := encodePlugins(plugins, Names{Plugins: []string{"guard"}})
+	var out []map[string]any
+	if err := json.Unmarshal([]byte(attrs[0].Value.AsString()), &out); err != nil {
+		t.Fatalf("plugins JSON: %v", err)
+	}
+	if _, has := out[0]["action"]; has {
+		t.Errorf("action = %v, want absent (malformed value dropped)", out[0]["action"])
+	}
+}

@@ -28,20 +28,19 @@ func (e *Emitter) runStats() {
 // declarations of this run's extras (docs/events/events.md §6.11). The ticker calls it on each tick,
 // and Close calls it once for the final snapshot.
 func (e *Emitter) emitStats() {
-	e.emit(eventStats, func(rec *log.Record) {
+	e.emit(eventStats, time.Now(), func(rec *log.Record) {
 		rec.AddAttributes(
 			attribute.Int64("stats.emitted", int64(e.emitted.Load())),
 			attribute.Int64("stats.refused", int64(e.refused.Load())),
 			attribute.Int64("stats.export_errors", int64(e.exportErrors.Load())),
 			attribute.Int64("stats.uptime_s", int64(time.Since(e.started).Seconds())),
-			// stats.extra_dropped counts values the §6.12 extras-value path drops. That path is not wired
-			// yet, so no value is dropped and 0 is the true count. It is a module counter, always present
-			// (not a host value), so 0 here is not an E4 violation. The integration that adds extras-value
-			// encoding reads its counter in place of this literal.
-			attribute.Int64("stats.extra_dropped", 0),
+			attribute.Int64("stats.extra_dropped", int64(e.extraDropped.Load())),
 		)
 		if s, ok := encodeExtras(e.extras); ok {
 			rec.AddAttributes(attribute.String("extras", s))
+		}
+		if e.statsExtras != nil {
+			rec.AddAttributes(e.encodeExtraValues(e.statsExtras())...)
 		}
 	})
 }

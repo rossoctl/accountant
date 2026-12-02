@@ -110,31 +110,16 @@ func (e *Emitter) encodePing(window string, usage accountant.CallUsage, f PingHo
 		attrs = append(attrs, attribute.Float64("cg.ping.cost", *f.Cost))
 	}
 	if f.Currency != "" {
-		attrs = append(attrs, attribute.String("cg.ping.currency", f.Currency))
+		// As cost.currency (docs/events/events.md §6.10, §6.7): usd | credits | other (E1).
+		attrs = append(attrs, attribute.String("cg.ping.currency", enumOr(f.Currency, "usd", "credits", "other")))
 	}
 	return attrs
 }
 
 // pingTokens builds the cg.ping.tokens value: the §6.8 tier map {input, cache_write_5m, cache_write_1h,
-// cache_read} plus output, from accountant.Ping.Usage (a CallUsage). The 5m part is CacheWrite minus
-// its 1h part (Usage.CacheWrite1h is a subset of Usage.CacheWrite). A zero tier is left out (E4); an
-// all-zero usage returns ok false.
+// cache_read} plus output, from accountant.Ping.Usage (a CallUsage). Source A: the library always
+// computes every member, so every member is always written (E4), the same convention as
+// acct.ops[].call.tokens (callUsageTierMap).
 func pingTokens(u accountant.CallUsage) (string, bool) {
-	m := map[string]any{}
-	if u.Input != 0 {
-		m["input"] = u.Input
-	}
-	if w5 := u.CacheWrite - u.CacheWrite1h; w5 != 0 {
-		m["cache_write_5m"] = w5
-	}
-	if u.CacheWrite1h != 0 {
-		m["cache_write_1h"] = u.CacheWrite1h
-	}
-	if u.CacheRead != 0 {
-		m["cache_read"] = u.CacheRead
-	}
-	if u.Output != 0 {
-		m["output"] = u.Output
-	}
-	return jsonAttr(m)
+	return jsonAttr(callUsageTierMap(u))
 }

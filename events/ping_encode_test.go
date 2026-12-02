@@ -16,7 +16,7 @@ func TestEncodePingSentWithTokens(t *testing.T) {
 		Index:    &idx,
 		Outcome:  "sent",
 		Cost:     &cost,
-		Currency: "USD",
+		Currency: "usd",
 	}
 	usage := accountant.CallUsage{
 		Usage:  accountant.Usage{Input: 10, CacheRead: 8000, CacheWrite: 1200, CacheWrite1h: 1000},
@@ -34,7 +34,7 @@ func TestEncodePingSentWithTokens(t *testing.T) {
 	if v, _ := attrString(attrs, "cg.ping.outcome"); v != "sent" {
 		t.Errorf("cg.ping.outcome = %q", v)
 	}
-	if v, _ := attrString(attrs, "cg.ping.currency"); v != "USD" {
+	if v, _ := attrString(attrs, "cg.ping.currency"); v != "usd" {
 		t.Errorf("cg.ping.currency = %q", v)
 	}
 	tokens, ok := attrString(attrs, "cg.ping.tokens")
@@ -91,5 +91,17 @@ func TestEncodePingUnknownEnumsBecomeOther(t *testing.T) {
 	}
 	if _, ok := attrString(attrs, "cg.ping.window"); ok {
 		t.Errorf("cg.ping.window must be absent for an empty window")
+	}
+}
+
+// TestEncodePingCurrencyFallsBackToOther checks that cg.ping.currency is checked against its enum
+// (usd | credits | other), the same as cost.currency (§6.7), rather than sent verbatim (E1).
+func TestEncodePingCurrencyFallsBackToOther(t *testing.T) {
+	e := testEmitter(t, &recordingLogger{})
+	cost := 1.0
+	f := PingHostFields{Cost: &cost, Currency: "USD"} // wrong case: not in the enum
+	attrs := flattenStrings(e.encodePing("", accountant.CallUsage{}, f))
+	if v, _ := attrString(attrs, "cg.ping.currency"); v != "other" {
+		t.Errorf("cg.ping.currency = %q, want other", v)
 	}
 }

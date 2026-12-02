@@ -129,12 +129,10 @@ func (e *Emitter) opMap(op accountant.PricedOp, index map[string]*accountant.Ope
 	if op.ChangeID != "" {
 		m["change"] = e.hasher.idHash("change", op.ChangeID)
 	}
-	if saved := opsTierMap(op.Saved); len(saved) > 0 {
-		m["saved"] = saved
-	}
-	if caused := opsTierMap(op.Caused); len(caused) > 0 {
-		m["caused"] = caused
-	}
+	// saved and caused are Source A: the library always computes all four tiers, so every tier is
+	// always written (E4), the same convention as cache.effects (cacheacct.go's tierMap).
+	m["saved"] = tierMap(op.Saved)
+	m["caused"] = tierMap(op.Caused)
 	if mb, ok := hf.MarkerBytes[op.OpID]; ok {
 		m["marker_bytes"] = mb
 	}
@@ -152,30 +150,46 @@ func (e *Emitter) opMap(op accountant.PricedOp, index map[string]*accountant.Ope
 		}
 	}
 	if op.Kind == accountant.KindSpend {
-		m["call"] = e.callMap(op.Call, hf.Calls[op.OpID])
+		if call := e.callMap(op.Call, hf.Calls[op.OpID]); call != nil {
+			m["call"] = call
+		}
 	}
 	return m
 }
 
-// callMap builds the acct.ops[].call map of a spend operation (docs/events/events.md §6.9). mc is the
-// accountant's A fields (nil when the spend carried no model call); cf is the host's H fields.
+// callMap builds the acct.ops[].call map of a spend operation (docs/events/events.md §6.9), or nil
+// when there is nothing to report: no model call (mc nil) and no host facts (cf the zero value). call
+// is Type map?, so absent is the right encoding for a spend operation the host and the library both
+// say nothing about (E4), rather than a map of fabricated "other"/zero values.
 func (e *Emitter) callMap(mc *accountant.ModelCall, cf CallFacts) map[string]any {
+	if mc == nil && cf == (CallFacts{}) {
+		return nil
+	}
 	m := map[string]any{}
 	if mc != nil {
+		// model is as in §6.3: a provider catalogue id, else "other" (E1).
 		if mc.Model != "" {
-			m["model"] = mc.Model
+			if modelIDPattern.MatchString(mc.Model) {
+				m["model"] = mc.Model
+			} else {
+				m["model"] = otherValue
+			}
 		}
 		if mc.Host != "" {
 			m["route"] = map[string]any{"host_hash": e.hasher.idHash("host", mc.Host)}
 		}
-		if tokens := opsUsageTierMap(mc.Usage); len(tokens) > 0 {
-			m["tokens"] = tokens
-		}
+		// tokens is Source A: the library always computes every tier plus output, so every member is
+		// always written (E4), the same convention as acct.ops[].saved/.caused.
+		m["tokens"] = callUsageTierMap(mc.Usage)
 		m["detached"] = mc.Detached
 	}
-	// H fields.
-	m["component"] = opsEnumOr(cf.Component, e.names.Components)
-	m["purpose"] = opsEnumOr(cf.Purpose, opsPurposeValues)
+	// H fields: optional, so absent (not "other") when the host gave nothing (E4).
+	if v, ok := opsOptionalEnum(cf.Component, e.names.Components); ok {
+		m["component"] = v
+	}
+	if v, ok := opsOptionalEnum(cf.Purpose, opsPurposeValues); ok {
+		m["purpose"] = v
+	}
 	if cf.Cold != nil {
 		m["cold"] = *cf.Cold
 	}
@@ -196,49 +210,6 @@ func (e *Emitter) callMap(mc *accountant.ModelCall, cf CallFacts) map[string]any
 	}
 	if cf.Cost != nil {
 		m["cost"] = *cf.Cost
-	}
-	return m
-}
-
-// tierMap encodes an accountant.TierTokens as a nested object. A zero tier is left out (E4: absent is
-// unknown). The keys are the schema's tier names; the §6.7 token group uses the same names, to reconcile
-// in the integration pass.
-func opsTierMap(t accountant.TierTokens) map[string]any {
-	m := map[string]any{}
-	if t.Input != 0 {
-		m["input"] = t.Input
-	}
-	if t.CacheWrite5m != 0 {
-		m["cache_write_5m"] = t.CacheWrite5m
-	}
-	if t.CacheWrite1h != 0 {
-		m["cache_write_1h"] = t.CacheWrite1h
-	}
-	if t.CacheRead != 0 {
-		m["cache_read"] = t.CacheRead
-	}
-	return m
-}
-
-// usageTierMap encodes a call's accountant.CallUsage as a tier map plus output (docs/events/events.md
-// §6.9 call.tokens). The five-minute write is CacheWrite minus its one-hour part, the same split the
-// accountant books. A zero tier is left out (E4).
-func opsUsageTierMap(u accountant.CallUsage) map[string]any {
-	m := map[string]any{}
-	if u.Input != 0 {
-		m["input"] = u.Input
-	}
-	if cw5 := u.CacheWrite - u.CacheWrite1h; cw5 != 0 {
-		m["cache_write_5m"] = cw5
-	}
-	if u.CacheWrite1h != 0 {
-		m["cache_write_1h"] = u.CacheWrite1h
-	}
-	if u.CacheRead != 0 {
-		m["cache_read"] = u.CacheRead
-	}
-	if u.Output != 0 {
-		m["output"] = u.Output
 	}
 	return m
 }
