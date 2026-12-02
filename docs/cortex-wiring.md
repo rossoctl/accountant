@@ -442,6 +442,10 @@ again; the proxy still does, until it switches (accountant#157).
 - **Breakpoints.** One for each position. If one position has two marks, 1h wins over 5m.
 - **The body hash is versioned.** The state file has a wrapper version (W5.3). Change it whenever the
   body hash changes. Otherwise a restored state compares bodies hashed in two ways.
+- **A thinking block's own token count** (design D16) is `accountant.NewBodyCounted`'s `count` lookup.
+  `host/thinkcount` (accountant#150) now holds the shared table (`Table`, `FromBody`, `Collector`) and the
+  SSE-payload reader it reads a stream with (`host/sse`); the proxy's own `thinkcount` package still does,
+  until it switches.
 
 ### W6.4 Which operations the host builds
 

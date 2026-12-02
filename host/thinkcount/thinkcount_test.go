@@ -2,6 +2,7 @@ package thinkcount
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -77,6 +78,71 @@ func TestCollectorGivesUpPastItsLimits(t *testing.T) {
 	}
 }
 
+// thinkingBlocksJSON builds an Anthropic Messages response with n one-byte-signature thinking
+// blocks and a usage that reports tokens thinking tokens.
+func thinkingBlocksJSON(n, tokens int) []byte {
+	var b strings.Builder
+	b.WriteString(`{"content":[`)
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`{"type":"thinking","signature":"s"}`)
+	}
+	b.WriteString(`],"usage":{"output_tokens_details":{"thinking_tokens":`)
+	b.WriteString(strconv.Itoa(tokens))
+	b.WriteString(`}}}`)
+	return []byte(b.String())
+}
+
+// TestFromJSON_OpaqueOverLimit pins review of accountant#162 finding 1: a single signature past
+// maxOpaque must drop the whole response, tokens included, not just the oversized block.
+func TestFromJSON_OpaqueOverLimit(t *testing.T) {
+	big := strings.Repeat("s", maxOpaque+1)
+	body := []byte(`{"content":[{"type":"thinking","signature":"` + big + `"}],` +
+		`"usage":{"output_tokens_details":{"thinking_tokens":5}}}`)
+	if r := FromJSON(body); r.Countable() || len(r.Opaques) != 0 || r.HasTokens {
+		t.Fatalf("a signature past maxOpaque must give an empty Response: %d opaques, tokens %d %v",
+			len(r.Opaques), r.Tokens, r.HasTokens)
+	}
+}
+
+// TestFromJSON_BlockCountOverLimit pins review of accountant#162 finding 1: one block more than
+// maxBlocks must drop the whole response.
+func TestFromJSON_BlockCountOverLimit(t *testing.T) {
+	if r := FromJSON(thinkingBlocksJSON(maxBlocks+1, 5)); r.Countable() || len(r.Opaques) != 0 {
+		t.Fatalf("%d blocks (maxBlocks+1) must give an empty Response: %d opaques", maxBlocks+1, len(r.Opaques))
+	}
+}
+
+// TestFromJSON_BlockCountAtLimit pins the boundary itself: exactly maxBlocks blocks must be kept,
+// not dropped, so a future off-by-one cannot be masked by only testing the over-limit side. It
+// checks FromJSON's own fields, not Countable: Countable has its own, much smaller cap
+// (maxRecord, see TestCountableRefusesZeroAndTooManyBlocks), unrelated to FromJSON's maxBlocks.
+func TestFromJSON_BlockCountAtLimit(t *testing.T) {
+	r := FromJSON(thinkingBlocksJSON(maxBlocks, 5))
+	if len(r.Opaques) != maxBlocks || !r.HasTokens || r.Tokens != 5 {
+		t.Fatalf("%d blocks (maxBlocks) must be kept: opaques=%d hasTokens=%v tokens=%d",
+			maxBlocks, len(r.Opaques), r.HasTokens, r.Tokens)
+	}
+}
+
+// TestCollector_BlockCountOverLimit is TestFromJSON_BlockCountOverLimit's stream-mode
+// counterpart: one content_block_start event more than maxBlocks must break the stream.
+func TestCollector_BlockCountOverLimit(t *testing.T) {
+	events := make([]string, 0, maxBlocks+2)
+	for i := 0; i <= maxBlocks; i++ {
+		events = append(events, `{"type":"content_block_start","index":`+strconv.Itoa(i)+
+			`,"content_block":{"type":"thinking","signature":"s"}}`)
+	}
+	events = append(events, `{"type":"message_delta","usage":{"output_tokens_details":{"thinking_tokens":5}}}`)
+	var c Collector
+	c.Write(sseEvents(events...))
+	if r := c.Result(); r.Countable() || len(r.Opaques) != 0 {
+		t.Fatalf("%d content_block_start events (maxBlocks+1) must give an empty Response: %d opaques", maxBlocks+1, len(r.Opaques))
+	}
+}
+
 func TestTableRecordsAndLooksUpByKey(t *testing.T) {
 	tb := NewTable(0)
 	a, b := strings.Repeat("A", 300), strings.Repeat("B", 100)
@@ -99,6 +165,20 @@ func TestTableRecordsAndLooksUpByKey(t *testing.T) {
 		t.Fatalf("a nil table must know nothing")
 	}
 	nilTable.Record(Response{Opaques: []string{"x"}, Tokens: 1, HasTokens: true})
+}
+
+// TestZeroValueTableRecords pins review of accountant#162: a Table built as a bare struct (not
+// through NewTable) has max == 0 and a nil order/map. Record used to index the empty ring
+// (t.order[t.head]) before checking whether the table had ever been sized, and panicked.
+func TestZeroValueTableRecords(t *testing.T) {
+	var tb Table
+	tb.Record(Response{Opaques: []string{"sig"}, Tokens: 10, HasTokens: true})
+	if n, ok := tb.Lookup(accountant.OpaqueKey("sig")); !ok || n != 10 {
+		t.Fatalf("sig = %d %v, want 10 true", n, ok)
+	}
+	if tb.Len() != 1 {
+		t.Fatalf("Len() = %d, want 1", tb.Len())
+	}
 }
 
 // The body the accountant builds with the table prices the block at its count.

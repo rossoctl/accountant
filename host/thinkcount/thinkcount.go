@@ -91,8 +91,16 @@ func (t *Table) Record(r Response) {
 	}
 }
 
-// put stores one count. The caller holds mu.
+// put stores one count. The caller holds mu. It initializes a zero-value Table the same way
+// UnmarshalJSON does, so a Table built as a bare struct (rather than through NewTable) does not
+// index an empty ring or write to a nil map (review of accountant#162).
 func (t *Table) put(key uint64, tokens int) {
+	if t.m == nil {
+		t.m = map[uint64]int32{}
+	}
+	if t.max <= 0 {
+		t.max = DefaultMax
+	}
 	if tokens > 1<<31-1 {
 		tokens = 1<<31 - 1
 	}
