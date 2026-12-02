@@ -1,0 +1,14 @@
+// Package host is the shared provider-API proxy host runtime for github.com/rossoctl/accountant: the
+// request and usage parsing, request lifecycle and bounded stores that any host built on accountant needs,
+// and that each host wrote on its own before this module existed (accountant#150).
+//
+// This module is separate from the root module because it needs a JSON library (gjson/sjson) to parse a
+// provider's request and response bodies, and the root module imports only the standard library (R3). It
+// still knows no host: no sweep, no keep-alive preset, no host component name. It knows cache tiers,
+// breakpoints, operations, pings and requests, the same generic vocabulary as the root module, plus the
+// Anthropic and OpenAI wire shapes that carry them -- a provider concept, not a host concept.
+//
+// A host still keeps anything that depends on its own concepts: its own operator names, its own operation
+// attribution for a change a host-specific component made, its own dashboard or event output. See the
+// wiring document in docs/ for what a host built on this package still has to do itself.
+package host

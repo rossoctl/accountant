@@ -49,6 +49,8 @@ The module imports only the standard library, so any host can use it. `boundary_
 | `internal/engine/` | The implementation and its unit tests. Not importable by hosts |
 | `test/cases/` | The JSON cases and the loader (`import "github.com/rossoctl/accountant/test/cases"`) |
 | `test/gen/` | The Python generator that writes the cases |
+| `metrics/` | A nested module, `import "github.com/rossoctl/accountant/metrics"`: counters, labels and the `Pricer` contract |
+| `host/` | A nested module, `import "github.com/rossoctl/accountant/host"`: the shared host runtime a provider-API proxy needs |
 | `docs/` | Specification, design, examples |
 
 ## Documents

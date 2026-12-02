@@ -8,6 +8,12 @@ operations in tokens per billing tier. See [README.md](README.md) and [docs/](do
 - Go 1.26, module `github.com/rossoctl/accountant`, package `accountant`. **The module imports only the standard
   library** (R3). `boundary_test.go` fails on any other import. Hosts (context-guru, Cortex) import
   `accountant`, never the reverse. Do not add host code, host names or host paths to Go files.
+- `host/` is a nested module, `github.com/rossoctl/accountant/host`, for the shared host runtime a
+  provider-API proxy needs (request/usage parsing, the request lifecycle, bounded stores;
+  accountant#150). It may additionally import `github.com/tidwall/gjson` and `/sjson`, nothing else
+  non-standard besides this repo's own root module; `host/boundary_test.go` fails on any other
+  import. The "generic, no host concept" rule and the no-host-names rule apply to it exactly as to
+  the root module -- see `docs/cortex-wiring.md` for what a host still keeps itself.
 - **The accountant is generic.** It knows cache tiers, the concept of a rate (the host's `SizedPricer`, never a rate value), ratios, operations, pings, misses and
   requests. It has no concept of one host: not the sweep, not a keep-alive substitute, not a preset, not
   a host component name. A host reports plain facts, for example context-guru's
@@ -28,6 +34,8 @@ operations in tokens per billing tier. See [README.md](README.md) and [docs/](do
    - `gofmt -l .` (it must print nothing; always give it a path)
    - `go vet ./...`
    - `go test ./...`
+   If you changed `metrics/` or `host/`, run the same three from inside that directory too: each
+   is its own Go module, and `./...` from the repo root does not reach into it.
 3. If you changed a dependency or removed an import, run `go mod tidy -diff`. CI gates on it.
 4. If you changed `test/gen/gen_cases.py`, run `go generate ./test/cases`. CI fails when the JSON cases are
    out of date.
