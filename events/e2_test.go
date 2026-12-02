@@ -101,18 +101,18 @@ var e2Allowlist = map[string]string{
 	"KeeperFacts.SkipReason":           "host-declared enum (Names.Enums[\"cg.ka.skip_reason\"])",
 
 	// §6.9.4 plugins.
-	"PluginFact.Name":      "allowlisted (Names.Plugins), else other (nameOr)",
-	"PluginFact.Direction": "fixed enum (enumOr)",
-	"PluginFact.Phase":     "fixed enum (enumOr)",
+	"PluginFact.Name":      "allowlisted (Names.Plugins), else other (nameOrOther)",
+	"PluginFact.Direction": "fixed enum (enumOrOther)",
+	"PluginFact.Phase":     "fixed enum (enumOrOther)",
 	"PluginFact.Action":    "judgment call: no closed list, format check only (extraKeyPattern); see plugins.go doc",
-	"PluginFact.Reason":    "host-declared per-plugin enum (Names.Reasons), else other (nameOr)",
+	"PluginFact.Reason":    "host-declared per-plugin enum (Names.Reasons), else other (nameOrOther)",
 
 	// §6.10 ping.
-	"PingHostFields.Kind":         "fixed enum (enumOr)",
-	"PingHostFields.Outcome":      "fixed enum (enumOr)",
-	"PingHostFields.RefuseReason": "fixed enum (enumOr, pingRefuseReasons)",
-	"PingHostFields.ErrorKind":    "fixed enum (enumOr, pingErrorKinds)",
-	"PingHostFields.Currency":     "fixed enum (enumOr), same list as cost.currency",
+	"PingHostFields.Kind":         "fixed enum (enumOrOther)",
+	"PingHostFields.Outcome":      "fixed enum (enumOrOther)",
+	"PingHostFields.RefuseReason": "fixed enum (enumOrOther, pingRefuseReasons)",
+	"PingHostFields.ErrorKind":    "fixed enum (enumOrOther, pingErrorKinds)",
+	"PingHostFields.Currency":     "fixed enum (enumOrOther), same list as cost.currency",
 }
 
 // eventsPkgPath is this module's own package path, used to stop e2Walk at the boundary of the

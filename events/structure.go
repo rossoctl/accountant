@@ -203,7 +203,7 @@ func encodeBreakpoints(prefix string, bps []accountant.Breakpoint) []attribute.K
 // id_hash("prefix", PosHash.Hash) at that breakpoint's position, as a list of hashes (A->M,
 // docs/events/events.md §6.5). PosHash.Hash is a uint64, so it is formatted base-16 before hashing. Equal
 // values mean an equal prefix across requests and users. It skips a breakpoint whose position is out of
-// the body's range. An empty result emits nothing.
+// its own section's range (bodyPosIndex). An empty result emits nothing.
 func (e *Emitter) encodePrefixAtBreakpoints(prefix string, b accountant.Body, bps []accountant.Breakpoint) []attribute.KeyValue {
 	if len(bps) == 0 {
 		return nil
@@ -283,8 +283,8 @@ func bodyPosIndex(b accountant.Body, pos accountant.Position) (int, bool) {
 		return 0, false
 	}
 	start, end := sectionBounds(b, s)
-	idx := start + pos.Index
-	if idx < start || idx >= end {
+	idx := start + pos.Index // pos.Index >= 0 (checked above), so idx is never below start
+	if idx >= end {
 		return 0, false
 	}
 	return idx, true
