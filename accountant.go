@@ -250,12 +250,7 @@ const (
 	WithheldCheckSpans        = engine.WithheldCheckSpans
 	WithheldCheckOther        = engine.WithheldCheckOther
 	WithheldUnpriced          = engine.WithheldUnpriced
-	// WithheldSizeUnknown is no longer returned by [Withhold]: it belonged to the size argument, which was
-	// removed. The name stays for a host that still re-exports it, and for old log lines.
-	//
-	// Deprecated: nothing returns it.
-	WithheldSizeUnknown     = engine.WithheldSizeUnknown
-	WithheldImplausibleSize = engine.WithheldImplausibleSize
+	WithheldImplausibleSize   = engine.WithheldImplausibleSize
 )
 
 // Withhold returns the first gate a [Result] fails, or "" when a host may book its savings. With a
