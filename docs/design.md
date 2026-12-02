@@ -135,7 +135,8 @@ type Operation struct {
     Kind      Kind   // rewrite | spend | setting. There is no kind for a cache effect: only the library finds one (§4.4).
                      // setting: a request parameter that changes the cost or the cache and that the body does not show (§4.2)
 
-    Operator  string // "context-guru.mask", "tool-prune"; the first part is set by the framework
+    Operator  string // "context-guru.mask", "tool-prune"; the first part is set by the framework --
+                     // or, for a ping's own spend, PingOperator, which the library sets itself
 
     DryRun    bool // set by the framework: computed but not sent (R12)
 
@@ -548,6 +549,14 @@ usage, the host's call still lowers, where the inferred rule would not. The host
 proved. A turn that wrote nothing has no tier of its own in the bill, so the host uses the thread's last billed tier
 (wiring document, W6.6). The engine knows only 5m and 1h, so a `ttl` between them sets the breakpoints to 5m.
 `LowerTTL` leaves `EntryFacts.Lifetime` alone.
+
+`HeadLifetimeOneHour(cacheWrite, cacheWrite1h, prev)` is the one rule for deciding what to pass `LowerTTL`, so two
+hosts (or two code paths in one host) do not each write their own and drift (cortex#2259, found live: one host's
+copy answered the opposite of the other's for the same mixed write). A write is sequential, so a write that mixes a
+1h breakpoint with a 5m one still bills its HEAD -- the tokens before the later breakpoint, which the next request
+to read this entry reads first -- at 1h: `cacheWrite1h > 0` is the test, not `cacheWrite1h == cacheWrite`. A turn
+that wrote nothing answers `prev`, the tier the host remembers from the thread's last write (`true` with no earlier
+write to remember, so a read-only turn before any write keeps the asked tier).
 
 **A TTL that is too long is wrong in both directions, not only high (cortex#2136).** A host that does not lower a
 downgraded 1h ask gives the library an entry that lives 1h where the provider kept it 5m:
@@ -1370,6 +1379,10 @@ type PingFacts struct {
 }
 func (p PingFacts) Apply(f *EntryFacts) // copies LastPing, PingWindow, PingUsage (nil when zero) and PingTTL
 func PingOps(p Ping, b Billing) (RequestOps, PingFacts)
+// PingOperator is the Operator of the one Operation PingOps builds: "keeper". The library sets
+// it, not the host, so a host can recognize a ping's own operation among the ones it reports
+// itself, instead of matching the literal.
+const PingOperator = "keeper"
 // PingWindowID is the one rule for the window id that PingOps uses: "ka:" + thread + ":" + start in
 // RFC 3339 UTC, with "" as "main". A host calls it for a ping that PingOps does not see (a refused
 // one), so the id in its ping event equals the change of the rescue. It does not check start: a zero

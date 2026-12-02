@@ -84,7 +84,7 @@ func TestThreadsHaveTheirOwnState(t *testing.T) {
 func TestStandaloneSpendPassesTheCallThrough(t *testing.T) {
 	call := &ModelCall{Model: "agent-model", Usage: CallUsage{Usage: Usage{Input: 10, CacheRead: 10000}, Output: 1}}
 	res := ComputeStandalone(RequestOps{Version: 1, RequestID: "ping-p1", Session: "s2", Thread: Thread{ID: "main"},
-		Ops: []Operation{{ID: "op1", Kind: KindSpend, Operator: "keeper", ChangeID: "ka:main:w1", Call: call},
+		Ops: []Operation{{ID: "op1", Kind: KindSpend, Operator: PingOperator, ChangeID: "ka:main:w1", Call: call},
 			{ID: "op2", Kind: KindRewrite}}})
 	if len(res.Ops) != 2 || res.Ops[0].Call != call || res.Ops[0].ChangeID != "ka:main:w1" {
 		t.Fatalf("Ops = %+v", res.Ops)

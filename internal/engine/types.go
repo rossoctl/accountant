@@ -111,7 +111,7 @@ type Thread struct {
 type Operation struct {
 	ID       string `json:"id,omitempty"` // unique inside the request only; across requests, use ChangeID (R6)
 	Kind     Kind   `json:"kind"`
-	Operator string `json:"operator,omitempty"` // a host-chosen name, for example "acme.mask" or "tool-prune"
+	Operator string `json:"operator,omitempty"` // a host-chosen name, for example "acme.mask" or "tool-prune" -- or, for a ping's own spend, PingOperator, which the library sets itself
 	DryRun   bool   `json:"dryRun,omitempty"`   // set by the framework: computed but not sent (R12)
 
 	At         Position `json:"at"`              // first position touched, in this operator's output

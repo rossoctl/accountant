@@ -85,12 +85,34 @@ func RatioFromText(tokens, bytes int, capped bool) Ratio {
 // NewTrackers returns an empty set: every thread starts with no history.
 func NewTrackers() *Trackers { return engine.NewTrackers() }
 
+// HeadLifetimeOneHour reports whether a cache write billed its head -- the tokens before the
+// latest breakpoint, which the next request to read this entry reads first -- at the one-hour
+// tier, from cacheWrite and cacheWrite1h (a subset of cacheWrite, never an addition to it,
+// matching [Usage.CacheWrite1h]'s own doc). A write that mixes a one-hour breakpoint with a
+// five-minute one still has a one-hour head, so cacheWrite1h > 0 is enough, not cacheWrite1h ==
+// cacheWrite. A response that wrote nothing (cacheWrite == 0) answers prev, the lifetime the host
+// remembers from the thread's last write (or true with no earlier write to remember).
+//
+// A host uses this, with its own memory of the thread's last write, to decide what to pass
+// [Request.LowerTTL]: false means a one-hour ask billed at five minutes, so the host calls
+// LowerTTL(5 * time.Minute).
+func HeadLifetimeOneHour(cacheWrite, cacheWrite1h int, prev bool) bool {
+	return engine.HeadLifetimeOneHour(cacheWrite, cacheWrite1h, prev)
+}
+
 // ComputeStandalone prices operations that have no request record, such as a keep-alive ping.
 func ComputeStandalone(ops RequestOps) Result { return engine.ComputeStandalone(ops) }
 
 // PingOps turns a keep-alive [Ping] into a [RequestOps] with one spend, for [ComputeStandalone], and
 // returns the [PingFacts] the thread's next real request passes in [EntryFacts].
 func PingOps(p Ping, b Billing) (RequestOps, PingFacts) { return engine.PingOps(p, b) }
+
+// PingOperator is the Operator of the one Operation [PingOps] builds: the keep-alive ping's
+// spend. The library sets it, not the host, so it carries no host prefix (contrast
+// [Operation].Operator's own doc, "a host-chosen name"). A host matches it against a computed
+// result's own operations to recognize which one is the ping's spend, instead of matching the
+// literal "keeper".
+const PingOperator = engine.PingOperator
 
 // PingWindowID gives the id of the keep-alive window that starts at start on thread: the ChangeID of
 // the ping's spend, [PingFacts].PingWindow, and the change of the rescue on the thread's next request.
