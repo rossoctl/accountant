@@ -34,10 +34,11 @@ func (t Tiers) Zero() bool {
 //
 //	Anthropic        input_tokens (fresh only), cache_read_input_tokens,
 //	                 cache_creation_input_tokens, cache_creation.ephemeral_1h_input_tokens
-//	OpenAI Responses input_tokens (includes cache), input_tokens_details.{cached_tokens,
-//	                 cache_write_tokens}
-//	OpenAI chat      prompt_tokens (includes cache), prompt_tokens_details.{cached_tokens,
-//	                 cache_write_tokens}
+//	OpenAI Responses input_tokens (includes cache), input_tokens_details.cached_tokens,
+//	                 input_tokens_details.cache_write_tokens or a bare cache_write_tokens
+//	                 (see cacheWriteTokens; the path is not yet confirmed from the wire)
+//	OpenAI chat      prompt_tokens (includes cache), prompt_tokens_details.cached_tokens,
+//	                 prompt_tokens_details.cache_write_tokens or a bare cache_write_tokens
 //	Output only      output_tokens alone, or together with the Anthropic cache fields above with
 //	                 no input_tokens: Anthropic's streaming message_delta carries exactly this on
 //	                 the plain path (output_tokens alone), and the split cache counts on the
@@ -55,7 +56,7 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 		if u.Get("input_tokens_details.cached_tokens").Exists() || u.Get("input_tokens_details.cache_write_tokens").Exists() {
 			// Responses includes both cache tiers in input_tokens.
 			t.CacheRead = u.Get("input_tokens_details.cached_tokens").Int()
-			t.CacheWrite = u.Get("input_tokens_details.cache_write_tokens").Int()
+			t.CacheWrite = cacheWriteTokens(u, "input_tokens_details")
 			t.FreshInput = max(input-t.CacheRead-t.CacheWrite, 0)
 		} else {
 			t.CacheRead = u.Get("cache_read_input_tokens").Int()
@@ -68,11 +69,10 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 		hasInput = prompt != 0
 		t.Output = u.Get("completion_tokens").Int()
 		t.CacheRead = u.Get("prompt_tokens_details.cached_tokens").Int()
-		// cache_write_tokens (GPT-5.6 and later; 0 before) is reported the same way as on the
-		// Responses path (accountant.go's documented OpenAI conversion treats prompt_tokens and
-		// input_tokens as one rule): a write is still inside the prompt total and must come out of
-		// FreshInput, or it bills at the fresh rate instead of the write rate.
-		t.CacheWrite = u.Get("prompt_tokens_details.cache_write_tokens").Int()
+		// A write is still inside the prompt total (accountant.go's documented OpenAI conversion
+		// treats prompt_tokens and input_tokens as one rule) and must come out of FreshInput, or it
+		// bills at the fresh rate instead of the write rate.
+		t.CacheWrite = cacheWriteTokens(u, "prompt_tokens_details")
 		t.FreshInput = max(prompt-t.CacheRead-t.CacheWrite, 0)
 	case u.Get("output_tokens").Exists() || u.Get("cache_read_input_tokens").Exists() || u.Get("cache_creation_input_tokens").Exists():
 		// No input_tokens: an output-only event (the Anthropic plain streaming path), or the
@@ -86,6 +86,20 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 		return Tiers{}, false, false
 	}
 	return t, hasInput, true
+}
+
+// cacheWriteTokens reads an OpenAI cache-write count. accountant.go documents it, for a host doing
+// its own conversion, as a bare `usage.cache_write_tokens` with no details-object parent — unlike
+// its sibling `cached_tokens`, which that same doc (and docs/cached-prefix.md) gives a full,
+// confirmed path for. accountant.go also flags the write path as not yet confirmed from the wire.
+// Until it is, this reads both the nested path (matching the confirmed sibling field, and preferred
+// when both are present) and the documented bare one, so neither a corpus that nests it nor one
+// that does not silently reads a write as a fresh-rate zero.
+func cacheWriteTokens(u gjson.Result, detailsPath string) int64 {
+	if v := u.Get(detailsPath + ".cache_write_tokens"); v.Exists() {
+		return v.Int()
+	}
+	return u.Get("cache_write_tokens").Int()
 }
 
 // cacheWrite1h reads cache_creation.ephemeral_1h_input_tokens, checked against this same block's

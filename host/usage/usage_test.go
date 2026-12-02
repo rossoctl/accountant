@@ -39,6 +39,17 @@ func TestParse(t *testing.T) {
 		// fresh rate instead of the write rate.
 		"chat with cache write": {`{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":10}}`,
 			Tiers{FreshInput: 10, CacheRead: 80, CacheWrite: 10, Output: 7}, true, true},
+		// The write path is not yet confirmed from the wire (accountant.go documents it bare, with
+		// no details-object parent, unlike its sibling cached_tokens). A corpus that reports it bare
+		// must not read as a silent zero.
+		"chat with bare cache write": {`{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80},"cache_write_tokens":10}`,
+			Tiers{FreshInput: 10, CacheRead: 80, CacheWrite: 10, Output: 7}, true, true},
+		"responses with bare cache write": {`{"input_tokens":100,"input_tokens_details":{"cached_tokens":60},"cache_write_tokens":30,"output_tokens":5}`,
+			Tiers{FreshInput: 10, CacheRead: 60, CacheWrite: 30, Output: 5}, true, true},
+		// When both paths are present, the nested one wins (it matches the confirmed sibling field).
+		"responses prefers the nested cache write over a bare one": {
+			`{"input_tokens":100,"input_tokens_details":{"cached_tokens":60,"cache_write_tokens":30},"cache_write_tokens":999,"output_tokens":5}`,
+			Tiers{FreshInput: 10, CacheRead: 60, CacheWrite: 30, Output: 5}, true, true},
 		// Anthropic's plain streaming message_delta: output only, no input count.
 		"output only": {`{"output_tokens":42}`, Tiers{Output: 42}, false, true},
 		// A zero input count is not a reported input: hasInput stays false so a merge does not
@@ -194,6 +205,19 @@ func TestMergerLaterZeroInputDoesNotClobber(t *testing.T) {
 	}
 	if got.Output != 5 {
 		t.Fatalf("Output = %d, want 5", got.Output)
+	}
+}
+
+// TestMergerResultAnyFalseBeforeAnyAdd pins Result's any=false path: a Merger that never had Add
+// called reports no event seen, with the zero Tiers.
+func TestMergerResultAnyFalseBeforeAnyAdd(t *testing.T) {
+	var m Merger
+	got, any := m.Result()
+	if any {
+		t.Fatalf("Result any=%v, want false before any Add", any)
+	}
+	if got != (Tiers{}) {
+		t.Fatalf("Result tiers = %+v, want the zero Tiers", got)
 	}
 }
 

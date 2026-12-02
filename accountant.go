@@ -33,8 +33,12 @@
 // Usage{Input: 1000, CacheRead: 8000}. If Input is not reduced, the 8,000 cached tokens count twice.
 // No check reports this: the ratio and every saving come out too high, so the host must subtract.
 // Limits: this rule assumes that prompt_tokens includes the write tokens, which docs/ does not yet
-// state. Usage has no 12-hour tier. Put all writes in CacheWrite and leave CacheWrite1h at 0. The
-// library books a write by the TTL of the Breakpoint, not by CacheWrite1h: only "1h" reaches the long
+// state. CacheWrite's own path is unconfirmed too: unlike its sibling cached_tokens, no corpus
+// sample has it bare or nested under *_details. host/usage.Parse (accountant#150) reads both and
+// prefers the nested path when both are present, so a host using it is safe either way; a host
+// converting by hand should do the same until the wire shape is pinned. Usage has no 12-hour tier.
+// Put all writes in CacheWrite and leave CacheWrite1h at 0. The library books a write by the TTL of
+// the Breakpoint, not by CacheWrite1h: only "1h" reaches the long
 // tier. The 2.5x price of a 12-hour write has no tier, so that extra price is not tracked.
 //
 // Gemini (not yet recorded in docs/cached-prefix.md): promptTokenCount includes the cached tokens. Subtract them.
