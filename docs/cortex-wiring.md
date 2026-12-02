@@ -735,18 +735,22 @@ What the package holds:
   directory, `Write`, `Sync`, `Close`, `Chmod(0600)`, then `Rename`. A crash before the rename leaves
   the previous file untouched. This is the pattern both hosts already share.
 - **`snapshot.Load(path)`** reads it back and removes a temp file a crash left beside `path`
-  (the proxy's `removeStaleTemps`). It returns the error as-is, so a host tells a first start from a
-  real failure with `errors.Is(err, fs.ErrNotExist)`.
+  (the proxy's `removeStaleTemps`), but only one older than `staleTempAge` (1 minute): a temp this
+  young can only be a save still in progress, so `Load` is safe to call while a `Save` or a `Keep` is
+  running on the same path, not only at startup. It returns the error as-is, so a host tells a first
+  start from a real failure with `errors.Is(err, fs.ErrNotExist)`.
 - **`Payload.Age(now)`** gives the age from the embedded `SavedAt`, **not** the file's mtime. This is
   the one place the proxy's design was wrong: an mtime age is corrupted by a copy, a backup or a
   restore (filed as context-guru#1618). Cortex already uses an embedded timestamp; the shared package
   takes Cortex's design. The proxy also had no `MkdirAll`, so its first save failed without the
   directory (context-guru#1617); the shared `Save` always does `MkdirAll`.
-- **`snapshot.Keep(ctx, path, period, build)`** is the one-goroutine periodic saver. On each tick it
-  calls `build`, which returns the payload and whether anything changed. If nothing changed, `Keep`
-  skips the tick entirely, so a host avoids the tracker lock and the marshal on an idle tick (Cortex's
-  `dirty` flag; the proxy's byte-dedup is a weaker form that still marshals). On `ctx` cancellation
-  `Keep` does one final save, so the freshest state lands at shutdown.
+- **`snapshot.Keep(ctx, path, period, build)`** is the one-goroutine periodic saver; `period` must be
+  positive. On each tick it calls `build`, which returns the payload and whether anything changed. If
+  nothing changed, `Keep` skips the write, but still calls `build` every tick -- the saving comes from
+  the host's own cheap dirty check inside `build`, not from `Keep` skipping it (Cortex's `dirty` flag;
+  the proxy's byte-dedup is a weaker form that still marshals). On `ctx` cancellation `Keep` does one
+  final save regardless of the dirty bit, and returns that save's own error, so a host's shutdown path
+  can act on a failure there.
 
 What stays with the host, by one decision each:
 

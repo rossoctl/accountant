@@ -169,17 +169,22 @@ func TestSaveLeavesNoTempFile(t *testing.T) {
 	}
 }
 
-// TestLoadRemovesStaleTemps proves a temp file a crash left behind is cleaned on Load, and does not
-// affect the real file.
+// TestLoadRemovesStaleTemps proves a temp file old enough to be a crash's leftover (older than
+// staleTempAge) is cleaned on Load, and does not affect the real file.
 func TestLoadRemovesStaleTemps(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.json")
 	if err := Save(path, Payload{State: []byte("real")}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	// Simulate a crash between CreateTemp and the rename: a half-written temp beside path.
+	// Simulate a crash between CreateTemp and the rename: a half-written temp beside path, old
+	// enough that it cannot be an in-progress save (see staleTempAge).
 	stale := path + ".tmp-crash123"
 	if err := os.WriteFile(stale, []byte("half written"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * staleTempAge)
+	if err := os.Chtimes(stale, old, old); err != nil {
 		t.Fatal(err)
 	}
 
@@ -192,6 +197,28 @@ func TestLoadRemovesStaleTemps(t *testing.T) {
 	}
 	if _, err := os.Stat(stale); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("stale temp still present after Load: %v", err)
+	}
+}
+
+// TestLoadKeepsAFreshTemp proves removeStaleTemps leaves a temp file younger than staleTempAge
+// alone: the fix for the round-1 race, where Load running during an in-flight Save could delete
+// that save's own temp file before its rename.
+func TestLoadKeepsAFreshTemp(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	if err := Save(path, Payload{State: []byte("real")}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	fresh := path + ".tmp-inflight456"
+	if err := os.WriteFile(fresh, []byte("being written"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Load(path); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Errorf("a fresh temp file was removed by a concurrent Load: %v", err)
 	}
 }
 
@@ -254,6 +281,80 @@ func TestKeepLifecycle(t *testing.T) {
 	}
 	if got := readState(t, path); got != "v3-final" {
 		t.Errorf("file = %q after stop, want the final-saved %q", got, "v3-final")
+	}
+}
+
+// TestKeepRetriesAfterAFailedTick proves a tick whose save fails does not stop the loop: Keep logs
+// it and the next tick, once the save can succeed again, lands the state.
+func TestKeepRetriesAfterAFailedTick(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	if err := Save(path, Payload{State: []byte("v0")}); err != nil {
+		t.Fatalf("initial Save: %v", err)
+	}
+
+	var mu sync.Mutex
+	state := []byte("v0")
+	set := func(s string) {
+		mu.Lock()
+		state = []byte(s)
+		mu.Unlock()
+	}
+	build := func() (Payload, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return Payload{SavedAt: time.Now().UTC(), State: append([]byte(nil), state...)}, true
+	}
+
+	// Make every save fail: CreateTemp cannot create its file in a read-only directory.
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Keep(ctx, path, 5*time.Millisecond, build) }()
+
+	set("v1-fails-to-save")
+	time.Sleep(30 * time.Millisecond) // several ticks, all failing
+
+	if got := readState(t, path); got != "v0" {
+		t.Fatalf("file = %q while the directory is read-only, want the untouched %q", got, "v0")
+	}
+
+	// Let the next tick succeed, and prove it retried rather than giving up after the first failure.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	set("v2-saves")
+	waitForState(t, path, "v2-saves")
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Keep returned: %v", err)
+	}
+}
+
+// TestKeepReturnsTheFinalSaveError proves Keep's return value is the final save's own error, not
+// nil, when the directory stays unwritable through cancellation.
+func TestKeepReturnsTheFinalSaveError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	build := func() (Payload, bool) { return Payload{SavedAt: time.Now().UTC(), State: []byte("v0")}, true }
+
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Keep(ctx, path, 5*time.Millisecond, build) }()
+
+	time.Sleep(10 * time.Millisecond) // let a periodic tick fail at least once
+	cancel()
+
+	if err := <-done; err == nil {
+		t.Fatal("Keep returned nil for a final save into a read-only directory, want its error")
 	}
 }
 

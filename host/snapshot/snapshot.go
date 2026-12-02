@@ -33,9 +33,9 @@
 //     before it builds the Payload (see the wiring document in docs/).
 //
 // This module is separate from the accountant root module for the reason the whole host module is
-// (accountant#150); this package itself imports only the standard library and accountant. It knows
-// no host: no sweep, no preset, no host component name, only an opaque state blob, opaque extra
-// payloads, and the time a file was saved.
+// (accountant#150); this package itself imports only the standard library. It knows no host: no
+// sweep, no preset, no host component name, only an opaque state blob, opaque extra payloads, and
+// the time a file was saved.
 package snapshot
 
 import (
@@ -118,8 +118,9 @@ func Save(path string, p Payload) error {
 }
 
 // Load reads a payload Save wrote. It first removes any temp file a crash left beside path (between
-// CreateTemp and the rename), which is why Load is the natural startup call. It returns the error
-// from reading or unmarshaling as-is: a caller tells a first start from a real failure with
+// CreateTemp and the rename); removeStaleTemps' own age bound makes this safe to call even while a
+// Save or a Keep is running on the same path, so Load is not only a startup call. It returns the
+// error from reading or unmarshaling as-is: a caller tells a first start from a real failure with
 // errors.Is(err, fs.ErrNotExist). Load does not check the age or the Format; the host applies its own
 // rules to the returned Payload (see the package doc).
 func Load(path string) (Payload, error) {
@@ -135,26 +136,40 @@ func Load(path string) (Payload, error) {
 	return p, nil
 }
 
-// removeStaleTemps deletes the temp files a crash between CreateTemp and the rename left beside path.
-// Save removes its own temp on every path, so these come only from a crash; a crash ends the process,
-// so Load (startup) is the one place that cleans them, with no concurrent save to race.
+// staleTempAge is how old a temp file must be before removeStaleTemps removes it. Save's own temp
+// file never lives past Save's few milliseconds of work; a temp this old can only be the kind a
+// crash leaves. The bound keeps Load safe to call while a Save or a Keep is in flight on the same
+// path: it never touches an active save's temp file, only one a crash already abandoned.
+const staleTempAge = time.Minute
+
+// removeStaleTemps deletes the temp files a crash between CreateTemp and the rename left beside
+// path, so disk does not fill with them over many restarts. It skips a temp younger than
+// staleTempAge, so a concurrent Save (for example Keep's periodic save, running while something
+// else calls Load) never loses its own in-progress temp file to this cleanup.
 func removeStaleTemps(path string) {
 	old, err := filepath.Glob(path + ".tmp-*")
 	if err != nil {
 		return
 	}
+	now := time.Now()
 	for _, f := range old {
+		info, err := os.Stat(f)
+		if err != nil || now.Sub(info.ModTime()) < staleTempAge {
+			continue
+		}
 		os.Remove(f)
 	}
 }
 
-// Keep saves the state every period until ctx is cancelled, then saves once more and returns. A host
-// runs it as one goroutine. On each tick it calls build; build returns the payload to save and a bool
-// that reports whether anything changed since the last save. If nothing changed, Keep skips the tick
-// entirely, so a host avoids both the write AND the cost of building the payload (the library holds a
-// lock for the whole marshal) on an idle tick -- skipping the build is the valuable part, more than
-// skipping the write. If a tick's save fails, Keep logs it and keeps running; the next tick retries,
-// as long as build keeps reporting the state dirty.
+// Keep saves the state every period until ctx is cancelled, then saves once more and returns. period
+// must be positive (time.NewTicker panics otherwise); a host with no periodic save, only a save on
+// stop, should not call Keep at all.
+//
+// A host runs it as one goroutine. On each tick it calls build; build returns the payload to save
+// and a bool that reports whether anything changed since the last save. Keep calls build on every
+// tick either way, but skips the write entirely when build reports no change, so an idle tick costs
+// only the host's own dirty check, not a write. If a tick's save fails, Keep logs it and keeps
+// running; the next tick retries, as long as build keeps reporting the state dirty.
 //
 // On ctx cancellation Keep does one final save, and ignores build's bool: a shutdown should persist
 // the freshest state even if the periodic path kept up, and the extra build costs nothing at a stop.
