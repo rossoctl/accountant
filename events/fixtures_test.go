@@ -263,6 +263,9 @@ func TestHostEnumWithNoDeclaredListFallsThroughToOther(t *testing.T) {
 		},
 	})
 
+	if len(l.records) != 1 {
+		t.Fatalf("got %d records, want 1", len(l.records))
+	}
 	rec := l.records[0]
 	if got, ok := stringAttr(rec, "cache.host_miss_reason"); !ok || got != "other" {
 		t.Errorf("cache.host_miss_reason = %q, %v, want %q, true (no declared list, E1)", got, ok, "other")

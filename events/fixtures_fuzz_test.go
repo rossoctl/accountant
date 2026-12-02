@@ -1,9 +1,14 @@
 package events
 
 import (
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// hexHash32Pattern matches the shape of an idHash result: 32 lowercase hex characters (16 bytes).
+var hexHash32Pattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // FuzzAttributeStringHelpers is the §11 checklist "fuzz test on attribute strings": it feeds
 // arbitrary input through every enum/name/tool-key resolution helper this module uses to keep a raw
@@ -39,25 +44,43 @@ func FuzzAttributeStringHelpers(f *testing.F) {
 	}
 	allowed := []string{"alpha", "beta", "gamma"}
 
-	isSafe := func(got, input string) bool {
-		return got == input || got == otherValue
+	// isSafeEnum requires the input back only when the input is itself in the allowlist; for
+	// anything else it requires exactly otherValue. A pass-through implementation (one that returns
+	// an unlisted input unchanged) fails this for any input outside the allowlist, which the
+	// original, weaker "got == input || got == otherValue" property could not catch.
+	isSafeEnum := func(got, input string, allowed []string) bool {
+		if slices.Contains(allowed, input) {
+			return got == input
+		}
+		return got == otherValue
 	}
 
 	f.Fuzz(func(t *testing.T, s string) {
-		if got := enumOrOther(s, allowed...); !isSafe(got, s) {
-			t.Errorf("enumOrOther(%q) = %q, want the input or %q", s, got, otherValue)
+		if got := enumOrOther(s, allowed...); !isSafeEnum(got, s, allowed) {
+			t.Errorf("enumOrOther(%q) = %q, want %q (not in the allowlist)", s, got, otherValue)
 		}
-		if got := nameOrOther(s, allowed); !isSafe(got, s) {
-			t.Errorf("nameOrOther(%q) = %q, want the input or %q", s, got, otherValue)
+		if got := nameOrOther(s, allowed); !isSafeEnum(got, s, allowed) {
+			t.Errorf("nameOrOther(%q) = %q, want %q (not in the allowlist)", s, got, otherValue)
 		}
-		if got := resolveEnum(s, allowed...); got != "" && !isSafe(got, s) {
-			t.Errorf("resolveEnum(%q) = %q, want empty, the input, or %q", s, got, otherValue)
+		if got := resolveEnum(s, allowed...); s != "" && !isSafeEnum(got, s, allowed) {
+			t.Errorf("resolveEnum(%q) = %q, want %q (not in the allowlist)", s, got, otherValue)
 		}
-		if got := checkNameOrOther(s); !isSafe(got, s) {
-			t.Errorf("checkNameOrOther(%q) = %q, want the input or %q", s, got, otherValue)
+		checkAllowed := make([]string, 0, len(checkNames))
+		for name := range checkNames {
+			checkAllowed = append(checkAllowed, name)
 		}
-		if got := e.toolKey(s, decls); got == "" {
-			t.Errorf("toolKey(%q) = %q, want a non-empty name or hash", s, got)
+		if got := checkNameOrOther(s); !isSafeEnum(got, s, checkAllowed) {
+			t.Errorf("checkNameOrOther(%q) = %q, want %q (not a Check* constant)", s, got, otherValue)
+		}
+		// toolKey has no "other" fallback: it is either the one allowlisted name ("Read") or a
+		// 32-hex-character hash, never any other raw input (E1, anti-goal 1). This also catches a
+		// decl-match branch that returns the declaration's raw name instead of hashing it.
+		if got := e.toolKey(s, decls); s == "Read" {
+			if got != "Read" {
+				t.Errorf("toolKey(%q) = %q, want %q (allowlisted)", s, got, "Read")
+			}
+		} else if got == s || !hexHash32Pattern.MatchString(got) {
+			t.Errorf("toolKey(%q) = %q, want a 32-hex-character hash, never the raw input", s, got)
 		}
 	})
 }
