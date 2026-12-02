@@ -79,6 +79,8 @@ func TestServerHeldHistory(t *testing.T) {
 		{"conversation string", `{"conversation":"c1","input":"x"}`, true},
 		{"conversation object", `{"conversation":{"id":"c1"},"input":"x"}`, true},
 		{"empty conversation string", `{"conversation":"","input":"x"}`, false},
+		{"null previous_response_id", `{"previous_response_id":null,"input":"x"}`, false},
+		{"null conversation", `{"conversation":null,"input":"x"}`, false},
 		{"item_reference input item", `{"input":[{"type":"item_reference","id":"i"}]}`, true},
 		{"plain message input item", `{"input":[{"type":"message"}]}`, false},
 		{"item_reference not first", `{"input":[{"type":"message"},{"type":"item_reference","id":"i"}]}`, true},

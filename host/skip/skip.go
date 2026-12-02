@@ -20,9 +20,9 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// The reasons Reason returns. Each is also a host's own fallback-reason string, kept the same so a
-// reader who greps one host's log line for a reason finds the same string in another host's log and
-// in this package. upstream_rounds carries the round count, so it has a prefix, not a fixed string.
+// The reasons Reason returns. Where a host already logs a reason detail string for one of these
+// cases, it is kept the same, so a reader who greps that host's log line for a reason finds the
+// same string here. upstream_rounds carries the round count, so it has a prefix, not a fixed string.
 const (
 	// ReasonNoRecord: the request opened no accounting record, because it has no session. The thread
 	// key (design §5.4) needs one. A request with no record is skipped before its status matters.
@@ -52,7 +52,7 @@ const (
 // concepts onto them.
 type Input struct {
 	// Status is the upstream response status. 0 means no provider answered (for example, a request
-	// the proxy answered itself, such as /compact): that is not a rejection.
+	// the host answered itself): that is not a rejection.
 	Status int
 	// Rounds is the number of upstream round trips this one client request caused. More than one
 	// means a single usage object does not describe a single forwarded body.
@@ -80,12 +80,12 @@ type Input struct {
 //  3. Then the rejection, then the unplaced deferral, then the multi-round count.
 //
 // Reason does NOT test the usage. Whether the response reported a usable, priceable usage is a
-// separate pricing-gate axis (W6.5's "unpriced"/no_usage), and the two hosts order it differently
-// against these structural reasons: one host labels a rejected request with no usage "no_usage",
-// another keeps it as a rejection and checks the usage only after Reason passes. So each host applies
-// its own usage check at its own call site, around Reason's answer; this package stays structural and
-// generic. A library panic is the same: it is the result of the Compute call, caught by the host's
-// own recover wrapper, not a fact known before the call, so it is a host reason, not an Input field.
+// separate pricing-gate axis (the host wiring document's W6.5, "unpriced"), and the two hosts order
+// it differently against these structural reasons: one checks usage before any of these reasons,
+// another checks usage only after Reason passes. So each host applies its own usage check at its own
+// call site, around Reason's answer; this package stays structural and generic. A library panic is
+// the same: it is the result of the Compute call, caught by the host's own recover wrapper, not a
+// fact known before the call, so it is a host reason, not an Input field.
 func Reason(in Input) string {
 	switch {
 	case in.SessionID == "":
