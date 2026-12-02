@@ -66,7 +66,7 @@
 // says why it books no figure, and fails open on a library panic. The primary-thread-to-"main" mapping
 // and the body rewrites a host reports as operations stay with the host.
 //
-// examplehost/ is a worked, runnable skeleton of this wiring: about 100 lines that show the four
+// examplehost/ is a worked, runnable skeleton of this wiring: about 140 lines that show the four
 // steps a host repeats for each request (Begin, the host's own rewrite, End, Price), over made-up
 // bodies and usage. It is not a real proxy. Run it with "cd host && go run ./examplehost". A new
 // host can copy it instead of reading a real host's much larger code. See its README and the wiring

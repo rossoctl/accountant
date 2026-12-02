@@ -395,7 +395,7 @@ these choices, mostly while it fixed bugs. This section lists them, so that Cort
 choices or record why it does not. Paths are in context-guru, at `b87af32`. Issue numbers without a repo
 are context-guru issues.
 
-> **Runnable skeleton.** `host/examplehost` is a worked, ~100-line `main.go` that shows the four steps
+> **Runnable skeleton.** `host/examplehost` is a worked, ~140-line `main.go` that shows the four steps
 > below (`Begin`, the host's own rewrite, `End`, `Price`) over made-up bodies and usage. It is not a
 > real proxy. Run it with `cd host && go run ./examplehost`. A new host can copy it instead of reading
 > a real host's much larger code. See `host/examplehost/README.md`.

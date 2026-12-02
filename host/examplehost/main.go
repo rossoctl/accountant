@@ -1,5 +1,5 @@
 // Command examplehost is a worked, runnable skeleton of the wiring a provider-API proxy does around
-// the accountant and accountant/host libraries. It is about 100 lines and NOT a real proxy: it has
+// the accountant and accountant/host libraries. It is about 140 lines and NOT a real proxy: it has
 // no network, no real provider body and no host-specific rewriting. It shows the SHAPE of the four
 // steps a host repeats for each request, so a new host can copy it instead of reading a real host's
 // much larger code. The README beside this file names the real hosts that do this for real.
@@ -51,8 +51,9 @@ func main() {
 	client2 := messages([]int{2000, 2000, 8000})
 	forwarded2 := messages([]int{2000, 2000, 1000})
 
-	// The host reports the change it made as one accountant.Operation. A real host builds this from
-	// its own component output (or from wire.EnvelopeOps for the request envelope); here it is by hand.
+	// STEP (the host's own rewrite): the host reports the change it made as one accountant.Operation. A
+	// real host builds this from its own component output (or from wire.EnvelopeOps for the request
+	// envelope); here it is by hand.
 	at := accountant.Position{Section: accountant.SectionMessages, Index: 2}
 	shrink := accountant.Operation{
 		ID: "op-shrink", Kind: accountant.KindRewrite, Operator: "shrink", ChangeID: "shrink:turn2:msg2",
