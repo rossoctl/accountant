@@ -158,7 +158,11 @@ func (s *Recorder) End(req *accountant.Request, th accountant.Thread, forwarded 
 	} else {
 		fwd, bps = s.parse(forwarded)
 	}
-	pos, ref := s.Siblings.Enter(meta, th.ID, facts.TTL, fwd, bps)
+	// want is true only when a keep-alive ping kept this thread's entry alive (facts.PingWindow
+	// non-empty, set by a host's PingFacts.Apply before End): a sibling rescue a ping did not earn
+	// must not be credited (accountant R54), the same rule SiblingStore.Enter's own doc comment
+	// states.
+	pos, ref := s.Siblings.Enter(meta, th.ID, facts.TTL, fwd, bps, facts.PingWindow != "")
 	facts.SharedWarm = pos
 	req.EndRequest(th, fwd, bps, facts)
 	rec := EndRecord{Client: client, Forwarded: fwd, Breakpoints: bps, Sibling: ref}

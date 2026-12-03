@@ -103,7 +103,7 @@ func TestEndSharesTheWarmPrefixAcrossSiblings(t *testing.T) {
 	}
 	// The sibling's record now carries a SharedWarm position, which the library booked from the
 	// SiblingStore. A missing store entry would leave it nil, so this pins that End wired SharedWarm.
-	if r.Siblings.SharedWarm(recMeta(2, "s"), "other", recFacts.TTL, got.Forwarded, got.Breakpoints) == nil {
+	if r.Siblings.SharedWarm(recMeta(2, "s"), "other", recFacts.TTL, got.Forwarded, got.Breakpoints, true) == nil {
 		t.Fatal("the session's other thread must be a warm sibling")
 	}
 }

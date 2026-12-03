@@ -724,7 +724,12 @@ How the proxy books what passes:
   only), same-model filtering (an unknown model on either side still counts, since that can only lower
   a saving), and `Export`/`Import` for a host's own snapshot (dropping an entry already past its
   longest possible lifetime). `SharedWarm` is kept as `Enter` without the reference, for a caller with
-  no later correction to make.
+  no later correction to make. `Enter`/`SharedWarm` also take a `want bool`: Cortex's own `enter` only
+  scans for a live sibling when the thread's keep-alive ping kept its entry alive (its `want`/`pinged`
+  parameter) — a thread no ping kept warm gets no `SharedWarm` credit even when a live sibling exists
+  (R54). `host/record.SiblingStore.Enter` now carries the same gate; a host that always kept the old,
+  ungated behavior passes `want=true` unconditionally. The entry write itself is never gated: it always
+  lands, so a later, pinged reader of the same thread still sees it.
 - **Billed lifetime** (`proxy/accountant_wire.go`, `proxy/accountant_tier.go`). `EntryFacts` starts as
   `TTL` 5m and `LifetimeUnknown`. `apply.CacheLifetime` (the cold gate's rule) sets `LifetimeExact` or
   `LifetimeMinimum` when it knows the provider. The provider-to-lifetime table itself (Anthropic's two

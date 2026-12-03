@@ -95,14 +95,19 @@ func NewSiblingStore() *SiblingStore { return &SiblingStore{} }
 // SharedWarm is Enter without the reference, for a caller with no later use for it (a test, or a
 // host that never corrects an entry once written).
 func (s *SiblingStore) SharedWarm(meta accountant.RequestMeta, thread string, ttl time.Duration,
-	fwd accountant.Body, bps []accountant.Breakpoint) *accountant.Position {
-	pos, _ := s.Enter(meta, thread, ttl, fwd, bps)
+	fwd accountant.Body, bps []accountant.Breakpoint, want bool) *accountant.Position {
+	pos, _ := s.Enter(meta, thread, ttl, fwd, bps, want)
 	return pos
 }
 
 // Enter returns the last position of fwd that a sibling of thread kept warm before meta.At, inside
 // the SIBLING's OWN lifetime (never this request's), then records this request as the thread's
 // last, living ttl (a breakpoint asking for 1 hour lives 1 hour regardless, bpLife).
+//
+// want is true only when a host's own keep-alive ping kept this thread's entry alive: a rescue
+// otherwise overstates what the request is owed (accountant R54) -- a thread no ping kept warm
+// gets no SharedWarm credit even when a live sibling exists. This request's own write always
+// lands regardless of want; only the scan for siblings is gated.
 //
 // The host chooses the siblings: another thread of the session, on the same model (meta's ModelKey
 // when set, else Model; an unknown model on either side still counts -- that can only lower a
@@ -123,7 +128,7 @@ func (s *SiblingStore) SharedWarm(meta accountant.RequestMeta, thread string, tt
 // Enter a body and breakpoints it is done with for this request, as every known caller does, so
 // this is not copied here.
 func (s *SiblingStore) Enter(meta accountant.RequestMeta, thread string, ttl time.Duration,
-	fwd accountant.Body, bps []accountant.Breakpoint) (*accountant.Position, SiblingRef) {
+	fwd accountant.Body, bps []accountant.Breakpoint, want bool) (*accountant.Position, SiblingRef) {
 	if s == nil || meta.Session == "" {
 		return nil, SiblingRef{}
 	}
@@ -131,25 +136,27 @@ func (s *SiblingStore) Enter(meta accountant.RequestMeta, thread string, ttl tim
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var sibs []accountant.Sibling
-	for id, e := range s.sessions[session] {
-		if id == thread || e.at.After(at) || (model != "" && e.model != "" && e.model != model) {
-			continue
-		}
-		age := at.Sub(e.at)
-		if len(e.bps) == 0 { // no breakpoint: automatic prefix caching, the whole prefix lives e.ttl
-			if age <= e.ttl {
-				sibs = append(sibs, accountant.Sibling{Body: e.fwd})
+	if want {
+		for id, e := range s.sessions[session] {
+			if id == thread || e.at.After(at) || (model != "" && e.model != "" && e.model != model) {
+				continue
 			}
-			continue
-		}
-		var live []accountant.Breakpoint // an expired breakpoint is left out; none left means no sibling
-		for _, bp := range e.bps {
-			if age <= e.bpLife(bp) {
-				live = append(live, bp)
+			age := at.Sub(e.at)
+			if len(e.bps) == 0 { // no breakpoint: automatic prefix caching, the whole prefix lives e.ttl
+				if age <= e.ttl {
+					sibs = append(sibs, accountant.Sibling{Body: e.fwd})
+				}
+				continue
 			}
-		}
-		if len(live) > 0 {
-			sibs = append(sibs, accountant.Sibling{Body: e.fwd, Breakpoints: live})
+			var live []accountant.Breakpoint // an expired breakpoint is left out; none left means no sibling
+			for _, bp := range e.bps {
+				if age <= e.bpLife(bp) {
+					live = append(live, bp)
+				}
+			}
+			if len(live) > 0 {
+				sibs = append(sibs, accountant.Sibling{Body: e.fwd, Breakpoints: live})
+			}
 		}
 	}
 	ref := s.putLocked(session, thread, siblingEntry{at: at, model: model, fwd: fwd, bps: bps, ttl: ttl})
