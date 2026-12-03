@@ -20,6 +20,8 @@ func recBody(msgs ...string) []byte { return []byte(`{"messages":[` + strings.Jo
 
 var recFacts = accountant.EntryFacts{TTL: 5 * time.Minute, Lifetime: accountant.LifetimeExact}
 
+var t0 = time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+
 func recMeta(n int, session string) accountant.RequestMeta {
 	return accountant.RequestMeta{RequestID: fmt.Sprint("r", n), Session: session, At: time.Unix(int64(1000+n*10), 0),
 		Billing: accountant.Billing{Mode: accountant.BillingAPI}}
@@ -105,6 +107,105 @@ func TestEndSharesTheWarmPrefixAcrossSiblings(t *testing.T) {
 	// SiblingStore. A missing store entry would leave it nil, so this pins that End wired SharedWarm.
 	if r.Siblings.SharedWarm(recMeta(2, "s"), "other", recFacts.TTL, got.Forwarded, got.Breakpoints) == nil {
 		t.Fatal("the session's other thread must be a warm sibling")
+	}
+}
+
+// pingMsgsBody is n messages after a 4000-byte system block, Anthropic-shaped with a cache_control
+// mark on the system block and on message n-1 only, both at TTL 5m -- the same shape ex8/pingFacts
+// sets up at the engine level (internal/engine/effects_test.go), rebuilt here through the wire
+// format because host/record.Recorder.Begin/End take raw bytes, not a built accountant.Body.
+func pingMsgsBody(n int) []byte {
+	sys := `{"type":"text","text":"` + strings.Repeat("S", 4000) + `","cache_control":{"ttl":"5m"}}`
+	msgs := make([]string, n)
+	for i := 0; i < n; i++ {
+		cc := ""
+		if i == n-1 {
+			cc = `,"cache_control":{"ttl":"5m"}`
+		}
+		msgs[i] = fmt.Sprintf(`{"role":"user","content":[{"type":"text","text":%q%s}]}`,
+			fmt.Sprintf("msg%d %s", i, strings.Repeat("m", 900)), cc)
+	}
+	return []byte(`{"system":[` + sys + `],"messages":[` + strings.Join(msgs, ",") + `]}`)
+}
+
+// TestEndRecordLetsAHostCorrectSharedWarmBeforeCompute pins the correction path EndRecord's Thread
+// and Facts fields exist for: a host whose own usage disproves a fact End guessed -- the documented
+// case is clearing a SharedWarm credit a sibling's matching body earned at End, once the response's
+// usage shows the credit was wrong -- calls req.EndRequest(rec.Thread, rec.Forwarded,
+// rec.Breakpoints, correctedFacts) again, with rec.Facts.SharedWarm cleared, before it calls Compute
+// exactly once.
+//
+// A real sibling thread of the same session forwards the same body first, so Siblings.Enter gives
+// End a genuine (not fabricated) SharedWarm on the main thread's own End call -- then the test
+// proves the redo-before-Compute path prices IDENTICALLY to a second, independent Recorder that
+// never had a sibling at all, so Facts.SharedWarm was nil from End onward. Compute must run exactly
+// once per request either way (a second Compute call on the same request would double-count the
+// Tracker's own state), so the two paths are compared across two different Recorders, not two
+// Compute calls on the one request.
+func TestEndRecordLetsAHostCorrectSharedWarmBeforeCompute(t *testing.T) {
+	meta := func(id string, at time.Time) accountant.RequestMeta {
+		return accountant.RequestMeta{RequestID: id, Session: "s", At: at, Billing: accountant.Billing{Mode: accountant.BillingAPI}}
+	}
+	turn1Body, turn2Body := pingMsgsBody(6), pingMsgsBody(7)
+	facts1 := accountant.EntryFacts{TTL: 5 * time.Minute, Lifetime: accountant.LifetimeExact}
+	facts2 := accountant.EntryFacts{TTL: 5 * time.Minute, Lifetime: accountant.LifetimeExact,
+		LastPing: t0.Add(24 * time.Minute), PingRead: &accountant.Position{Section: accountant.SectionMessages, Index: 5},
+		PingWindow: "ka:main:w1"}
+	usage2 := Usage{FreshInput: 10, CacheRead: 10000, CacheWrite: 500}
+
+	// Ground truth: an independent Recorder with no sibling at all, so End's own Siblings.Enter call
+	// returns a nil SharedWarm from the start -- this is what the corrected path below must match.
+	want := func() accountant.Result {
+		r := NewRecorder()
+		req1 := r.Begin(meta("r1", t0.Add(20*time.Minute)), turn1Body)
+		r.End(req1, ThreadOf("main", "", false), turn1Body, nil, facts1)
+		if _, ok := r.ComputeSafe(req1, Usage{CacheWrite: 10000}); !ok {
+			t.Fatal("turn 1 must price")
+		}
+		req2 := r.Begin(meta("r2", t0.Add(28*time.Minute)), turn2Body)
+		rec := r.End(req2, ThreadOf("main", "", false), turn2Body, nil, facts2)
+		if rec.Facts.SharedWarm != nil {
+			t.Fatal("no sibling exists in this Recorder; End must not have set SharedWarm on its own")
+		}
+		return r.Compute(req2, usage2)
+	}()
+
+	// Corrected: a sibling of the same session really does earn a SharedWarm credit on the main
+	// thread's own End call; the host then disproves it and redoes EndRequest, using exactly the
+	// Thread/Forwarded/Breakpoints/Facts EndRecord returns, before Compute runs.
+	got := func() accountant.Result {
+		r := NewRecorder()
+		req1 := r.Begin(meta("r1", t0.Add(20*time.Minute)), turn1Body)
+		r.End(req1, ThreadOf("main", "", false), turn1Body, nil, facts1)
+		if _, ok := r.ComputeSafe(req1, Usage{CacheWrite: 10000}); !ok {
+			t.Fatal("turn 1 must price")
+		}
+		siblingReq := r.Begin(meta("rsib", t0.Add(26*time.Minute)), turn2Body)
+		r.End(siblingReq, ThreadOf("other", "", false), turn2Body, nil, facts1)
+
+		req2 := r.Begin(meta("r2", t0.Add(28*time.Minute)), turn2Body)
+		rec := r.End(req2, ThreadOf("main", "", false), turn2Body, nil, facts2)
+		if rec.Facts.SharedWarm == nil {
+			t.Fatal("the sibling's matching body must have earned a real SharedWarm credit; test setup is wrong")
+		}
+
+		corrected := rec.Facts
+		corrected.SharedWarm = nil
+		req2.EndRequest(rec.Thread, rec.Forwarded, rec.Breakpoints, corrected)
+		r.Siblings.Forget(rec.Sibling)
+		return r.Compute(req2, usage2)
+	}()
+
+	if len(want.CacheEffects) == 0 {
+		t.Fatal("ground truth must have at least one cache effect; test setup is wrong")
+	}
+	if len(got.CacheEffects) != len(want.CacheEffects) {
+		t.Fatalf("got %d cache effects, want %d: got=%+v want=%+v", len(got.CacheEffects), len(want.CacheEffects), got.CacheEffects, want.CacheEffects)
+	}
+	for i := range want.CacheEffects {
+		if got.CacheEffects[i].Kind != want.CacheEffects[i].Kind || got.CacheEffects[i].Saved != want.CacheEffects[i].Saved {
+			t.Fatalf("effect %d: got %+v, want %+v", i, got.CacheEffects[i], want.CacheEffects[i])
+		}
 	}
 }
 

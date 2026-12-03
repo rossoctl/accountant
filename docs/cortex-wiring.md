@@ -724,7 +724,15 @@ How the proxy books what passes:
   only), same-model filtering (an unknown model on either side still counts, since that can only lower
   a saving), and `Export`/`Import` for a host's own snapshot (dropping an entry already past its
   longest possible lifetime). `SharedWarm` is kept as `Enter` without the reference, for a caller with
-  no later correction to make.
+  no later correction to make. `record.Recorder.End`'s own `EndRecord` carries the `Thread` and
+  `Facts` it gave `Request.EndRequest` (`Facts.SharedWarm` already resolved from `Enter`), so a host
+  whose own usage disproves a fact `End` guessed — the `SiblingStore` case is a `SharedWarm` credit
+  the response's usage shows was wrong — can correct `EntryFacts` directly: call
+  `req.EndRequest(rec.Thread, rec.Forwarded, rec.Breakpoints, correctedFacts)` again, paired with
+  `Siblings.Forget(rec.Sibling)` or `Siblings.LowerOneHour(rec.Sibling)` as needed, before `Compute`
+  runs. `EndRequest` is safe to call again this way: its reported-operations bookkeeping is unchanged
+  from the first call (no `Add` ran in between), so nothing is counted twice — only the facts, and so
+  what `Compute` prices, change.
 - **Billed lifetime** (`proxy/accountant_wire.go`, `proxy/accountant_tier.go`). `EntryFacts` starts as
   `TTL` 5m and `LifetimeUnknown`. `apply.CacheLifetime` (the cold gate's rule) sets `LifetimeExact` or
   `LifetimeMinimum` when it knows the provider. The provider-to-lifetime table itself (Anthropic's two

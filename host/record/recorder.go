@@ -113,9 +113,22 @@ type clientHash struct {
 // Siblings.Forget(rec.Sibling) (a rejected response) or Siblings.LowerOneHour(rec.Sibling) (its own
 // usage showed a lower tier than this entry asked for) -- before it calls Compute for the request
 // the correction is about.
+//
+// Thread and Facts are exactly what End passed to accountant.Request.EndRequest (Facts.SharedWarm
+// already resolved from Siblings.Enter). A host whose own usage disproves a fact End guessed at --
+// the one case today is a SharedWarm credit a sibling's body matched but the response's real usage
+// shows was not actually read from cache -- corrects it by calling
+// req.EndRequest(rec.Thread, rec.Forwarded, rec.Breakpoints, correctedFacts) again, with one field of
+// rec.Facts changed, before it calls Compute or Price for the request the correction is about.
+// EndRequest is safe to call twice this way: the second call's reported operations are unchanged
+// from the first, so nothing is counted again; only the facts (and so the computed result) change.
+// Pair a SharedWarm correction with Siblings.Forget(rec.Sibling) or Siblings.LowerOneHour(rec.Sibling)
+// so the store agrees with what Compute will now price.
 type EndRecord struct {
 	Client, Forwarded accountant.Body
 	Breakpoints       []accountant.Breakpoint
+	Thread            accountant.Thread
+	Facts             accountant.EntryFacts
 	Sibling           SiblingRef
 }
 
@@ -161,7 +174,7 @@ func (s *Recorder) End(req *accountant.Request, th accountant.Thread, forwarded 
 	pos, ref := s.Siblings.Enter(meta, th.ID, facts.TTL, fwd, bps)
 	facts.SharedWarm = pos
 	req.EndRequest(th, fwd, bps, facts)
-	rec := EndRecord{Client: client, Forwarded: fwd, Breakpoints: bps, Sibling: ref}
+	rec := EndRecord{Client: client, Forwarded: fwd, Breakpoints: bps, Thread: th, Facts: facts, Sibling: ref}
 	if s.OnEnd != nil {
 		s.OnEnd(req, rec)
 	}
