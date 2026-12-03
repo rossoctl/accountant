@@ -282,6 +282,96 @@ func TestCacheWrite1hRejectsNearMaxInt64Window(t *testing.T) {
 	}
 }
 
+// TestLenientChatFieldsRejectMalformedValues pins the same malformed-value rejection as
+// TestCacheWrite1hRejectsMalformedValues, for the chat dialect's litellm-anthropic fallback
+// fields (cache_read_input_tokens, cache_creation_input_tokens): a wrong-typed value reads as
+// absent, not coerced or defaulted to a reported zero. Unlike CacheWrite1h, a negative value is
+// NOT rejected here — these two fields' own host (the gateway shape this fallback mirrors) has no
+// negative guard on them either, only a type check (see lenientInt).
+func TestLenientChatFieldsRejectMalformedValues(t *testing.T) {
+	for _, c := range []struct {
+		raw     string
+		wantSet bool
+		want    int64
+	}{
+		{`60`, true, 60},
+		{`60.0`, true, 60},
+		{`6e1`, true, 60},
+		{`-1`, true, -1}, // accepted: unlike CacheWrite1h, these fields have no negative guard.
+		{`60.5`, false, 0},
+		{`"60"`, false, 0},
+		{`true`, false, 0},
+		{`null`, false, 0},
+		{`[]`, false, 0},
+		{`{}`, false, 0},
+		{`1e300`, false, 0},
+		{`9223372036854775808`, false, 0},
+	} {
+		t.Run(c.raw, func(t *testing.T) {
+			in := `{"prompt_tokens":100,"completion_tokens":7,"cache_read_input_tokens":` + c.raw +
+				`,"cache_creation_input_tokens":` + c.raw + `}`
+			got, _, ok := Parse(gjson.Parse(in))
+			if !ok {
+				t.Fatalf("Parse reported !ok for %q", in)
+			}
+			wantPresent := Kind(0)
+			if c.wantSet {
+				wantPresent = KindCacheRead | KindCacheWrite
+			}
+			if got.Present&(KindCacheRead|KindCacheWrite) != wantPresent {
+				t.Errorf("Present&(read|write) = %v, want %v", got.Present&(KindCacheRead|KindCacheWrite), wantPresent)
+			}
+			if got.CacheRead != c.want {
+				t.Errorf("CacheRead = %d, want %d", got.CacheRead, c.want)
+			}
+			if got.CacheWrite != c.want {
+				t.Errorf("CacheWrite = %d, want %d", got.CacheWrite, c.want)
+			}
+		})
+	}
+}
+
+// TestLenientChatFieldsPrecedence covers how the malformed-vs-absent distinction on the
+// litellm-anthropic fallback fields interacts with this dialect's existing OpenAI-shaped-wins
+// precedence (see "chat prefers the ... over the anthropic-named field" in TestParse).
+func TestLenientChatFieldsPrecedence(t *testing.T) {
+	// The OpenAI-shaped nested field wins even when the Anthropic-named fallback is malformed:
+	// the fallback is never consulted once the nested field exists, valid or not.
+	t.Run("openai-shaped field wins over a malformed anthropic-named field", func(t *testing.T) {
+		in := `{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":10},` +
+			`"cache_read_input_tokens":"bad","cache_creation_input_tokens":"bad"}`
+		got, _, ok := Parse(gjson.Parse(in))
+		if !ok {
+			t.Fatalf("Parse reported !ok for %q", in)
+		}
+		if got.CacheRead != 80 || got.CacheWrite != 10 {
+			t.Errorf("CacheRead/CacheWrite = %d/%d, want 80/10 (the openai-shaped fields, unaffected by the malformed fallback)",
+				got.CacheRead, got.CacheWrite)
+		}
+		if got.Present&(KindCacheRead|KindCacheWrite) != KindCacheRead|KindCacheWrite {
+			t.Errorf("Present&(read|write) = %v, want both set from the openai-shaped fields", got.Present&(KindCacheRead|KindCacheWrite))
+		}
+	})
+	// With no OpenAI-shaped field at all, a malformed fallback reads as fully absent: no count,
+	// no Present bit — the same as the field never having been on the wire.
+	t.Run("malformed anthropic-named field with no openai-shaped field reads as absent", func(t *testing.T) {
+		in := `{"prompt_tokens":100,"completion_tokens":7,"cache_read_input_tokens":"bad","cache_creation_input_tokens":"bad"}`
+		got, _, ok := Parse(gjson.Parse(in))
+		if !ok {
+			t.Fatalf("Parse reported !ok for %q", in)
+		}
+		if got.CacheRead != 0 || got.CacheWrite != 0 {
+			t.Errorf("CacheRead/CacheWrite = %d/%d, want 0/0", got.CacheRead, got.CacheWrite)
+		}
+		if got.Present&(KindCacheRead|KindCacheWrite) != 0 {
+			t.Errorf("Present&(read|write) = %v, want neither set (field absent, not a reported zero)", got.Present&(KindCacheRead|KindCacheWrite))
+		}
+		if got.FreshInput != 100 {
+			t.Errorf("FreshInput = %d, want 100 (the full prompt, with no cache tier taken out of it)", got.FreshInput)
+		}
+	})
+}
+
 // TestZero covers every field, including CacheWrite1h: Zero's doc says "every count", and the
 // bitwise OR must name all five fields or a hand-built Tiers (not just one that came through
 // Parse, which keeps CacheWrite1h <= CacheWrite) can report Zero()==true with a real 1h count.

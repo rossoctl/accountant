@@ -667,6 +667,16 @@ How the proxy books what passes:
   than coerced or truncated by gjson's own `.Int()` into a figure that was never actually reported.
   Ported from Cortex's own `cacheWrite1h` (`core/parse/inference/anthropic.go`), found missing here
   while adopting this package for Cortex's own usage parsing.
+- **The LiteLLM-hybrid chat fields are validated too, more leniently.** `cache_read_input_tokens`/
+  `cache_creation_input_tokens`, read as the chat dialect's fallback above, go through the same
+  `lenientInt` helper `cacheWrite1h` now uses for its own type check — a wrong-typed value (a
+  string, a bool, an array, an object, a non-integer float, or one past float64's exact-integer
+  range) reads as absent, not a reported zero. Unlike `cacheWrite1h`, a negative value is accepted
+  as-is: Cortex's own `lenientCount` (`core/parse/inference/inference.go`), the reference this
+  fallback mirrors, has no negative guard on these two fields either, only the type check — ported
+  to match, not invented. Found during a second attempt at adopting this package for Cortex: the
+  bare `.Int()` this fallback used before this fix had the identical defect class `cacheWrite1h`'s
+  own fix just closed, on these two fields instead.
 - **Field presence.** `Tiers.Present` is a `Kind` bitmask naming which of `FreshInput`, `CacheRead`,
   `CacheWrite` and `Output` the wire actually carried a field for, as opposed to a count this
   package reports as a benign zero because that event's dialect did not carry the field at all —
