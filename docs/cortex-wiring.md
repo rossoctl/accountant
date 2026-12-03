@@ -709,8 +709,12 @@ How the proxy books what passes:
   1h ask was billed as
   5m, the proxy calls `LowerTTL(5m)` before `Compute` (#919). A store of at most 8192 entries remembers
   each thread's billed tier (#1078); `host/record.TierStore` (accountant#150) now holds that store, keyed
-  with `record.PingKey` like the ping store, with the same 8192 bound and the same whole-map reset when it
-  is full and a new key arrives (not LRU). The `BilledTTL` rule that reads it stays with the host: it
+  with `record.PingKey` like the ping store. `TierStore` originally kept the proxy's own 8192 bound and
+  whole-map reset when full and a new key arrives (not LRU); a later fix raised it to 10,000 entries,
+  trimmed to 9,000 strictly oldest-`at`-first once full, the same shape as `PingStore`'s own fix — a
+  thread that loses its entry under the trim still meets the asked tier on its next read-only turn
+  (the pre-existing behavior this store already documented for the reset case), but the trim no longer
+  forgets every other thread's tier at once to make room for one new key. The `BilledTTL` rule that reads it stays with the host: it
   depends on the host's own billed-tier split. The rule is `accountant.HeadLifetimeOneHour` (added for cortex#2259;
   `accrec.BilledTTL` calls it too, as `keepalive.HeadLifetimeOneHour` before the move):
   1. A response that wrote to the cache bills its HEAD at the tier of the HEAD's breakpoint: 1h as soon as
@@ -732,9 +736,11 @@ How the proxy books what passes:
   rossoctl/cortex#2260, which switched it to this section's rule. Neither host saves the tier in a snapshot.
 - **The shared stores (`host/record`, accountant#150).** `host/record` now holds the three stores above as
   one package: `record.PingStore`, `record.SiblingStore` and `record.TierStore`. The code moved from
-  context-guru's own copy, unchanged in bound and eviction — except `PingStore`, whose bound and eviction
-  a later fix raised to 10,000 entries, trimmed to 9,000 strictly oldest-`at`-first, instead of context-guru's
-  own smaller 4096-entry arbitrary (map-order) eviction. The stores stay key-agnostic: `PingStore` and
+  context-guru's own copy, unchanged in bound and eviction — except `PingStore` and `TierStore`, whose
+  bound and eviction a later fix raised to 10,000 entries, trimmed to 9,000 strictly oldest-`at`-first,
+  instead of context-guru's own smaller (4096 and 8192, respectively) unbounded-by-age eviction
+  (`PingStore`'s arbitrary map-order pick, one entry per `Put`; `TierStore`'s whole-map reset, all at
+  once). The stores stay key-agnostic: `PingStore` and
   `TierStore` take a plain string key, and `record.PingKey(session, threadID)` gives the one format both
   expect (session and thread joined by a NUL byte). The host still maps its own primary-thread name onto
   the library's first thread ("main") and passes the mapped id to `PingKey`: that mapping depends on the
