@@ -734,7 +734,22 @@ How the proxy books what passes:
   lands, so a later, pinged request on another thread of the same session still sees it as a sibling.
   Through `Recorder.End` the gate changes no booked figure (a request with no ping facts never reaches
   the `Compute` rescue that would read the credit), only the `shared_warm` telemetry attribute and
-  parity with Cortex's own `enter`.
+  parity with Cortex's own `enter`. `record.Recorder.End`'s own `EndRecord` carries the `Thread` and
+  `Facts` it gave `Request.EndRequest` (`Facts.SharedWarm` already resolved from `Enter`), so a host
+  whose own usage disproves a fact `End` guessed — the `SiblingStore` case is a `SharedWarm` credit
+  the response's usage shows was wrong — can correct `EntryFacts` directly: call
+  `req.EndRequest(rec.Thread, rec.Forwarded, rec.Breakpoints, correctedFacts)` again before `Compute`
+  runs. `EndRequest` is safe to call again this way, provided the host calls `Add` for every reported
+  operation before the first `EndRequest` and not again before the second: with the same ops reported
+  both times, the second call's active-operation bookkeeping is unchanged, so nothing is counted
+  twice — only the facts, and so what `Compute` prices, change. `rec.Sibling` is this request's OWN
+  entry in the store (what `Enter` just registered it as, for a later sibling to match against), not
+  the other thread's entry that earned the wrong `SharedWarm` here — `Compute` never reads the store,
+  so a `SharedWarm` correction alone needs no call to `Forget`/`LowerOneHour`. Call
+  `Siblings.Forget(rec.Sibling)` or `Siblings.LowerOneHour(rec.Sibling)` only when this request's own
+  usage also disproves what ITS OWN entry promises a later sibling; the OTHER thread's stale entry,
+  the one whose `SharedWarm` credit is being corrected here, is fixed through that thread's own
+  `EndRecord.Sibling`, from its own `End` call, not this one's.
 - **Billed lifetime** (`proxy/accountant_wire.go`, `proxy/accountant_tier.go`). `EntryFacts` starts as
   `TTL` 5m and `LifetimeUnknown`. `apply.CacheLifetime` (the cold gate's rule) sets `LifetimeExact` or
   `LifetimeMinimum` when it knows the provider. The provider-to-lifetime table itself (Anthropic's two
