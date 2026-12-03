@@ -43,6 +43,9 @@ operations in tokens per billing tier. See [README.md](README.md) and [docs/](do
    If you changed `metrics/`, `host/` or `events/`, run the same three from inside that directory
    too: each is its own Go module, and `./...` from the repo root does not reach into it.
 3. If you changed a dependency or removed an import, run `go mod tidy -diff`. CI gates on it.
+   A nested module's `go.mod` requires the root module at a real version (a tag or a `main`
+   pseudo-version), never `v0.0.0`. If a nested module starts to use newer root code, raise that
+   version in a follow-up PR after the root change merges. See `RELEASING.md`.
 4. If you changed `test/gen/gen_cases.py`, run `go generate ./test/cases`. CI fails when the JSON cases are
    out of date.
 5. If you change the behavior of `Compute`, update `docs/` in the same PR. The spec and the design

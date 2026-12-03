@@ -19,13 +19,25 @@ Go finds a nested module only from a tag that starts with its folder name: `metr
 extra tags, a host must pin a nested module to a commit pseudo-version. Hosts pin tags, never
 commits. So each release has all four tags, with the same version number.
 
-`metrics/go.mod` and `events/go.mod` require `github.com/rossoctl/accountant v0.0.0` and use
-`replace ... => ../`. `host/go.mod` has the same `replace` line, but no `require` yet: nothing in
-`host/` imports the root module today, and `go mod tidy` drops a requirement that nothing uses, so
-CI's `go mod tidy -diff` would fail if one were added now. `host/go.mod` gains the `require` with
-its first package that imports the root module. Go ignores a `replace` in a dependency. A host must
-require all four modules at the same version. The depending host's own `require` then wins (MVS
-picks the highest version), and `v0.0.0` is never fetched.
+## The root requirement in a nested module
+
+`metrics/go.mod`, `host/go.mod` and `events/go.mod` each use `replace github.com/rossoctl/accountant => ../`.
+Inside this repo, the `replace` builds each nested module against the root code at the same commit.
+
+Go uses a `replace` only in the main module. A host that imports a nested module ignores the nested
+module's `replace`. So the nested module's `require` of the root module is the only minimum it can set
+for the root module. Go takes the highest version that any module requires (MVS).
+
+- **The `require` names a real root version: a tag or a `main` pseudo-version.** Never use `v0.0.0`.
+  With `v0.0.0`, the host's own root pin wins, even when that pin is older than the root code the
+  nested module was tested with. The build then mixes versions, and no test checks the mix.
+- **Raise the `require` when a nested module starts to need newer root code.** A commit cannot name its
+  own pseudo-version. So merge the root change first. Then raise the `require` in a second PR.
+- `TestNestedModulesRequireARealRootVersion` (`nested_require_test.go`) fails on a placeholder version.
+  It cannot check that the version is new enough. That stays a review item.
+
+A host should still require all four modules at the same version. The nested module's `require` is a
+floor, not a replacement for that rule.
 
 ## Choose the version
 
