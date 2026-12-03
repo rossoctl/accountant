@@ -53,6 +53,28 @@ func TestParse(t *testing.T) {
 		"chat with bare cache write": {`{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80},"cache_write_tokens":10}`,
 			Tiers{FreshInput: 10, CacheRead: 80, CacheWrite: 10, Output: 7,
 				Present: KindFreshInput | KindCacheRead | KindCacheWrite | KindOutput}, true, true},
+		// A gateway fronting an Anthropic model while presenting a chat-shaped reply reports the
+		// cache split under Anthropic's own field names instead of the nested cached_tokens this
+		// dialect normally uses.
+		"chat with litellm-anthropic cache fields": {`{"prompt_tokens":100,"completion_tokens":7,"cache_read_input_tokens":80,"cache_creation_input_tokens":10}`,
+			Tiers{FreshInput: 10, CacheRead: 80, CacheWrite: 10, Output: 7,
+				Present: KindFreshInput | KindCacheRead | KindCacheWrite | KindOutput}, true, true},
+		// Only the read half reported this way, no write at all.
+		"chat with litellm-anthropic cache read only": {`{"prompt_tokens":100,"completion_tokens":7,"cache_read_input_tokens":80}`,
+			Tiers{FreshInput: 20, CacheRead: 80, Output: 7,
+				Present: KindFreshInput | KindCacheRead | KindOutput}, true, true},
+		// When both the OpenAI-shaped nested field and the Anthropic-named one are on the wire,
+		// the OpenAI-shaped one wins (it is this dialect's own confirmed field).
+		"chat prefers the nested cached_tokens over the anthropic-named field": {
+			`{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80},"cache_read_input_tokens":999}`,
+			Tiers{FreshInput: 20, CacheRead: 80, Output: 7,
+				Present: KindFreshInput | KindCacheRead | KindOutput}, true, true},
+		// Same precedence for the write half: the nested/bare OpenAI-shaped field wins over the
+		// Anthropic-named one.
+		"chat prefers the openai-shaped cache write over the anthropic-named field": {
+			`{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":10},"cache_creation_input_tokens":999}`,
+			Tiers{FreshInput: 10, CacheRead: 80, CacheWrite: 10, Output: 7,
+				Present: KindFreshInput | KindCacheRead | KindCacheWrite | KindOutput}, true, true},
 		"responses with bare cache write": {`{"input_tokens":100,"input_tokens_details":{"cached_tokens":60},"cache_write_tokens":30,"output_tokens":5}`,
 			Tiers{FreshInput: 10, CacheRead: 60, CacheWrite: 30, Output: 5,
 				Present: KindFreshInput | KindCacheRead | KindCacheWrite | KindOutput}, true, true},

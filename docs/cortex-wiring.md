@@ -640,6 +640,18 @@ How the proxy books what passes:
   `respfacts.Miss` (the classification-with-reasons system, #200) and Cortex's `InferenceExtension`
   filling depend on each host's own concepts, so they stay host-specific, as the "the accountant is
   generic" rule requires. This package gives the neutral `Tiers`/`Parse`/`Merger` primitives only.
+- **LiteLLM-hybrid chat replies.** A gateway that fronts an Anthropic model while presenting an
+  OpenAI chat-completions-shaped reply reports the cache split under Anthropic's own field names
+  (`cache_read_input_tokens`, `cache_creation_input_tokens`) alongside the chat dialect's
+  `prompt_tokens`, instead of this dialect's usual nested `prompt_tokens_details.cached_tokens`/
+  `cache_write_tokens` (Cortex's `inferenceUsage.toNeutral`, which already handled this for its own
+  ledger). `usage.Parse`'s chat branch now reads the Anthropic-named fields as a fallback when the
+  OpenAI-shaped ones are absent; the OpenAI-shaped field wins when both are on the wire, same
+  precedence Cortex's own code uses. The Responses dialect needed no equivalent change: its existing
+  `.Exists()` check on `cache_write_tokens` is already stricter than Cortex's own
+  `responsesUsage.toNeutral`, which asserts `KindCacheWrite` whenever `input_tokens_details` is
+  non-nil regardless of whether the write sub-field itself was on the wire — a host adopting this
+  package there picks up a (likely correct) presence-bit tightening, not a regression.
 - **Field presence.** `Tiers.Present` is a `Kind` bitmask naming which of `FreshInput`, `CacheRead`,
   `CacheWrite` and `Output` the wire actually carried a field for, as opposed to a count this
   package reports as a benign zero because that event's dialect did not carry the field at all —

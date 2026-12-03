@@ -64,7 +64,11 @@ func (t Tiers) Zero() bool {
 //	                 input_tokens_details.cache_write_tokens or a bare cache_write_tokens
 //	                 (see cacheWriteTokens; the path is not yet confirmed from the wire)
 //	OpenAI chat      prompt_tokens (includes cache), prompt_tokens_details.cached_tokens,
-//	                 prompt_tokens_details.cache_write_tokens or a bare cache_write_tokens
+//	                 prompt_tokens_details.cache_write_tokens or a bare cache_write_tokens;
+//	                 a gateway re-shaping an Anthropic reply into this dialect's body reports
+//	                 the same cache split under the Anthropic field names instead
+//	                 (cache_read_input_tokens, cache_creation_input_tokens) — read as a
+//	                 fallback, after the OpenAI-shaped fields, when those are absent
 //	Output only      output_tokens alone, or together with the Anthropic cache fields above with
 //	                 no input_tokens: Anthropic's streaming message_delta carries exactly this on
 //	                 the plain path (output_tokens alone), and the split cache counts on the
@@ -121,12 +125,22 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 		if cr := u.Get("prompt_tokens_details.cached_tokens"); cr.Exists() {
 			t.CacheRead = cr.Int()
 			t.Present |= KindCacheRead
+		} else if cr := u.Get("cache_read_input_tokens"); cr.Exists() {
+			// A gateway fronting an Anthropic model while presenting an OpenAI chat-shaped
+			// reply reports the split under Anthropic's own field name instead of the nested
+			// cached_tokens this dialect normally uses. The OpenAI-shaped field wins when both
+			// are on the wire, matching the sibling write check below.
+			t.CacheRead = cr.Int()
+			t.Present |= KindCacheRead
 		}
 		// A write is still inside the prompt total (accountant.go's documented OpenAI conversion
 		// treats prompt_tokens and input_tokens as one rule) and must come out of FreshInput, or it
 		// bills at the fresh rate instead of the write rate.
 		if w, present := cacheWriteTokens(u, "prompt_tokens_details"); present {
 			t.CacheWrite = w
+			t.Present |= KindCacheWrite
+		} else if wr := u.Get("cache_creation_input_tokens"); wr.Exists() {
+			t.CacheWrite = wr.Int()
 			t.Present |= KindCacheWrite
 		}
 		t.FreshInput = max(prompt-t.CacheRead-t.CacheWrite, 0)
