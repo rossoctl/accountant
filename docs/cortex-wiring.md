@@ -432,7 +432,7 @@ the body. Three things stay with the host, by one decision each:
 thread and the forwarded body, and set `EntryFacts.SharedWarm` from the `SiblingStore`), `ComputeSafe`
 (price the request, fail open on a library panic as `compute_panicked`) and `Price` (gate, compute,
 then spend the thread's ping facts). It composes the three stores (W6.6) with the `accountant.Trackers`
-and a `thinkcount.Table`. The code moved from context-guru's `accrec.Recorder`. Three decisions:
+and a `thinkcount.Table`. The code moved from context-guru's `accrec.Recorder`. Four decisions:
 
 - **`Price` keeps its own gate, it does not call `skip.Reason`.** By the time `Price` runs, `Begin`
   opened the record, so the no-session and server-held-history rows are moot. `Price`'s gate is the last
@@ -447,6 +447,13 @@ and a `thinkcount.Table`. The code moved from context-guru's `accrec.Recorder`. 
 - **Body-building gained a counted entry point.** `Begin`/`End` price a client's returned thinking block
   at its own count (D16, W6.3), so this PR added `wire.ParseCounted(raw, count)`; `wire.Parse` is now
   `ParseCounted(raw, nil)`.
+- **`Begin` drops the client body's parse error; `BeginErr` gives it to the host.** `wire.ParseCounted`
+  returns an error only for a body that is not valid JSON, and falls back to an empty `Body`. `Begin`
+  always takes that fallback silently, so a host that forwards an unparseable client body still gets a
+  record -- but one whose "before" state is empty, so the later `End` call sees the real forwarded body
+  as entirely new content. A host that instead wants no record at all for an invalid body (the stricter
+  rule some hosts already run themselves) calls `BeginErr`, checks the error, and calls `Drop` instead of
+  `End`/`Price` when it is non-nil.
 
 `Record`, `LowerTTL` and `RatioFor`/`RatioTextFor` did NOT move in this PR. `Record` needs the envelope
 diff (`EnvelopeOpsFor`, a separate in-review PR) and `BilledForwarded` (tool-deferral, host-only).

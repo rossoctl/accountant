@@ -280,6 +280,25 @@ func TestBeginErrReturnsNoErrorOnAValidBody(t *testing.T) {
 	}
 }
 
+// The full abort path: BeginErr, Drop on the error, and never call End/Price. A later request on
+// the same thread prices as if the aborted request never happened -- BeginRequest opens no thread
+// state, so dropping an unused Request leaves nothing behind to diff against.
+func TestBeginErrAbortedRequestLeavesNoStateForTheNextOne(t *testing.T) {
+	r := NewRecorder()
+	bad, err := r.BeginErr(recMeta(1, "s"), []byte("not json"))
+	if err == nil {
+		t.Fatal("BeginErr err = nil, want a parse error")
+	}
+	r.Drop(bad) // the abort: no End, no Price
+
+	m0, m1 := mustRecMsg("user", "first"), mustRecMsg("user", "second")
+	req := r.Begin(recMeta(2, "s"), recBody(m0, m1))
+	rec := r.End(req, ThreadOf("main", "", false), recBody(m0, m1), nil, recFacts)
+	if len(rec.Client.Pos) != 2 {
+		t.Fatalf("Client.Pos = %+v, want 2 positions, same as if the aborted request never ran", rec.Client.Pos)
+	}
+}
+
 func TestRecordThinkingAndNilSafety(t *testing.T) {
 	r := NewRecorder()
 	r.RecordThinking(thinkcount.Response{Opaques: []string{"sig"}, Tokens: 1000, HasTokens: true})

@@ -93,7 +93,7 @@ func (s *Recorder) RescueFactsMissing() int64 {
 // parse reads a request body with the thinking counts the Recorder keeps (design D16). An invalid
 // body gives an empty accountant.Body, the same as a body with no messages, and the error
 // wire.ParseCounted gave. End always drops it, because a request the proxy forwarded still ends and
-// must be recorded; Begin drops it too, unless the caller used BeginErr.
+// must be recorded; Begin drops it too, BeginErr gives it to the caller.
 func (s *Recorder) parse(raw []byte) (accountant.Body, []accountant.Breakpoint, error) {
 	return wire.ParseCounted(raw, s.Thinking.Lookup)
 }

@@ -20,8 +20,11 @@
 // (open the record with the client body), End (record the operations, the thread and the forwarded
 // body, and set EntryFacts.SharedWarm from the SiblingStore), ComputeSafe (price the request, and
 // fail open on a library panic) and Price (gate on the structural reasons that remain once a record
-// is open, then compute, then spend the thread's ping facts). It knows no host concept: a host maps
-// its own primary-thread name onto "main" before it calls the Recorder.
+// is open, then compute, then spend the thread's ping facts). BeginErr is Begin, plus the client
+// body's parse error: a host that wants no record at all for an invalid body checks the error and
+// calls Drop instead of End/Price, rather than take Begin's default of an empty-body record. It
+// knows no host concept: a host maps its own primary-thread name onto "main" before it calls the
+// Recorder.
 //
 // The stores are key-agnostic: PingStore and TierStore take a plain string key, so the host chooses
 // its own key format. PingKey gives the one format both expect, session and thread joined, so a host
