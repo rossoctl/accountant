@@ -1,6 +1,7 @@
 package record
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -375,10 +376,114 @@ func TestSiblingStoreImportBoundsThreadsPerSession(t *testing.T) {
 	}
 }
 
-// A nil store's Import, Forget and LowerOneHour are safe no-ops.
+// A nil store's Import, Forget, LowerOneHour, Export and Len are safe no-ops.
 func TestSiblingStoreNilSafety(t *testing.T) {
 	var s *SiblingStore
 	s.Import(nil, time.Now()) // must not panic
 	s.Forget(SiblingRef{ok: true})
 	s.LowerOneHour(SiblingRef{ok: true})
+	if got := s.Export(time.Now()); got != nil {
+		t.Fatalf("Export on a nil store = %v, want nil", got)
+	}
+	if got := s.Len(); got != 0 {
+		t.Fatalf("Len on a nil store = %d, want 0", got)
+	}
+}
+
+// A "5m" breakpoint lives 5 minutes, even when the entry it belongs to has a longer ttl (the same
+// rule the engine's own segTTL applies to a stored segment): a mixed-TTL body must not let a 5m
+// breakpoint ride the entry's 1h ttl.
+func TestSharedWarmFiveMinuteBreakpointDoesNotRideEntryTTL(t *testing.T) {
+	s := NewSiblingStore()
+	t0 := time.Unix(1_700_000_000, 0)
+	// EntryFacts.TTL is "from the breakpoint that wrote it": a body with both a 5m and a later 1h
+	// breakpoint gets an entry ttl of 1h, but the 5m breakpoint itself must still die at 5m.
+	bps := []accountant.Breakpoint{
+		{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 0}, TTL: "5m"},
+		{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 2}, TTL: "1h"},
+	}
+	_ = s.SharedWarm(meta("s1", t0), "sib", time.Hour, sharedBody("a", "b", "c", "z"), bps)
+	at := t0.Add(40 * time.Minute) // past the 5m breakpoint's own life, well inside the entry's 1h ttl
+	if got := s.SharedWarm(meta("s1", at), "main", time.Hour, sharedBody("a", "x"), nil); got != nil {
+		t.Fatalf("SharedWarm = %+v, want nil: the 5m breakpoint must not live as long as the entry's 1h ttl", *got)
+	}
+}
+
+// Enter compares models by RequestMeta.ModelKey, not by Model, when ModelKey is set -- the same
+// rule the library's own engine uses. Two requests with the same ModelKey but different Model
+// spellings are still siblings; without this rule they would wrongly mismatch.
+func TestSharedWarmModelKeyOverridesModelSpelling(t *testing.T) {
+	s := NewSiblingStore()
+	t0 := time.Unix(1_700_000_000, 0)
+	m1 := accountant.RequestMeta{Session: "s1", At: t0, Model: "claude-sonnet-4-5-20250929", ModelKey: "sonnet"}
+	m2 := accountant.RequestMeta{Session: "s1", At: t0.Add(time.Minute), Model: "claude-sonnet-4-5", ModelKey: "sonnet"}
+	_ = s.SharedWarm(m1, "sib", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1))
+	want := accountant.Position{Section: accountant.SectionMessages, Index: 1}
+	if got := s.SharedWarm(m2, "main", time.Hour, sharedBody("a", "b", "c"), nil); got == nil || *got != want {
+		t.Fatalf("SharedWarm = %v, want %+v: same ModelKey, different Model spelling, still a sibling", got, want)
+	}
+}
+
+// A sibling whose own request started after the reader's is never credited: it cannot have warmed
+// anything the reader's own request could see yet.
+func TestSharedWarmSiblingStartedAfterReaderIsNotCredited(t *testing.T) {
+	s := NewSiblingStore()
+	t0 := time.Unix(1_700_000_000, 0)
+	_ = s.SharedWarm(meta("s1", t0.Add(time.Minute)), "sib", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1))
+	if got := s.SharedWarm(meta("s1", t0), "main", time.Hour, sharedBody("a", "b", "c"), nil); got != nil {
+		t.Fatalf("SharedWarm %+v, want nil: the sibling's own request started after the reader's", *got)
+	}
+}
+
+// A SiblingRef issued before an Import must never match an entry Import just wrote: Import must
+// keep the seq counter monotonic across the replacement, or a stale ref can land on, and corrupt,
+// an unrelated freshly-imported entry (the exact bug this test pins).
+func TestImportKeepsSeqMonotonicSoAStaleRefCannotCorruptAnImportedEntry(t *testing.T) {
+	s := NewSiblingStore()
+	t0 := time.Unix(1_700_000_000, 0)
+	_, refA := s.Enter(meta("s1", t0), "main", time.Hour, sharedBody("a"), nil) // request A
+	if !refA.ok {
+		t.Fatal("refA should be live")
+	}
+	_, refB := s.Enter(meta("s1", t0.Add(time.Minute)), "main", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1)) // request B replaces A
+	if !refB.ok {
+		t.Fatal("refB should be live")
+	}
+	// A snapshot taken after B, then reloaded onto the live store (a restart or a reload, not a
+	// fresh store): B's entry is re-imported, and without the fix gets a seq that collides with
+	// refA's.
+	wire := s.Export(t0.Add(2 * time.Minute))
+	s.Import(wire, t0.Add(2*time.Minute))
+	// A's own (now very stale) correction arrives after the reload. It must do nothing: A's entry
+	// was replaced by B long before the import.
+	s.Forget(refA)
+	want := accountant.Position{Section: accountant.SectionMessages, Index: 1}
+	got := s.SharedWarm(meta("s1", t0.Add(3*time.Minute)), "other", time.Hour, sharedBody("a", "b", "c"), nil)
+	if got == nil || *got != want {
+		t.Fatalf("after Import then a stale Forget(refA), SharedWarm = %v, want %+v (B's imported entry must survive)", got, want)
+	}
+}
+
+// Import's snapshot wire format round-trips through real JSON (the shape a host's state file
+// actually uses), not just the in-memory Go values.
+func TestSiblingWireRoundTripsThroughJSON(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	w := SiblingWire{At: t0, Model: "m", Fwd: sharedBody("a", "b"), BPs: bpAt(accountant.SectionMessages, 0), TTL: time.Hour}
+	raw, err := json.Marshal(map[string]map[string]SiblingWire{"s1": {"main": w}})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var back map[string]map[string]SiblingWire
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	got := back["s1"]["main"]
+	if !got.At.Equal(w.At) || got.Model != w.Model || got.TTL != w.TTL || len(got.BPs) != 1 {
+		t.Fatalf("round-tripped SiblingWire = %+v, want %+v", got, w)
+	}
+	s := NewSiblingStore()
+	s.Import(back, t0.Add(time.Minute))
+	if n := s.Len(); n != 1 {
+		t.Fatalf("Len after importing the round-tripped wire = %d, want 1", n)
+	}
 }

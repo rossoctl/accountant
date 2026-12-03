@@ -67,11 +67,15 @@ type siblingEntry struct {
 }
 
 // bpLife is how long the cache entry that ends at breakpoint bp lives, counted from its own
-// request's time (e.at). A 1-hour breakpoint lives an hour even when the entry's own ttl is
-// shorter.
+// request's time (e.at). It mirrors the engine's own segTTL (internal/engine/compute.go): "1h"
+// lives an hour and "5m" lives 5 minutes, each regardless of the entry's own ttl; any other string
+// (empty, or a typo) falls back to the entry's ttl, with no warning, the same as segTTL.
 func (e siblingEntry) bpLife(bp accountant.Breakpoint) time.Duration {
-	if bp.TTL == "1h" {
+	switch bp.TTL {
+	case "1h":
 		return oneHourTTL
+	case "5m":
+		return 5 * time.Minute
 	}
 	return e.ttl
 }
@@ -110,9 +114,14 @@ func (s *SiblingStore) SharedWarm(meta accountant.RequestMeta, thread string, tt
 // overstated, as before this store. The returned reference lets this request leave the store again
 // (Forget) once it is known to have never written the cache, or correct its own entry
 // (LowerOneHour) once its usage shows a lower tier than it asked for -- a host that corrects an
-// entry must do so before it calls Compute for the request the correction is about, the same
-// ordering a host's own billed-tier correction needs, since Compute reads the Siblings state the
-// correction is meant to change.
+// entry must do so before the NEXT reader of this thread or its siblings calls End (which is what
+// reads this entry into a SharedWarm position), the same ordering a host's own billed-tier
+// correction needs.
+//
+// fwd and bps are kept by reference: a caller that reuses or mutates the slice it passed after this
+// call changes what the store remembers for this thread (review of accountant#167). A host gives
+// Enter a body and breakpoints it is done with for this request, as every known caller does, so
+// this is not copied here.
 func (s *SiblingStore) Enter(meta accountant.RequestMeta, thread string, ttl time.Duration,
 	fwd accountant.Body, bps []accountant.Breakpoint) (*accountant.Position, SiblingRef) {
 	if s == nil || meta.Session == "" {
@@ -299,8 +308,11 @@ func (s *SiblingStore) trimLocked() {
 	s.n = siblingsTrimTo
 }
 
-// Len is how many entries the store holds, over all sessions. Tests only.
+// Len is how many entries the store holds, over all sessions. Nil-safe. Tests only.
 func (s *SiblingStore) Len() int {
+	if s == nil {
+		return 0
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.n
@@ -321,8 +333,12 @@ type SiblingWire struct {
 // Export returns the store for a host's snapshot file, session by session and thread by thread, at
 // now (the host's own clock). An entry no breakpoint could still credit -- its age is already past
 // oneHourTTL, the longest any breakpoint lives (bpLife) -- is left out: it could never be a live
-// sibling again, and keeping it would only cost the file bytes.
+// sibling again, and keeping it would only cost the file bytes. Nil-safe: a host that snapshots
+// without a sibling store gets nil.
 func (s *SiblingStore) Export(now time.Time) map[string]map[string]SiblingWire {
+	if s == nil {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.sessions) == 0 {
@@ -359,8 +375,16 @@ func (s *SiblingStore) Import(in map[string]map[string]SiblingWire, now time.Tim
 	if s == nil {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// seq starts past the live store's own counter, not at 0: a SiblingRef issued before this
+	// Import (seq at most the old s.seq) must never equal an imported entry's seq, or Forget and
+	// LowerOneHour would find a seq match and edit the wrong, just-imported entry instead of doing
+	// nothing, as their own contract requires for a ref an import (or any other write) replaced.
+	seq := s.seq
 	sessions := map[string]map[string]siblingEntry{}
-	n, seq := 0, uint64(0)
+	n := 0
+sessionLoop:
 	for sess, th := range in {
 		threads := map[string]siblingEntry{}
 		for id, w := range th {
@@ -381,15 +405,19 @@ func (s *SiblingStore) Import(in map[string]map[string]SiblingWire, now time.Tim
 				delete(threads, oldest)
 				n--
 			}
+			// Checked inside the thread loop, not only after a whole session is added: the overall
+			// bound must hold within one entry of siblingsMax, not within one session's worth of it
+			// (review finding).
+			if n > siblingsMax {
+				if len(threads) > 0 {
+					sessions[sess] = threads
+				}
+				break sessionLoop // Export never gives more entries than fit; only a hand-edited file does
+			}
 		}
 		if len(threads) > 0 {
 			sessions[sess] = threads
-			if n > siblingsMax {
-				break // Export never gives more entries than fit; only a hand-edited file does
-			}
 		}
 	}
-	s.mu.Lock()
 	s.sessions, s.n, s.seq = sessions, n, seq
-	s.mu.Unlock()
 }
