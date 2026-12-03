@@ -659,11 +659,14 @@ How the proxy books what passes:
 - **Manual pings** are priced, but their facts are not stored. The saving of a manual ping is already
   booked on its own row. A stored fact would let the next request credit the same write again
   (#768 B3).
-- **Ping facts.** A `PingStore` holds them, at most 4096 entries keyed by session and thread. The request
+- **Ping facts.** The proxy's own `PingStore` holds them, at most 4096 entries keyed by session and thread. The request
   reads the facts, and after `Compute` it drops them only if their `PingWindow` is the one it read. The
   proxy counts `cg_keepalive_rescue_facts_missing_total` when a request ended a gap with pings but found
-  no facts. `host/record` (accountant#150) now holds this store (`record.PingStore`), with the same 4096
-  bound, the same arbitrary (map-order) eviction, and the same peek-then-drop-on-price rule.
+  no facts. `host/record` (accountant#150) now holds this store (`record.PingStore`), with the same
+  peek-then-drop-on-price rule, but a raised, differently-evicted bound: 10,000 entries, trimmed down to
+  9,000 strictly oldest-by-`at`-first once full (`PingStoreMax`/`PingStoreTrimTo`), not this proxy's own
+  smaller 4096-entry arbitrary (map-order) eviction. A host adopting `record.PingStore` in place of its
+  own bound takes on this new bound and eviction order, not the old 4096/arbitrary one.
 - **Shared warmth (R54)** (`proxy/accountant_shared.go`). The proxy keeps the last forwarded `Body` and
   breakpoints of each thread: at most 4096 sessions, at most 64 threads each. The siblings are the other
   threads of the session, inside the TTL and not later than this request. `host/record.SiblingStore`
@@ -708,16 +711,19 @@ How the proxy books what passes:
   rossoctl/cortex#2260, which switched it to this section's rule. Neither host saves the tier in a snapshot.
 - **The shared stores (`host/record`, accountant#150).** `host/record` now holds the three stores above as
   one package: `record.PingStore`, `record.SiblingStore` and `record.TierStore`. The code moved from
-  context-guru's own copy, unchanged in bound and eviction. The stores stay key-agnostic: `PingStore` and
+  context-guru's own copy, unchanged in bound and eviction — except `PingStore`, whose bound and eviction
+  a later fix raised to 10,000 entries, trimmed to 9,000 strictly oldest-`at`-first, instead of context-guru's
+  own smaller 4096-entry arbitrary (map-order) eviction. The stores stay key-agnostic: `PingStore` and
   `TierStore` take a plain string key, and `record.PingKey(session, threadID)` gives the one format both
   expect (session and thread joined by a NUL byte). The host still maps its own primary-thread name onto
   the library's first thread ("main") and passes the mapped id to `PingKey`: that mapping depends on the
   host's own thread ids, so it stays with the host. For **Cortex this is a shared concept, not a drop-in
   dedup.** Cortex keeps its own equivalents (`core/accounting/ping.go`, `sibling.go`, and the
-  `threadBilling` store in `host.go`) with different bounds (10,000 entries, trimmed to 9,000 by age) and
-  host-specific features these ported stores do not have: a JSON snapshot of the siblings, and a
-  per-breakpoint "own lifetime" 1h TTL (cortex#1603). A later move to `host/record` would need the host to
-  keep those features itself. Neither host has switched to `host/record` yet.
+  `threadBilling` store in `host.go`) with host-specific features these ported stores do not have: a JSON
+  snapshot of the siblings, and a per-breakpoint "own lifetime" 1h TTL (cortex#1603). Cortex's own ping
+  bound (10,000 entries, trimmed to 9,000 by age) now matches `record.PingStore`'s; its sibling/thread-
+  billing bounds stay its own. A later move to `host/record` would need the host to keep those
+  host-specific features itself. Neither host has switched to `host/record` yet.
 - **Compaction (R55).** `RequestMeta.Compaction` is `CompactionUnknown` after a compaction that the
   proxy found by phrase match. Otherwise it is empty (`proxy/agentcompaction.go`).
 - **Billing.** The proxy sets `Billing{Mode: BillingAPI}` on every request. It does not tell a
