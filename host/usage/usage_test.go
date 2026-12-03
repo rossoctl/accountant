@@ -294,8 +294,9 @@ func TestPresentBitsDistinguishAbsentFromReportedZero(t *testing.T) {
 
 // TestPresenceDiffersBetweenChatWithAndWithoutCacheWrite pins that the not-yet-wire-confirmed
 // cache_write_tokens path (see cacheWriteTokens) sets KindCacheWrite only when the wire actually
-// carried a cache-write field, on either the nested or the bare path documented in accountant.go —
-// not just because the chat dialect in general sometimes carries one.
+// carried a cache-write field — not just because the chat dialect in general sometimes carries
+// one. This covers the nested path only; TestParse's "chat with bare cache write" and "responses
+// with only a bare cache write" cases cover the bare path documented in accountant.go.
 func TestPresenceDiffersBetweenChatWithAndWithoutCacheWrite(t *testing.T) {
 	without, _, ok := Parse(gjson.Parse(`{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80}}`))
 	if !ok {

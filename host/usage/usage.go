@@ -8,12 +8,15 @@ package usage
 
 import "github.com/tidwall/gjson"
 
-// Kind is a bitmask naming which of Tiers' counting fields the wire actually carried a value
-// for, as opposed to a field this package reports as a benign zero because that dialect's event
-// did not carry it at all. A zero on a set bit is "reported zero"; a zero on an unset bit is
-// "not on the wire" — the same distinction a host's own PresentKinds keeps, and the reason this
-// type exists: a caller that apportions cost only when a field was actually reported, or that
-// persists this bitmask into a billing record, needs the two told apart.
+// Kind is a bitmask naming which of Tiers' counting fields the wire actually carried for this
+// event, as opposed to a field this package reports as a benign zero because that dialect's
+// event did not carry it at all. A zero on a set bit means the field was on the wire — a
+// reported zero, or (for FreshInput on the OpenAI dialects) a value clamped to zero because the
+// read and write tiers already covered the whole input total; either way, the field was there. A
+// zero on an unset bit means "not on the wire" — the same distinction a host's own PresentKinds
+// keeps, and the reason this type exists: a caller that apportions cost only when a field was
+// actually reported, or that persists this bitmask into a billing record, needs the two told
+// apart.
 //
 // CacheWrite1h has no bit of its own: it is a SUBSET of CacheWrite (see Tiers), never an
 // addition to it, so it rides on KindCacheWrite, which Parse already sets whenever the cache
