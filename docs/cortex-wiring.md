@@ -647,9 +647,18 @@ How the proxy books what passes:
   `cache_write_tokens` (Cortex's `inferenceUsage.toNeutral`, which already handled this for its own
   ledger). `usage.Parse`'s chat branch now reads the Anthropic-named fields as a fallback when the
   OpenAI-shaped ones are absent; the OpenAI-shaped field wins when both are on the wire, same
-  precedence Cortex's own code uses. The Responses dialect needed no equivalent change: its existing
-  `.Exists()` check on `cache_write_tokens` is already stricter than Cortex's own
-  `responsesUsage.toNeutral`, which asserts `KindCacheWrite` whenever `input_tokens_details` is
+  precedence Cortex's own code uses. This relies on one wire fact, checked against Cortex's own
+  code rather than asserted: the hybrid's `prompt_tokens` still carries the TOTAL (fresh + read +
+  write), not the fresh count alone the way a plain Anthropic block reports it — Cortex's own
+  `inferenceUsage.toNeutral` subtracts both `cache_read_input_tokens` and `cache_creation_input_tokens`
+  from `usage.Input` (seeded from `prompt_tokens`) before using the remainder, and its own doc
+  comment states the same ("prompt_tokens includes both cache counts on the wire — subtract them to
+  get uncached input"). The chat branch also now reads `cache_creation.ephemeral_1h_input_tokens`
+  when the hybrid carries it, same as the Responses and output-only branches already did — missed
+  in the first pass of this change, caught by offload-review round 1 (both reviewers independently
+  flagged the 1h gap and the missing wire-fact citation). The Responses dialect needed no equivalent
+  change: its existing `.Exists()` check on `cache_write_tokens` is already stricter than Cortex's
+  own `responsesUsage.toNeutral`, which asserts `KindCacheWrite` whenever `input_tokens_details` is
   non-nil regardless of whether the write sub-field itself was on the wire — a host adopting this
   package there picks up a (likely correct) presence-bit tightening, not a regression.
 - **Field presence.** `Tiers.Present` is a `Kind` bitmask naming which of `FreshInput`, `CacheRead`,

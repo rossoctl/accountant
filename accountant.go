@@ -39,9 +39,13 @@
 // converting by hand should do the same until the wire shape is pinned. A gateway that fronts an
 // Anthropic model while presenting a prompt_tokens-shaped reply reports the same cache split under
 // Anthropic's own field names (cache_read_input_tokens, cache_creation_input_tokens) instead of the
-// nested ones above; host/usage.Parse reads these as a fallback when the OpenAI-shaped fields are
-// absent, and a host converting by hand should do the same. Usage has no 12-hour tier.
-// Put all writes in CacheWrite and leave CacheWrite1h at 0. The library books a write by the TTL of
+// nested ones above, still folded INTO prompt_tokens the OpenAI way (confirmed against a reference
+// host's own conversion of this exact hybrid shape); host/usage.Parse reads these as a fallback
+// when the OpenAI-shaped fields are absent, and a host converting by hand should do the same. That
+// same gateway can also carry Anthropic's own cache_creation.ephemeral_1h_input_tokens alongside
+// them; a host converting by hand should read it the same way the Anthropic rule above does. A
+// plain OpenAI chat or Responses reply never carries it, so Usage has no 12-hour tier for those.
+// Put all writes in CacheWrite and leave CacheWrite1h at 0 there. The library books a write by the TTL of
 // the Breakpoint, not by CacheWrite1h: only "1h" reaches the long
 // tier. The 2.5x price of a 12-hour write has no tier, so that extra price is not tracked.
 //

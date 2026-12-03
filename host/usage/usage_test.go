@@ -63,6 +63,23 @@ func TestParse(t *testing.T) {
 		"chat with litellm-anthropic cache read only": {`{"prompt_tokens":100,"completion_tokens":7,"cache_read_input_tokens":80}`,
 			Tiers{FreshInput: 20, CacheRead: 80, Output: 7,
 				Present: KindFreshInput | KindCacheRead | KindOutput}, true, true},
+		// Only the write half reported this way, no read at all.
+		"chat with litellm-anthropic cache write only": {`{"prompt_tokens":100,"completion_tokens":7,"cache_creation_input_tokens":10}`,
+			Tiers{FreshInput: 90, CacheWrite: 10, Output: 7,
+				Present: KindFreshInput | KindCacheWrite | KindOutput}, true, true},
+		// The hybrid can carry Anthropic's own 1h breakdown of the write alongside the two fields
+		// above, the same way the Responses and output-only branches already read it (round-1
+		// review finding: the first pass of this fallback missed this call).
+		"chat with litellm-anthropic 1h write": {
+			`{"prompt_tokens":100,"completion_tokens":7,"cache_read_input_tokens":80,"cache_creation_input_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":8}}`,
+			Tiers{FreshInput: 10, CacheRead: 80, CacheWrite: 10, CacheWrite1h: 8, Output: 7,
+				Present: KindFreshInput | KindCacheRead | KindCacheWrite | KindOutput}, true, true},
+		// A 1h count larger than its own block's cache-write total is not a breakdown of it, same
+		// rule as the plain Anthropic branch.
+		"chat with litellm-anthropic 1h oversized in its own block": {
+			`{"prompt_tokens":100,"completion_tokens":7,"cache_read_input_tokens":80,"cache_creation_input_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":50}}`,
+			Tiers{FreshInput: 10, CacheRead: 80, CacheWrite: 10, CacheWrite1h: 0, Output: 7,
+				Present: KindFreshInput | KindCacheRead | KindCacheWrite | KindOutput}, true, true},
 		// When both the OpenAI-shaped nested field and the Anthropic-named one are on the wire,
 		// the OpenAI-shaped one wins (it is this dialect's own confirmed field).
 		"chat prefers the nested cached_tokens over the anthropic-named field": {

@@ -68,7 +68,14 @@ func (t Tiers) Zero() bool {
 //	                 a gateway re-shaping an Anthropic reply into this dialect's body reports
 //	                 the same cache split under the Anthropic field names instead
 //	                 (cache_read_input_tokens, cache_creation_input_tokens) — read as a
-//	                 fallback, after the OpenAI-shaped fields, when those are absent
+//	                 fallback, after the OpenAI-shaped fields, when those are absent. The
+//	                 wire fact this relies on: that gateway still folds both tiers INTO
+//	                 prompt_tokens the OpenAI way, not apart from it the plain Anthropic
+//	                 way — confirmed against a reference host's own working conversion of
+//	                 this exact hybrid shape, which subtracts the same two fields from its
+//	                 prompt_tokens before using the remainder as the fresh count. Also reads
+//	                 cache_creation.ephemeral_1h_input_tokens when the hybrid carries it,
+//	                 same as the two branches above.
 //	Output only      output_tokens alone, or together with the Anthropic cache fields above with
 //	                 no input_tokens: Anthropic's streaming message_delta carries exactly this on
 //	                 the plain path (output_tokens alone), and the split cache counts on the
@@ -128,8 +135,12 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 		} else if cr := u.Get("cache_read_input_tokens"); cr.Exists() {
 			// A gateway fronting an Anthropic model while presenting an OpenAI chat-shaped
 			// reply reports the split under Anthropic's own field name instead of the nested
-			// cached_tokens this dialect normally uses. The OpenAI-shaped field wins when both
-			// are on the wire, matching the sibling write check below.
+			// cached_tokens this dialect normally uses, but still folds both tiers INTO
+			// prompt_tokens the OpenAI way (a reference host's own conversion of this same
+			// hybrid reply subtracts both the read and the write count from prompt_tokens
+			// before using it as the fresh count — it is not reported apart, the way a plain
+			// Anthropic block reports it). The OpenAI-shaped field wins when both are on the
+			// wire, matching the sibling write check below.
 			t.CacheRead = cr.Int()
 			t.Present |= KindCacheRead
 		}
@@ -144,6 +155,7 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 			t.Present |= KindCacheWrite
 		}
 		t.FreshInput = max(prompt-t.CacheRead-t.CacheWrite, 0)
+		t.CacheWrite1h = cacheWrite1h(u, t.CacheWrite)
 	case u.Get("output_tokens").Exists() || u.Get("cache_read_input_tokens").Exists() || u.Get("cache_creation_input_tokens").Exists():
 		// No input_tokens: an output-only event (the Anthropic plain streaming path), or the
 		// Anthropic ?beta=true path's deferred cache split, or both together. Either way there is
