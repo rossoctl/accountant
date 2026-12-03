@@ -206,17 +206,23 @@ func cacheWriteTokens(u gjson.Result, detailsPath string) (value int64, present 
 // than reported as a count larger than the thing it is a subset of.
 //
 // The field itself is validated before use: a non-number (a string, a bool, an array, null, or
-// simply absent), a negative number, a number with a fractional part, or one over the frame's own
-// cacheWrite total is treated as the field not being there at all, the same way an absent field
-// reads as zero. gjson's own .Int() would otherwise coerce a quoted "60" or truncate 60.5 into a
-// count that was never actually on the wire, silently feeding a wrong figure into billing. The
-// over-total bound is checked here, on the float, before any int64 conversion: converting a
-// float64 outside int64's range is implementation-dependent (the Go spec says so), and on amd64 a
-// huge value such as 1e300 lands on a negative int64 rather than erroring, which would otherwise
-// slip past a bound check done after the conversion.
+// simply absent), a negative number, a number with a fractional part, one over the frame's own
+// cacheWrite total, or one over float64's exact-integer range is treated as the field not being
+// there at all, the same way an absent field reads as zero. gjson's own .Int() would otherwise
+// coerce a quoted "60" or truncate 60.5 into a count that was never actually on the wire, silently
+// feeding a wrong figure into billing.
+//
+// The exact-integer bound (2^53-1, the same one gjson's own safeInt uses) is checked before the
+// over-total bound, and both run on the float, before any int64 conversion: past 2^53-1, float64
+// can no longer represent every integer exactly, so a value right at int64's top end can round up
+// to 2^63 and tie the bound exactly even when cacheWrite itself is in range (both round to the same
+// float). Converting a float64 outside int64's range is also implementation-dependent on its own
+// (the Go spec says so) -- on amd64 a huge value such as 1e300 lands on a negative int64 rather
+// than erroring. No real token count comes anywhere near 2^53-1, so this costs nothing.
 func cacheWrite1h(u gjson.Result, cacheWrite int64) int64 {
+	const maxExactInt = 1<<53 - 1
 	v := u.Get("cache_creation.ephemeral_1h_input_tokens")
-	if v.Type != gjson.Number || v.Num < 0 || v.Num != math.Trunc(v.Num) || v.Num > float64(cacheWrite) {
+	if v.Type != gjson.Number || v.Num < 0 || v.Num != math.Trunc(v.Num) || v.Num > maxExactInt || v.Num > float64(cacheWrite) {
 		return 0
 	}
 	return int64(v.Num)

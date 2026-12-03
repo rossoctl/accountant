@@ -265,6 +265,23 @@ func TestCacheWrite1hRejectsMalformedValues(t *testing.T) {
 	}
 }
 
+// TestCacheWrite1hRejectsNearMaxInt64Window pins a narrower edge than the table above: when
+// cacheWrite itself is within 1024 of int64's max, float64(cacheWrite) rounds up to 2^63, the same
+// value a wire 1h count of exactly 2^63 rounds to, so the over-total bound alone (v.Num >
+// float64(cacheWrite)) would tie rather than reject. The separate 2^53-1 exact-integer bound
+// closes this regardless of how cacheWrite rounds.
+func TestCacheWrite1hRejectsNearMaxInt64Window(t *testing.T) {
+	in := `{"input_tokens":10,"cache_creation_input_tokens":9223372036854775807,"output_tokens":5,` +
+		`"cache_creation":{"ephemeral_1h_input_tokens":9223372036854775807}}`
+	got, _, ok := Parse(gjson.Parse(in))
+	if !ok {
+		t.Fatalf("Parse reported !ok for %q", in)
+	}
+	if got.CacheWrite1h != 0 {
+		t.Errorf("CacheWrite1h = %d, want 0 (rejected by the exact-integer bound, not converted)", got.CacheWrite1h)
+	}
+}
+
 // TestZero covers every field, including CacheWrite1h: Zero's doc says "every count", and the
 // bitwise OR must name all five fields or a hand-built Tiers (not just one that came through
 // Parse, which keeps CacheWrite1h <= CacheWrite) can report Zero()==true with a real 1h count.
