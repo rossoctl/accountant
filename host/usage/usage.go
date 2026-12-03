@@ -8,16 +8,39 @@ package usage
 
 import "github.com/tidwall/gjson"
 
+// Kind is a bitmask naming which of Tiers' counting fields the wire actually carried a value
+// for, as opposed to a field this package reports as a benign zero because that dialect's event
+// did not carry it at all. A zero on a set bit is "reported zero"; a zero on an unset bit is
+// "not on the wire" — the same distinction a host's own PresentKinds keeps, and the reason this
+// type exists: a caller that apportions cost only when a field was actually reported, or that
+// persists this bitmask into a billing record, needs the two told apart.
+//
+// CacheWrite1h has no bit of its own: it is a SUBSET of CacheWrite (see Tiers), never an
+// addition to it, so it rides on KindCacheWrite, which Parse already sets whenever the cache
+// tier it is a breakdown of is itself reported.
+type Kind uint8
+
+const (
+	KindFreshInput Kind = 1 << iota
+	KindCacheRead
+	KindCacheWrite
+	KindOutput
+)
+
 // Tiers is one response's billed token counts.
 //
 // FreshInput, CacheRead and CacheWrite are disjoint. CacheWrite1h is a SUBSET of CacheWrite,
 // never an addition to it.
+//
+// Present names which of FreshInput, CacheRead, CacheWrite and Output this block's dialect
+// actually reported a field for; see Kind.
 type Tiers struct {
 	FreshInput   int64
 	CacheRead    int64
 	CacheWrite   int64
 	CacheWrite1h int64
 	Output       int64
+	Present      Kind
 }
 
 // Zero reports whether every count is zero.
@@ -52,39 +75,74 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 	case u.Get("input_tokens").Exists():
 		input := u.Get("input_tokens").Int()
 		hasInput = input != 0
-		t.Output = u.Get("output_tokens").Int()
+		t.Present |= KindFreshInput
+		if out := u.Get("output_tokens"); out.Exists() {
+			t.Output = out.Int()
+			t.Present |= KindOutput
+		}
 		if u.Get("input_tokens_details.cached_tokens").Exists() || u.Get("input_tokens_details.cache_write_tokens").Exists() ||
 			u.Get("cache_write_tokens").Exists() {
 			// Responses includes both cache tiers in input_tokens. The third condition routes here
 			// even when the write is reported bare with no details object at all (no read, write
 			// only); an Anthropic block never carries a top-level cache_write_tokens (its write
 			// field is cache_creation_input_tokens), so this cannot misroute an Anthropic block.
-			t.CacheRead = u.Get("input_tokens_details.cached_tokens").Int()
-			t.CacheWrite = cacheWriteTokens(u, "input_tokens_details")
+			if cr := u.Get("input_tokens_details.cached_tokens"); cr.Exists() {
+				t.CacheRead = cr.Int()
+				t.Present |= KindCacheRead
+			}
+			if w, present := cacheWriteTokens(u, "input_tokens_details"); present {
+				t.CacheWrite = w
+				t.Present |= KindCacheWrite
+			}
 			t.FreshInput = max(input-t.CacheRead-t.CacheWrite, 0)
 		} else {
-			t.CacheRead = u.Get("cache_read_input_tokens").Int()
+			if rd := u.Get("cache_read_input_tokens"); rd.Exists() {
+				t.CacheRead = rd.Int()
+				t.Present |= KindCacheRead
+			}
 			t.FreshInput = input
-			t.CacheWrite = u.Get("cache_creation_input_tokens").Int()
+			if wr := u.Get("cache_creation_input_tokens"); wr.Exists() {
+				t.CacheWrite = wr.Int()
+				t.Present |= KindCacheWrite
+			}
 		}
 		t.CacheWrite1h = cacheWrite1h(u, t.CacheWrite)
 	case u.Get("prompt_tokens").Exists():
 		prompt := u.Get("prompt_tokens").Int()
 		hasInput = prompt != 0
-		t.Output = u.Get("completion_tokens").Int()
-		t.CacheRead = u.Get("prompt_tokens_details.cached_tokens").Int()
+		t.Present |= KindFreshInput
+		if out := u.Get("completion_tokens"); out.Exists() {
+			t.Output = out.Int()
+			t.Present |= KindOutput
+		}
+		if cr := u.Get("prompt_tokens_details.cached_tokens"); cr.Exists() {
+			t.CacheRead = cr.Int()
+			t.Present |= KindCacheRead
+		}
 		// A write is still inside the prompt total (accountant.go's documented OpenAI conversion
 		// treats prompt_tokens and input_tokens as one rule) and must come out of FreshInput, or it
 		// bills at the fresh rate instead of the write rate.
-		t.CacheWrite = cacheWriteTokens(u, "prompt_tokens_details")
+		if w, present := cacheWriteTokens(u, "prompt_tokens_details"); present {
+			t.CacheWrite = w
+			t.Present |= KindCacheWrite
+		}
 		t.FreshInput = max(prompt-t.CacheRead-t.CacheWrite, 0)
 	case u.Get("output_tokens").Exists() || u.Get("cache_read_input_tokens").Exists() || u.Get("cache_creation_input_tokens").Exists():
 		// No input_tokens: an output-only event (the Anthropic plain streaming path), or the
 		// Anthropic ?beta=true path's deferred cache split, or both together. Either way there is
 		// no fresh-input count to report, and hasInput stays false.
-		t.Output = u.Get("output_tokens").Int()
-		t.CacheRead = u.Get("cache_read_input_tokens").Int()
-		t.CacheWrite = u.Get("cache_creation_input_tokens").Int()
+		if out := u.Get("output_tokens"); out.Exists() {
+			t.Output = out.Int()
+			t.Present |= KindOutput
+		}
+		if rd := u.Get("cache_read_input_tokens"); rd.Exists() {
+			t.CacheRead = rd.Int()
+			t.Present |= KindCacheRead
+		}
+		if wr := u.Get("cache_creation_input_tokens"); wr.Exists() {
+			t.CacheWrite = wr.Int()
+			t.Present |= KindCacheWrite
+		}
 		t.CacheWrite1h = cacheWrite1h(u, t.CacheWrite)
 	default:
 		return Tiers{}, false, false
@@ -98,12 +156,16 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 // confirmed path for. accountant.go also flags the write path as not yet confirmed from the wire.
 // Until it is, this reads both the nested path (matching the confirmed sibling field, and preferred
 // when both are present) and the documented bare one, so neither a corpus that nests it nor one
-// that does not silently reads a write as a fresh-rate zero.
-func cacheWriteTokens(u gjson.Result, detailsPath string) int64 {
+// that does not silently reads a write as a fresh-rate zero. present reports whether either path
+// existed on the wire, for Parse's Present bit — distinct from the value being zero.
+func cacheWriteTokens(u gjson.Result, detailsPath string) (value int64, present bool) {
 	if v := u.Get(detailsPath + ".cache_write_tokens"); v.Exists() {
-		return v.Int()
+		return v.Int(), true
 	}
-	return u.Get("cache_write_tokens").Int()
+	if v := u.Get("cache_write_tokens"); v.Exists() {
+		return v.Int(), true
+	}
+	return 0, false
 }
 
 // cacheWrite1h reads cache_creation.ephemeral_1h_input_tokens, checked against this same block's
@@ -151,6 +213,11 @@ func Present(v gjson.Result) bool {
 //
 // Output always keeps the maximum seen, since the wire reports it cumulatively.
 //
+// Present is a UNION across every event added, independent of the value-merge rules above: once a
+// field is observed on the wire, a later event that omits it must not clear the bit. This holds
+// even for FreshInput, whose VALUE is replaced rather than maxed — the bit and the value follow
+// different rules on purpose, the same split a host's own proven-correct stream merge keeps.
+//
 // This matches a host's proven-correct stream merge; see the wiring document in docs/, section W6.6.
 type Merger struct {
 	tiers Tiers
@@ -160,6 +227,7 @@ type Merger struct {
 // Add folds one event's tiers into the merge. hasInput is Parse's second return for this event.
 func (m *Merger) Add(t Tiers, hasInput bool) {
 	m.any = true
+	m.tiers.Present |= t.Present
 	if hasInput {
 		m.tiers.FreshInput = t.FreshInput
 	}

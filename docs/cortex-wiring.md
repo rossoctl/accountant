@@ -640,6 +640,19 @@ How the proxy books what passes:
   `respfacts.Miss` (the classification-with-reasons system, #200) and Cortex's `InferenceExtension`
   filling depend on each host's own concepts, so they stay host-specific, as the "the accountant is
   generic" rule requires. This package gives the neutral `Tiers`/`Parse`/`Merger` primitives only.
+- **Field presence.** `Tiers.Present` is a `Kind` bitmask naming which of `FreshInput`, `CacheRead`,
+  `CacheWrite` and `Output` the wire actually carried a field for, as opposed to a count this
+  package reports as a benign zero because that event's dialect did not carry the field at all —
+  the same distinction Cortex's own `parsercommon.TokenUsage.Present`/`Kind` keeps, and the reason
+  this bitmask exists in the shared package rather than staying Cortex-specific: a caller that
+  apportions cost only when a field was actually reported, or that persists this bitmask into a
+  billing record, needs the two states told apart. `CacheWrite1h` has no bit of its own — it is a
+  subset of `CacheWrite`, never an addition to it, so it rides on `KindCacheWrite`. `Merger.Add`
+  unions `Present` across every event added, independent of the value-merge rules above it: once a
+  field is observed on the wire, a later event that omits it does not clear the bit — even for
+  `FreshInput`, whose VALUE is replaced rather than maxed. This mirrors Cortex's own
+  `mergeAnthropicUsageMaxSeen`, which unions `Present` for every sub-field it owns in one place,
+  separately from each field's own value-merge rule.
 - **Pings** (`proxy/accountant_ping.go`). The proxy refuses a ping that has a zero `Window`, a status that
   is not 2xx, or zero usage. `Ping.At` is the ping's start (`TS − DurationMs`). `Billing` is always
   `BillingAPI`.
