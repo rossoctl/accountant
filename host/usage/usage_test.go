@@ -241,6 +241,13 @@ func TestCacheWrite1hRejectsMalformedValues(t *testing.T) {
 		{`0`, 0},
 		{`[]`, 0},
 		{`"x"`, 0},
+		// A whole number outside int64's range must not reach the conversion: on amd64,
+		// int64(1e300) is the platform's negative "integer indefinite" value, not an error, so the
+		// bound against cacheWrite (100) has to run on the float, before any conversion happens.
+		{`{"ephemeral_1h_input_tokens":1e19}`, 0},
+		{`{"ephemeral_1h_input_tokens":1e300}`, 0},
+		{`{"ephemeral_1h_input_tokens":1e999}`, 0},
+		{`{"ephemeral_1h_input_tokens":9223372036854775808}`, 0},
 	} {
 		t.Run(c.raw, func(t *testing.T) {
 			in := `{"input_tokens":10,"cache_creation_input_tokens":100,"output_tokens":5,"cache_creation":` + c.raw + `}`

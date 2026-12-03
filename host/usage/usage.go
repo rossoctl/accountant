@@ -206,20 +206,20 @@ func cacheWriteTokens(u gjson.Result, detailsPath string) (value int64, present 
 // than reported as a count larger than the thing it is a subset of.
 //
 // The field itself is validated before use: a non-number (a string, a bool, an array, null, or
-// simply absent), a negative number, or a number with a fractional part is treated as the field
-// not being there at all, the same way an absent field reads as zero. gjson's own .Int() would
-// otherwise coerce a quoted "60" or truncate 60.5 into a count that was never actually on the
-// wire, silently feeding a wrong figure into billing.
+// simply absent), a negative number, a number with a fractional part, or one over the frame's own
+// cacheWrite total is treated as the field not being there at all, the same way an absent field
+// reads as zero. gjson's own .Int() would otherwise coerce a quoted "60" or truncate 60.5 into a
+// count that was never actually on the wire, silently feeding a wrong figure into billing. The
+// over-total bound is checked here, on the float, before any int64 conversion: converting a
+// float64 outside int64's range is implementation-dependent (the Go spec says so), and on amd64 a
+// huge value such as 1e300 lands on a negative int64 rather than erroring, which would otherwise
+// slip past a bound check done after the conversion.
 func cacheWrite1h(u gjson.Result, cacheWrite int64) int64 {
 	v := u.Get("cache_creation.ephemeral_1h_input_tokens")
-	if v.Type != gjson.Number || v.Num < 0 || v.Num != math.Trunc(v.Num) {
+	if v.Type != gjson.Number || v.Num < 0 || v.Num != math.Trunc(v.Num) || v.Num > float64(cacheWrite) {
 		return 0
 	}
-	n := int64(v.Num)
-	if n > cacheWrite {
-		return 0
-	}
-	return n
+	return int64(v.Num)
 }
 
 // Present reports whether a usage block is there: an object with at least one field. A JSON null
