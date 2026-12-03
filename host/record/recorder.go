@@ -91,11 +91,11 @@ func (s *Recorder) RescueFactsMissing() int64 {
 }
 
 // parse reads a request body with the thinking counts the Recorder keeps (design D16). An invalid
-// body gives an empty accountant.Body, the same as a body with no messages: the error is dropped,
-// because a request the proxy forwarded still ends and must be recorded.
-func (s *Recorder) parse(raw []byte) (accountant.Body, []accountant.Breakpoint) {
-	body, bps, _ := wire.ParseCounted(raw, s.Thinking.Lookup)
-	return body, bps
+// body gives an empty accountant.Body, the same as a body with no messages, and the error
+// wire.ParseCounted gave. End always drops it, because a request the proxy forwarded still ends and
+// must be recorded; Begin drops it too, BeginErr gives it to the caller.
+func (s *Recorder) parse(raw []byte) (accountant.Body, []accountant.Breakpoint, error) {
+	return wire.ParseCounted(raw, s.Thinking.Lookup)
 }
 
 // clientHash is what Begin built from the client body, kept until End so a request that was
@@ -152,12 +152,30 @@ func (s *Recorder) Drop(req *accountant.Request) {
 }
 
 // Begin opens the request record with the client body, before any component ran. The Trackers bound
-// their own memory (accountant design §6.1, Memory), so there is nothing to sweep here.
+// their own memory (accountant design §6.1, Memory), so there is nothing to sweep here. An invalid
+// client body gives an empty accountant.Body; Begin drops the parse error, the same as parse always
+// has. A host that must know about the error calls BeginErr instead.
 func (s *Recorder) Begin(meta accountant.RequestMeta, client []byte) *accountant.Request {
-	body, bps := s.parse(client)
+	req, _ := s.BeginErr(meta, client)
+	return req
+}
+
+// BeginErr is Begin, and also returns the client body's parse error: wire.ParseCounted's one error,
+// the body is not valid JSON. It still opens the record and stores the empty-body fallback even when
+// err is non-nil -- parse already made that fallback, the same one Begin uses, so a caller that
+// ignores err keeps Begin's exact behavior.
+//
+// A host that wants the stricter rule -- no record at all for an invalid body, so a later
+// forwarded body is never diffed against an empty "before" and reported as all-fresh -- checks err
+// itself: on a non-nil err, call Drop(req) to remove the client hash this call stored, and do not
+// call End or Price on req. The Request this call returns is then unused and can be discarded; it
+// holds no thread state (BeginRequest opens no thread), so leaving it unused costs nothing beyond
+// the one allocation already made.
+func (s *Recorder) BeginErr(meta accountant.RequestMeta, client []byte) (*accountant.Request, error) {
+	body, bps, err := s.parse(client)
 	req := s.Trackers.BeginRequest(meta, body, bps)
 	s.Clients.Store(req, clientHash{meta: meta, raw: client, body: body, bps: bps})
-	return req
+	return req, err
 }
 
 // End records the operations, then the thread and the forwarded body. Every op is added, replays
@@ -177,10 +195,10 @@ func (s *Recorder) End(req *accountant.Request, th accountant.Thread, forwarded 
 		if bytes.Equal(v.(clientHash).raw, forwarded) {
 			fwd, bps = client, v.(clientHash).bps
 		} else {
-			fwd, bps = s.parse(forwarded)
+			fwd, bps, _ = s.parse(forwarded)
 		}
 	} else {
-		fwd, bps = s.parse(forwarded)
+		fwd, bps, _ = s.parse(forwarded)
 	}
 	// want is true only when a keep-alive ping kept this thread's entry alive: facts.PingWindow is
 	// non-empty exactly when a host's PingFacts.Apply ran before End, which also sets LastPing --

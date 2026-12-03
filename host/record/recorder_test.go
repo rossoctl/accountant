@@ -2,6 +2,7 @@ package record
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -403,6 +404,75 @@ func TestBeginPricesAReturnedThinkingBlockAtItsOwnCount(t *testing.T) {
 	p := rec.Client.Pos[0]
 	if p.OpaqueCounted != 3000 || p.OpaqueTokens != 1000 {
 		t.Fatalf("position %+v, want 3000 counted bytes at 1000 tokens", p)
+	}
+}
+
+// Begin drops the parse error and opens the record with an empty body on an invalid client body,
+// exactly as before BeginErr existed: this is the regression Begin's contract must keep.
+func TestBeginOnInvalidBodyOpensAnEmptyRecordAndDropsTheError(t *testing.T) {
+	r := NewRecorder()
+	req := r.Begin(recMeta(1, "s"), []byte("not json"))
+	rec := r.End(req, ThreadOf("main", "", false), []byte("not json"), nil, recFacts)
+	if len(rec.Client.Pos) != 0 {
+		t.Fatalf("Client.Pos = %+v, want none (an invalid body parses as empty)", rec.Client.Pos)
+	}
+}
+
+// BeginErr gives the caller the parse error Begin drops, so a host can choose not to open a record
+// at all for an invalid client body, matching a host's own stricter rule.
+func TestBeginErrReturnsTheParseErrorOnAnInvalidBody(t *testing.T) {
+	r := NewRecorder()
+	req, err := r.BeginErr(recMeta(1, "s"), []byte("not json"))
+	if err == nil {
+		t.Fatal("BeginErr err = nil, want a parse error for an invalid body")
+	}
+	r.Drop(req) // the host's abort path: discard the client hash, never call End or Price
+
+	if _, ok := r.Clients.Load(req); ok {
+		t.Fatal("Drop did not remove the client hash BeginErr stored")
+	}
+}
+
+// A valid client body gives BeginErr a nil error, and the request behaves exactly as Begin's.
+func TestBeginErrReturnsNoErrorOnAValidBody(t *testing.T) {
+	r := NewRecorder()
+	m0 := mustRecMsg("user", "first")
+	req, err := r.BeginErr(recMeta(1, "s"), recBody(m0))
+	if err != nil {
+		t.Fatalf("BeginErr err = %v, want nil for a valid body", err)
+	}
+	rec := r.End(req, ThreadOf("main", "", false), recBody(m0), nil, recFacts)
+	if len(rec.Client.Pos) != 1 {
+		t.Fatalf("Client.Pos = %+v, want 1 position", rec.Client.Pos)
+	}
+}
+
+// The full abort path: BeginErr, Drop on the error, and never call End/Price. A later request on
+// the same thread must price exactly as it would on a Recorder that never saw the aborted request --
+// proven here by running the same second request on a control Recorder and requiring equal
+// accountant.Result values, not just equal parsed positions (which the abort path cannot touch
+// regardless, so asserting on them alone would not catch a real leak).
+func TestBeginErrAbortedRequestLeavesNoStateForTheNextOne(t *testing.T) {
+	m0, m1 := mustRecMsg("user", "first"), mustRecMsg("user", "second")
+	runSecondRequest := func(r *Recorder) accountant.Result {
+		req := r.Begin(recMeta(2, "s"), recBody(m0, m1))
+		r.End(req, ThreadOf("main", "", false), recBody(m0, m1), nil, recFacts)
+		return r.Compute(req, Usage{FreshInput: 10, CacheRead: 5})
+	}
+
+	control := NewRecorder()
+	controlRes := runSecondRequest(control)
+
+	r := NewRecorder()
+	bad, err := r.BeginErr(recMeta(1, "s"), []byte("not json"))
+	if err == nil {
+		t.Fatal("BeginErr err = nil, want a parse error")
+	}
+	r.Drop(bad) // the abort: no End, no Price
+	res := runSecondRequest(r)
+
+	if !reflect.DeepEqual(res, controlRes) {
+		t.Fatalf("Compute after an aborted request = %+v, want %+v (the control, with no aborted request)", res, controlRes)
 	}
 }
 

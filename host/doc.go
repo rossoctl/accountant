@@ -63,8 +63,10 @@
 // TTL) stays with the host: it depends on the host's own billed-tier split. record.Recorder runs the
 // accountant calls around one request (record.NewRecorder, Begin, End, ComputeSafe, Price): it composes
 // the three stores with the accountant.Trackers and a thinkcount.Table, prices a finished request or
-// says why it books no figure, and fails open on a library panic. The primary-thread-to-"main" mapping
-// and the body rewrites a host reports as operations stay with the host.
+// says why it books no figure, and fails open on a library panic. BeginErr is Begin, plus the client
+// body's parse error, for a host that wants no record at all for an invalid body instead of Begin's
+// default of opening one with an empty body. The primary-thread-to-"main" mapping and the body
+// rewrites a host reports as operations stay with the host.
 //
 // snapshot/ saves and restores a host's accounting state to one file, so a restart does not drop the
 // state of every live thread (accountant#150). snapshot.Save writes a snapshot.Payload atomically
