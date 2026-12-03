@@ -464,6 +464,8 @@ func TestLenientOpenAIFieldsFallBack(t *testing.T) {
 			`{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":-5},"cache_read_input_tokens":40}`, 40, 0},
 		{"chat: malformed nested write falls back to the bare write",
 			`{"prompt_tokens":100,"prompt_tokens_details":{"cache_write_tokens":"9"},"cache_write_tokens":9}`, 0, 9},
+		{"chat: malformed writes fall back to cache_creation_input_tokens",
+			`{"prompt_tokens":100,"prompt_tokens_details":{"cache_write_tokens":-1},"cache_write_tokens":"x","cache_creation_input_tokens":30}`, 0, 30},
 		{"responses: malformed nested write falls back to the bare write",
 			`{"input_tokens":100,"input_tokens_details":{"cached_tokens":10,"cache_write_tokens":-50},"cache_write_tokens":20}`, 10, 20},
 	} {
