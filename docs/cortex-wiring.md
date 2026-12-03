@@ -667,16 +667,21 @@ How the proxy books what passes:
   than coerced or truncated by gjson's own `.Int()` into a figure that was never actually reported.
   Ported from Cortex's own `cacheWrite1h` (`core/parse/inference/anthropic.go`), found missing here
   while adopting this package for Cortex's own usage parsing.
-- **The LiteLLM-hybrid chat fields are validated too, more leniently.** `cache_read_input_tokens`/
-  `cache_creation_input_tokens`, read as the chat dialect's fallback above, go through the same
-  `lenientInt` helper `cacheWrite1h` now uses for its own type check — a wrong-typed value (a
-  string, a bool, an array, an object, a non-integer float, or one past float64's exact-integer
-  range) reads as absent, not a reported zero. Unlike `cacheWrite1h`, a negative value is accepted
-  as-is: Cortex's own `lenientCount` (`core/parse/inference/inference.go`), the reference this
-  fallback mirrors, has no negative guard on these two fields either, only the type check — ported
-  to match, not invented. Found during a second attempt at adopting this package for Cortex: the
-  bare `.Int()` this fallback used before this fix had the identical defect class `cacheWrite1h`'s
-  own fix just closed, on these two fields instead.
+- **`cache_read_input_tokens`/`cache_creation_input_tokens` are validated everywhere `lenientInt`
+  reaches them, not only on the chat dialect's litellm-hybrid fallback.** These two field names
+  are read on three branches — the chat fallback, the plain-Anthropic branch (`input_tokens`
+  present, no details object), and the output-only branch (the `?beta=true` deferred-cache-split
+  path) — and all three now go through the same `lenientInt` helper `cacheWrite1h` already used
+  for its own type check: a wrong-typed value (a string, a bool, an array, an object, `null`, a
+  negative number, a non-integer float, or one past float64's exact-integer range) reads as
+  absent, not a reported zero. The first pass of this fix covered only the chat fallback;
+  offload-review round 1 found the identical bare-`.Int()` defect still live on the other two
+  branches reading the exact same fields, and that `lenientInt` itself had no negative guard,
+  which let a negative value inflate `FreshInput` above the prompt/input total it is meant to be
+  a subset of — both fixed by making `lenientInt` itself reject a negative, uniformly, rather
+  than leaving that guard to each caller. `cacheWriteTokens` and the nested `prompt_tokens_details.
+  cached_tokens`/`input_tokens_details.cached_tokens` reads still use a bare `.Int()` — a known,
+  out-of-scope remaining gap in the same defect class, left for a follow-up.
 - **Field presence.** `Tiers.Present` is a `Kind` bitmask naming which of `FreshInput`, `CacheRead`,
   `CacheWrite` and `Output` the wire actually carried a field for, as opposed to a count this
   package reports as a benign zero because that event's dialect did not carry the field at all —

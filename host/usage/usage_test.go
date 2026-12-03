@@ -265,50 +265,126 @@ func TestCacheWrite1hRejectsMalformedValues(t *testing.T) {
 	}
 }
 
-// TestCacheWrite1hRejectsNearMaxInt64Window pins a narrower edge than the table above: when
-// cacheWrite itself is within 1024 of int64's max, float64(cacheWrite) rounds up to 2^63, the same
-// value a wire 1h count of exactly 2^63 rounds to, so the over-total bound alone (v.Num >
-// float64(cacheWrite)) would tie rather than reject. The separate 2^53-1 exact-integer bound
-// closes this regardless of how cacheWrite rounds.
+// TestCacheWrite1hRejectsNearMaxInt64Window pins a 1h count right at int64's top end against a
+// cacheWrite total that is itself large but legitimately unbounded (read via cacheWriteTokens'
+// bare .Int(), the Responses dialect's path — not through lenientInt, so it is not itself capped
+// at 2^53-1). cacheWrite1h's own over-total comparison runs on the converted int64 values, after
+// lenientInt's exact-integer bound has already rejected the 1h field, so the comparison itself
+// never has to handle a value this size: the exact-integer bound catches it first, regardless of
+// how large (or how it would round as a float) cacheWrite itself is.
 func TestCacheWrite1hRejectsNearMaxInt64Window(t *testing.T) {
-	in := `{"input_tokens":10,"cache_creation_input_tokens":9223372036854775807,"output_tokens":5,` +
+	in := `{"input_tokens":10,"input_tokens_details":{"cache_write_tokens":9223372036854775807},"output_tokens":5,` +
 		`"cache_creation":{"ephemeral_1h_input_tokens":9223372036854775807}}`
 	got, _, ok := Parse(gjson.Parse(in))
 	if !ok {
 		t.Fatalf("Parse reported !ok for %q", in)
 	}
+	if got.CacheWrite != 9223372036854775807 {
+		t.Fatalf("CacheWrite = %d, want 9223372036854775807 (unaffected, read via cacheWriteTokens' bare .Int())", got.CacheWrite)
+	}
 	if got.CacheWrite1h != 0 {
-		t.Errorf("CacheWrite1h = %d, want 0 (rejected by the exact-integer bound, not converted)", got.CacheWrite1h)
+		t.Errorf("CacheWrite1h = %d, want 0 (rejected by the exact-integer bound, not converted or compared)", got.CacheWrite1h)
 	}
 }
 
-// TestLenientChatFieldsRejectMalformedValues pins the same malformed-value rejection as
-// TestCacheWrite1hRejectsMalformedValues, for the chat dialect's litellm-anthropic fallback
-// fields (cache_read_input_tokens, cache_creation_input_tokens): a wrong-typed value reads as
-// absent, not coerced or defaulted to a reported zero. Unlike CacheWrite1h, a negative value is
-// NOT rejected here — these two fields' own host (the gateway shape this fallback mirrors) has no
-// negative guard on them either, only a type check (see lenientInt).
+// lenientFieldCases is the shared malformed-value table for cache_read_input_tokens/
+// cache_creation_input_tokens, reused across every branch that reads them through lenientInt
+// (the chat dialect's litellm-anthropic fallback, the plain-Anthropic branch, and the
+// output-only branch — reviewer finding: the first pass of this fix only covered the chat
+// fallback, leaving the identical fields coercive on the other two branches that read the exact
+// same field names). A wrong-typed or negative value reads as absent, not coerced or defaulted to
+// a reported zero.
+var lenientFieldCases = []struct {
+	raw     string
+	wantSet bool
+	want    int64
+}{
+	{`60`, true, 60},
+	{`60.0`, true, 60},
+	{`6e1`, true, 60},
+	{`0`, true, 0},
+	{`-1`, false, 0}, // rejected: a negative tier would inflate FreshInput past the input total.
+	{`60.5`, false, 0},
+	{`"60"`, false, 0},
+	{`true`, false, 0},
+	{`null`, false, 0},
+	{`[]`, false, 0},
+	{`{}`, false, 0},
+	{`1e300`, false, 0},
+	{`9223372036854775808`, false, 0},
+}
+
+// TestLenientChatFieldsRejectMalformedValues pins the malformed-value rejection (see
+// lenientFieldCases) for the chat dialect's litellm-anthropic fallback fields, and that a
+// rejected (absent) value leaves FreshInput at the full prompt total — pinning the exact failure
+// a negative value used to cause before lenientInt gained its own non-negative bound: FreshInput
+// computed larger than the prompt it is a subset of.
 func TestLenientChatFieldsRejectMalformedValues(t *testing.T) {
-	for _, c := range []struct {
-		raw     string
-		wantSet bool
-		want    int64
-	}{
-		{`60`, true, 60},
-		{`60.0`, true, 60},
-		{`6e1`, true, 60},
-		{`-1`, true, -1}, // accepted: unlike CacheWrite1h, these fields have no negative guard.
-		{`60.5`, false, 0},
-		{`"60"`, false, 0},
-		{`true`, false, 0},
-		{`null`, false, 0},
-		{`[]`, false, 0},
-		{`{}`, false, 0},
-		{`1e300`, false, 0},
-		{`9223372036854775808`, false, 0},
-	} {
+	for _, c := range lenientFieldCases {
 		t.Run(c.raw, func(t *testing.T) {
 			in := `{"prompt_tokens":100,"completion_tokens":7,"cache_read_input_tokens":` + c.raw +
+				`,"cache_creation_input_tokens":` + c.raw + `}`
+			got, _, ok := Parse(gjson.Parse(in))
+			if !ok {
+				t.Fatalf("Parse reported !ok for %q", in)
+			}
+			wantPresent := Kind(0)
+			wantFresh := int64(100)
+			if c.wantSet {
+				wantPresent = KindCacheRead | KindCacheWrite
+				wantFresh = max(100-2*c.want, 0)
+			}
+			if got.Present&(KindCacheRead|KindCacheWrite) != wantPresent {
+				t.Errorf("Present&(read|write) = %v, want %v", got.Present&(KindCacheRead|KindCacheWrite), wantPresent)
+			}
+			if got.CacheRead != c.want {
+				t.Errorf("CacheRead = %d, want %d", got.CacheRead, c.want)
+			}
+			if got.CacheWrite != c.want {
+				t.Errorf("CacheWrite = %d, want %d", got.CacheWrite, c.want)
+			}
+			if got.FreshInput != wantFresh {
+				t.Errorf("FreshInput = %d, want %d", got.FreshInput, wantFresh)
+			}
+		})
+	}
+}
+
+// TestLenientAnthropicFieldsRejectMalformedValues ports the same table to the plain-Anthropic
+// branch (input_tokens present, no details object) — the same two field names, same lenientInt
+// call, same reviewer finding as the chat-branch test above.
+func TestLenientAnthropicFieldsRejectMalformedValues(t *testing.T) {
+	for _, c := range lenientFieldCases {
+		t.Run(c.raw, func(t *testing.T) {
+			in := `{"input_tokens":100,"output_tokens":7,"cache_read_input_tokens":` + c.raw +
+				`,"cache_creation_input_tokens":` + c.raw + `}`
+			got, _, ok := Parse(gjson.Parse(in))
+			if !ok {
+				t.Fatalf("Parse reported !ok for %q", in)
+			}
+			wantPresent := Kind(0)
+			if c.wantSet {
+				wantPresent = KindCacheRead | KindCacheWrite
+			}
+			if got.Present&(KindCacheRead|KindCacheWrite) != wantPresent {
+				t.Errorf("Present&(read|write) = %v, want %v", got.Present&(KindCacheRead|KindCacheWrite), wantPresent)
+			}
+			if got.CacheRead != c.want {
+				t.Errorf("CacheRead = %d, want %d", got.CacheRead, c.want)
+			}
+			if got.CacheWrite != c.want {
+				t.Errorf("CacheWrite = %d, want %d", got.CacheWrite, c.want)
+			}
+		})
+	}
+}
+
+// TestLenientOutputOnlyFieldsRejectMalformedValues ports the same table to the output-only
+// branch (the Anthropic ?beta=true deferred-cache-split path) — same fields, same finding.
+func TestLenientOutputOnlyFieldsRejectMalformedValues(t *testing.T) {
+	for _, c := range lenientFieldCases {
+		t.Run(c.raw, func(t *testing.T) {
+			in := `{"output_tokens":7,"cache_read_input_tokens":` + c.raw +
 				`,"cache_creation_input_tokens":` + c.raw + `}`
 			got, _, ok := Parse(gjson.Parse(in))
 			if !ok {
@@ -336,7 +412,10 @@ func TestLenientChatFieldsRejectMalformedValues(t *testing.T) {
 // precedence (see "chat prefers the ... over the anthropic-named field" in TestParse).
 func TestLenientChatFieldsPrecedence(t *testing.T) {
 	// The OpenAI-shaped nested field wins even when the Anthropic-named fallback is malformed:
-	// the fallback is never consulted once the nested field exists, valid or not.
+	// once a valid nested field exists, the fallback is never consulted, so its own malformed
+	// state (tested here) cannot matter. This does not test a malformed NESTED field: that field
+	// is still read with a bare .Int(), a known remaining gap in this same defect class, out of
+	// this fix's scope.
 	t.Run("openai-shaped field wins over a malformed anthropic-named field", func(t *testing.T) {
 		in := `{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":10},` +
 			`"cache_read_input_tokens":"bad","cache_creation_input_tokens":"bad"}`

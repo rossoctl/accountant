@@ -114,13 +114,13 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 			}
 			t.FreshInput = max(input-t.CacheRead-t.CacheWrite, 0)
 		} else {
-			if rd := u.Get("cache_read_input_tokens"); rd.Exists() {
-				t.CacheRead = rd.Int()
+			if rd, ok := lenientInt(u.Get("cache_read_input_tokens")); ok {
+				t.CacheRead = rd
 				t.Present |= KindCacheRead
 			}
 			t.FreshInput = input
-			if wr := u.Get("cache_creation_input_tokens"); wr.Exists() {
-				t.CacheWrite = wr.Int()
+			if wr, ok := lenientInt(u.Get("cache_creation_input_tokens")); ok {
+				t.CacheWrite = wr
 				t.Present |= KindCacheWrite
 			}
 		}
@@ -171,12 +171,12 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 			t.Output = out.Int()
 			t.Present |= KindOutput
 		}
-		if rd := u.Get("cache_read_input_tokens"); rd.Exists() {
-			t.CacheRead = rd.Int()
+		if rd, ok := lenientInt(u.Get("cache_read_input_tokens")); ok {
+			t.CacheRead = rd
 			t.Present |= KindCacheRead
 		}
-		if wr := u.Get("cache_creation_input_tokens"); wr.Exists() {
-			t.CacheWrite = wr.Int()
+		if wr, ok := lenientInt(u.Get("cache_creation_input_tokens")); ok {
+			t.CacheWrite = wr
 			t.Present |= KindCacheWrite
 		}
 		t.CacheWrite1h = cacheWrite1h(u, t.CacheWrite)
@@ -204,38 +204,36 @@ func cacheWriteTokens(u gjson.Result, detailsPath string) (value int64, present 
 	return 0, false
 }
 
-// lenientInt reads a JSON value as a plain integer: a value of the wrong type (a string, a bool,
-// an array, an object, or simply absent), a number with a fractional part, or a number past
-// float64's exact-integer range, reads as not there at all — the same way an absent field reads
-// as zero elsewhere in this package. gjson's own .Int() would otherwise coerce a quoted "60" or
-// truncate 60.5 into a count that was never actually on the wire, silently feeding a wrong figure
-// into billing. A negative number is accepted as-is: unlike cacheWrite1h's own stricter check,
-// callers of this function have no equivalent negative guard on the fields they read with it
-// (the LiteLLM gateway shape that reports cache_read_input_tokens/cache_creation_input_tokens
-// inside an OpenAI chat reply has no such guard either, so neither does this).
+// lenientInt reads a JSON value as a plain, non-negative integer: a value of the wrong type (a
+// string, a bool, an array, an object, null, or simply absent), a negative number, a number with
+// a fractional part, or a number past float64's exact-integer range, reads as not there at all —
+// the same way an absent field reads as zero elsewhere in this package. gjson's own .Int() would
+// otherwise coerce a quoted "60" or truncate 60.5 into a count that was never actually on the
+// wire, silently feeding a wrong figure into billing. Every caller needs the non-negative bound
+// too, not just cacheWrite1h's own original caller: a negative tier count run through
+// FreshInput's own subtraction (see Parse) would inflate it ABOVE the input total it is meant to
+// be a subset of, the same wrong-direction error the "not there at all" rule exists to prevent,
+// just arrived at from the other sign.
 //
 // The exact-integer bound (2^53-1, the same one gjson's own safeInt uses) is checked on the float,
-// before any int64 conversion, on both sides: past that bound, float64 can no longer represent
-// every integer exactly, and converting a float64 outside int64's range is implementation-
-// dependent on its own (the Go spec says so) -- on amd64 a huge value such as 1e300 lands on a
-// negative int64 rather than erroring. No real token count comes anywhere near 2^53-1, so this
-// costs nothing.
+// before any int64 conversion: past that bound, float64 can no longer represent every integer
+// exactly, and converting a float64 outside int64's range is implementation-dependent on its own
+// (the Go spec says so) -- on amd64 a huge value such as 1e300 lands on a negative int64 rather
+// than erroring. No real token count comes anywhere near 2^53-1, so this costs nothing.
 func lenientInt(v gjson.Result) (value int64, ok bool) {
 	const maxExactInt = 1<<53 - 1
-	if v.Type != gjson.Number || v.Num != math.Trunc(v.Num) || v.Num > maxExactInt || v.Num < -maxExactInt {
+	if v.Type != gjson.Number || v.Num < 0 || v.Num != math.Trunc(v.Num) || v.Num > maxExactInt {
 		return 0, false
 	}
 	return int64(v.Num), true
 }
 
 // cacheWrite1h reads cache_creation.ephemeral_1h_input_tokens, leniently (see lenientInt), with
-// two more checks of its own: a negative value is rejected (this field, unlike its siblings read
-// through lenientInt, has no host whose own reading of it tolerates one), and a value over this
-// same block's own cacheWrite total is dropped rather than reported as a count larger than the
-// thing it is a subset of.
+// one more check of its own: a value over this same block's own cacheWrite total is dropped
+// rather than reported as a count larger than the thing it is a subset of.
 func cacheWrite1h(u gjson.Result, cacheWrite int64) int64 {
 	v, ok := lenientInt(u.Get("cache_creation.ephemeral_1h_input_tokens"))
-	if !ok || v < 0 || v > cacheWrite {
+	if !ok || v > cacheWrite {
 		return 0
 	}
 	return v
