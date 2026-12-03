@@ -59,8 +59,10 @@ func (s *PingStore) Priced() int64 {
 // the new at, since the facts themselves are newer too). at is the caller's own clock reading,
 // not read from f, so the trim order does not depend on what a host happens to put in PingFacts
 // (determinism, R26's spirit, same as SiblingStore.SharedWarm's own at parameter). Once the store
-// passes PingStoreMax, this trims the oldest-by-at entries down to PingStoreTrimTo, amortizing the
-// sort-and-delete pass across many Put calls, instead of an arbitrary map-order evict: evicting by
+// passes PingStoreMax, this trims the oldest-by-at entries down to PingStoreTrimTo (ties on at
+// break by key, so the trim is deterministic even for a batch read from one clock reading),
+// amortizing the sort-and-delete pass across many Put calls, instead of an arbitrary map-order
+// evict: evicting by
 // map order can drop a thread's still-live ping credit before its next request, costing that
 // thread its LastPing gap for a reason unrelated to how stale the ping actually was.
 func (s *PingStore) Put(key string, f accountant.PingFacts, at time.Time) {
