@@ -108,10 +108,15 @@ type clientHash struct {
 }
 
 // EndRecord is what End gave accountant.Request.EndRequest. The library keeps its record in
-// unexported fields, so a test that checks the bodies the library saw reads them here.
+// unexported fields, so a test that checks the bodies the library saw reads them here. Sibling is
+// the reference End's own SiblingStore.Enter call returned, so a host can later call
+// Siblings.Forget(rec.Sibling) (a rejected response) or Siblings.LowerOneHour(rec.Sibling) (its own
+// usage showed a lower tier than this entry asked for) -- before it calls Compute for the request
+// the correction is about.
 type EndRecord struct {
 	Client, Forwarded accountant.Body
 	Breakpoints       []accountant.Breakpoint
+	Sibling           SiblingRef
 }
 
 // Drop forgets the client hash of a request that will never end: a panic between Begin and End makes
@@ -153,9 +158,10 @@ func (s *Recorder) End(req *accountant.Request, th accountant.Thread, forwarded 
 	} else {
 		fwd, bps = s.parse(forwarded)
 	}
-	facts.SharedWarm = s.Siblings.SharedWarm(meta.Session, th.ID, meta.At, facts.TTL, fwd, bps)
+	pos, ref := s.Siblings.Enter(meta, th.ID, facts.TTL, fwd, bps)
+	facts.SharedWarm = pos
 	req.EndRequest(th, fwd, bps, facts)
-	rec := EndRecord{Client: client, Forwarded: fwd, Breakpoints: bps}
+	rec := EndRecord{Client: client, Forwarded: fwd, Breakpoints: bps, Sibling: ref}
 	if s.OnEnd != nil {
 		s.OnEnd(req, rec)
 	}

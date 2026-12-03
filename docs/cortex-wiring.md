@@ -670,8 +670,19 @@ How the proxy books what passes:
 - **Shared warmth (R54)** (`proxy/accountant_shared.go`). The proxy keeps the last forwarded `Body` and
   breakpoints of each thread: at most 4096 sessions, at most 64 threads each. The siblings are the other
   threads of the session, inside the TTL and not later than this request. `host/record.SiblingStore`
-  (accountant#150) now holds this store, with the same two-level bound (4096 sessions, LRU by a use
-  counter; 64 threads each, oldest `at` first) and the same `SharedWarmFrom` call.
+  (accountant#150) now holds this store, with the same `SharedWarmFrom` call, but a different overall
+  bound: `siblingThreadsMax` (64) still caps one session's own threads, oldest first, but the store
+  itself is now capped by total entries across every session (`siblingsMax`, 10,000, trimmed to
+  `siblingsTrimTo`, 9,000, strictly oldest-by-`at`-first) instead of a 4096-session LRU — the same
+  global, age-sorted shape `PingStore` uses, not a per-session use counter. `SiblingStore` also now
+  carries what was Cortex-only before: `Enter` (which returns a `SiblingRef` alongside the position),
+  `Forget(ref)` and `LowerOneHour(ref)` to correct an entry once a request's own outcome or usage is
+  known, each entry's own `ttl`/breakpoint-`TTL`-keyed lifetime (a 1h breakpoint lives an hour
+  regardless of a later reader's own, shorter tier — the "own lifetime" rule, previously cortex#1603
+  only), same-model filtering (an unknown model on either side still counts, since that can only lower
+  a saving), and `Export`/`Import` for a host's own snapshot (dropping an entry already past its
+  longest possible lifetime). `SharedWarm` is kept as `Enter` without the reference, for a caller with
+  no later correction to make.
 - **Billed lifetime** (`proxy/accountant_wire.go`, `proxy/accountant_tier.go`). `EntryFacts` starts as
   `TTL` 5m and `LifetimeUnknown`. `apply.CacheLifetime` (the cold gate's rule) sets `LifetimeExact` or
   `LifetimeMinimum` when it knows the provider. The provider-to-lifetime table itself (Anthropic's two
@@ -719,11 +730,14 @@ How the proxy books what passes:
   the library's first thread ("main") and passes the mapped id to `PingKey`: that mapping depends on the
   host's own thread ids, so it stays with the host. For **Cortex this is a shared concept, not a drop-in
   dedup.** Cortex keeps its own equivalents (`core/accounting/ping.go`, `sibling.go`, and the
-  `threadBilling` store in `host.go`) with host-specific features these ported stores do not have: a JSON
-  snapshot of the siblings, and a per-breakpoint "own lifetime" 1h TTL (cortex#1603). Cortex's own ping
-  bound (10,000 entries, trimmed to 9,000 by age) now matches `record.PingStore`'s; its sibling/thread-
-  billing bounds stay its own. A later move to `host/record` would need the host to keep those
-  host-specific features itself. Neither host has switched to `host/record` yet.
+  `threadBilling` store in `host.go`). Cortex's own ping bound (10,000 entries, trimmed to 9,000 by age)
+  now matches `record.PingStore`'s. `record.SiblingStore` now also carries the "own lifetime" 1h TTL and
+  the ref-based `Forget`/`LowerOneHour` correction that were Cortex-only before (cortex#1603) — a host's
+  snapshot of the siblings is still its own concern (`Export`/`Import` give the wire shape, saving the
+  file is the host's). `threadBilling` stays entirely host-specific: it conflates a ping credential
+  (no shared-package equivalent) with the last-billed-tier bit `record.TierStore` is, in one map with
+  one trim, and needs its own split before any part of it can move. Neither host has switched to
+  `host/record` yet.
 - **Compaction (R55).** `RequestMeta.Compaction` is `CompactionUnknown` after a compaction that the
   proxy found by phrase match. Otherwise it is empty (`proxy/agentcompaction.go`).
 - **Billing.** The proxy sets `Billing{Mode: BillingAPI}` on every request. It does not tell a
