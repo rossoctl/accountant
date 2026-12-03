@@ -5,7 +5,7 @@ go 1.26.4
 replace github.com/rossoctl/accountant => ../
 
 require (
-	github.com/rossoctl/accountant v0.0.0
+	github.com/rossoctl/accountant v0.18.1-0.20261203092703-3476c4c50a17
 	github.com/tidwall/gjson v1.18.0
 	github.com/tidwall/sjson v1.2.5
 )

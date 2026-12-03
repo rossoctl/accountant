@@ -3,7 +3,7 @@ module github.com/rossoctl/accountant/metrics
 go 1.26.4
 
 require (
-	github.com/rossoctl/accountant v0.0.0
+	github.com/rossoctl/accountant v0.18.1-0.20261203092703-3476c4c50a17
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0
 )
