@@ -688,9 +688,14 @@ How the proxy books what passes:
   branches reading the exact same fields, and that `lenientInt` itself had no negative guard,
   which let a negative value inflate `FreshInput` above the prompt/input total it is meant to be
   a subset of — both fixed by making `lenientInt` itself reject a negative, uniformly, rather
-  than leaving that guard to each caller. `cacheWriteTokens` and the nested `prompt_tokens_details.
-  cached_tokens`/`input_tokens_details.cached_tokens` reads still use a bare `.Int()` — a known,
-  out-of-scope remaining gap in the same defect class, left for a follow-up.
+  than leaving that guard to each caller. The OpenAI-shaped fields follow the same rule:
+  `cacheWriteTokens` (nested and bare `cache_write_tokens`) and the nested `prompt_tokens_details.
+  cached_tokens`/`input_tokens_details.cached_tokens` also go through `lenientInt`. A malformed
+  value there reads as absent. Where the same branch has a next field in its precedence order,
+  that field is read: a malformed nested `cache_write_tokens` falls back to the bare one (both
+  dialects), and on the chat branch a malformed `prompt_tokens_details.cached_tokens` falls back
+  to `cache_read_input_tokens` and a malformed write to `cache_creation_input_tokens`. The
+  Responses `cached_tokens` read has no next field, so it reads as absent.
 - **Field presence.** `Tiers.Present` is a `Kind` bitmask naming which of `FreshInput`, `CacheRead`,
   `CacheWrite` and `Output` the wire actually carried a field for, as opposed to a count this
   package reports as a benign zero because that event's dialect did not carry the field at all —
