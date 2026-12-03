@@ -81,7 +81,12 @@ func (s *PingStore) Put(key string, f accountant.PingFacts, at time.Time) {
 	for k, e := range s.m {
 		all = append(all, aged{k, e.at})
 	}
-	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+	sort.Slice(all, func(i, j int) bool {
+		if !all[i].at.Equal(all[j].at) {
+			return all[i].at.Before(all[j].at)
+		}
+		return all[i].key < all[j].key // a stable tiebreak: two equal at values sort by key
+	})
 	for _, a := range all[:len(s.m)-PingStoreTrimTo] {
 		delete(s.m, a.key)
 	}

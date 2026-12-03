@@ -116,6 +116,33 @@ func TestPingStoreTrimBoundary(t *testing.T) {
 	}
 }
 
+// TestPingStoreEvictsTiedAtByKey pins the tiebreak the round-1 review asked for: among entries
+// that share the exact same at (a host that reads its clock once for a whole batch), the trim must
+// still pick a deterministic, not an arbitrary, subset — ties break by key, so the same input is
+// trimmed to the same survivors on every run.
+func TestPingStoreEvictsTiedAtByKey(t *testing.T) {
+	s := NewPingStore()
+	for i := 0; i < PingStoreMax; i++ {
+		s.Put(fmt.Sprint("k", fmt.Sprintf("%05d", i)), accountant.PingFacts{}, pingT0) // all tied at pingT0
+	}
+	s.Put("newcomer", accountant.PingFacts{}, pingT0.Add(time.Second))
+	if got, want := s.Len(), PingStoreTrimTo; got != want {
+		t.Fatalf("len after trim = %d, want %d", got, want)
+	}
+	trimmed := PingStoreMax + 1 - PingStoreTrimTo
+	// Ties break by key, ascending, so the lexicographically-smallest keys are the ones trimmed.
+	for i := 0; i < trimmed; i++ {
+		if _, ok := s.Take(fmt.Sprint("k", fmt.Sprintf("%05d", i))); ok {
+			t.Fatalf("k%05d has the lowest tied key and must be gone", i)
+		}
+	}
+	for i := trimmed; i < PingStoreMax; i++ {
+		if _, ok := s.Take(fmt.Sprint("k", fmt.Sprintf("%05d", i))); !ok {
+			t.Fatalf("k%05d has a higher tied key and must survive", i)
+		}
+	}
+}
+
 func TestPingStoreDropKeepsANewerWindow(t *testing.T) {
 	s := NewPingStore()
 	s.Put("k", accountant.PingFacts{PingWindow: "w2"}, pingT0)
@@ -188,19 +215,28 @@ func TestPingStoreTakeIsExclusive(t *testing.T) {
 
 // TestPingStorePutUnderConcurrencyStaysConsistent runs concurrent Put/Peek/Take against the trim
 // path with -race: the trim's sort-and-delete pass must stay correct (no double-delete, no missed
-// entry) even while other goroutines read and take concurrently.
+// entry) even while other goroutines read and take concurrently. Half the goroutines never take
+// their own keys, so the store actually crosses PingStoreMax and the sort-and-delete block in Put
+// runs while the other half's Peek/Take calls race it (review of PR #181 round 1: an earlier
+// version of this test Took every key it Put in the same iteration, so the store never held more
+// than 16 entries and the trim block never ran).
 func TestPingStorePutUnderConcurrencyStaysConsistent(t *testing.T) {
 	s := NewPingStore()
 	var wg sync.WaitGroup
+	const perGoroutine = PingStoreMax/8 + 100 // 8 writers alone cross PingStoreMax
 	for g := 0; g < 16; g++ {
 		wg.Add(1)
 		go func(g int) {
 			defer wg.Done()
-			for i := 0; i < 1000; i++ {
+			for i := 0; i < perGoroutine; i++ {
 				key := fmt.Sprint("g", g, "k", i)
-				s.Put(key, accountant.PingFacts{PingWindow: "w"}, pingT0.Add(time.Duration(g*1000+i)*time.Millisecond))
-				s.Peek(key)
-				s.Take(key)
+				s.Put(key, accountant.PingFacts{PingWindow: "w"}, pingT0.Add(time.Duration(g*perGoroutine+i)*time.Millisecond))
+				if g%2 == 0 {
+					// Half the goroutines also Peek/Take a key, concurrently with Puts (from this
+					// goroutine and others) that may be mid-trim.
+					s.Peek(key)
+					s.Take(key)
+				}
 			}
 		}(g)
 	}
