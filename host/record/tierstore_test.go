@@ -78,7 +78,9 @@ func TestTierStoreTrimBoundary(t *testing.T) {
 	if n := len(s.m); n != TierStoreMax {
 		t.Fatalf("at the cap: len = %d, want %d (no trim yet)", n, TierStoreMax)
 	}
-	// Overwriting an existing key must never trigger a trim: it is not a new key.
+	// Overwriting an existing key must never trigger a trim: it is not a new key. It also refreshes
+	// at, so k0 (originally the oldest) leaves the oldest set and must survive the next trim in
+	// k1's place.
 	s.Set("k0", false, tierT0.Add(time.Hour))
 	if n := len(s.m); n != TierStoreMax {
 		t.Fatalf("overwrite at the cap: len = %d, want %d (overwrite is not growth)", n, TierStoreMax)
@@ -86,6 +88,12 @@ func TestTierStoreTrimBoundary(t *testing.T) {
 	s.Set("newcomer", true, tierT0.Add(2*time.Hour))
 	if n := len(s.m); n != TierStoreTrimTo {
 		t.Fatalf("one new key past the cap: len = %d, want %d", n, TierStoreTrimTo)
+	}
+	if _, ok := s.Get("k0"); !ok {
+		t.Fatal("k0's overwrite refreshed its at to the newest; it must survive the trim")
+	}
+	if _, ok := s.Get("k1"); ok {
+		t.Fatal("k1 is now the oldest (k0's at was refreshed past it); it must be trimmed instead")
 	}
 }
 

@@ -717,8 +717,9 @@ How the proxy books what passes:
   one package: `record.PingStore`, `record.SiblingStore` and `record.TierStore`. The code moved from
   context-guru's own copy, unchanged in bound and eviction — except `PingStore` and `TierStore`, whose
   bound and eviction a later fix raised to 10,000 entries, trimmed to 9,000 strictly oldest-`at`-first,
-  instead of context-guru's own smaller (4096 and 8192, respectively) all-at-once eviction (`PingStore`'s
-  arbitrary map-order pick, `TierStore`'s whole-map reset). The stores stay key-agnostic: `PingStore` and
+  instead of context-guru's own smaller (4096 and 8192, respectively) unbounded-by-age eviction
+  (`PingStore`'s arbitrary map-order pick, one entry per `Put`; `TierStore`'s whole-map reset, all at
+  once). The stores stay key-agnostic: `PingStore` and
   `TierStore` take a plain string key, and `record.PingKey(session, threadID)` gives the one format both
   expect (session and thread joined by a NUL byte). The host still maps its own primary-thread name onto
   the library's first thread ("main") and passes the mapped id to `PingKey`: that mapping depends on the
