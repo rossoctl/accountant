@@ -104,10 +104,14 @@ func (s *SiblingStore) SharedWarm(meta accountant.RequestMeta, thread string, tt
 // the SIBLING's OWN lifetime (never this request's), then records this request as the thread's
 // last, living ttl (a breakpoint asking for 1 hour lives 1 hour regardless, bpLife).
 //
-// want is true only when a host's own keep-alive ping kept this thread's entry alive: a rescue
-// otherwise overstates what the request is owed (accountant R54) -- a thread no ping kept warm
-// gets no SharedWarm credit even when a live sibling exists. This request's own write always
-// lands regardless of want; only the scan for siblings is gated.
+// want is true only when a host's own keep-alive ping kept this thread's entry alive: a thread no
+// ping kept warm gets no SharedWarm credit even when a live sibling exists, the same rule a host's
+// own pre-move keep-alive logic has used. A request with no ping never reaches a Compute rescue
+// that would read the credit anyway (rescue/rescueTail/rescuedSpan all require EntryFacts.LastPing
+// set, which a host sets together with the condition want keys on), so the gate changes no booked
+// figure through Recorder.End -- it exists for parity with that host logic and so a host's
+// shared_warm telemetry is not reported for a request that could never have earned it. This
+// request's own write always lands regardless of want; only the scan for siblings is gated.
 //
 // The host chooses the siblings: another thread of the session, on the same model (meta's ModelKey
 // when set, else Model; an unknown model on either side still counts -- that can only lower a

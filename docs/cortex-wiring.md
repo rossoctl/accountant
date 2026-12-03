@@ -100,9 +100,11 @@ the keeper replays the previous request's body (design §5.2). A host that knows
 `PingRead` itself. A ping does not move
 the thread's `ThreadState`.
 
-**The shared prefix (R54).** At the same `EndRequest` the host also sets `EntryFacts.SharedWarm`. It looks at the
-other threads of the same session and finds the longest prefix of this request's forwarded body that one of
-them read or wrote inside the TTL before this request. It uses only each thread's last request time and
+**The shared prefix (R54).** At the same `EndRequest` the host also sets `EntryFacts.SharedWarm`, but only
+when this request itself carries ping facts (`PingWindow` non-empty): a sibling credit only ever matters to
+a ping rescue, so a request with none looks at no other thread at all. When it does look, it finds the
+longest prefix of this request's forwarded body that another thread of the same session read or wrote
+inside the TTL before this request. It uses only each thread's last request time and
 cache extent, and compares body hashes. It stores no content. Without a sibling, it leaves `SharedWarm` nil.
 `SharedWarm` is a position in the forwarded body of this request, and only a ping rescue reads it. Like the
 ping facts, it is for one request: the host sets it again at each `EndRequest` and does not carry it over.
@@ -729,7 +731,10 @@ How the proxy books what passes:
   parameter) — a thread no ping kept warm gets no `SharedWarm` credit even when a live sibling exists
   (R54). `host/record.SiblingStore.Enter` now carries the same gate; a host that always kept the old,
   ungated behavior passes `want=true` unconditionally. The entry write itself is never gated: it always
-  lands, so a later, pinged reader of the same thread still sees it.
+  lands, so a later, pinged request on another thread of the same session still sees it as a sibling.
+  Through `Recorder.End` the gate changes no booked figure (a request with no ping facts never reaches
+  the `Compute` rescue that would read the credit), only the `shared_warm` telemetry attribute and
+  parity with Cortex's own `enter`.
 - **Billed lifetime** (`proxy/accountant_wire.go`, `proxy/accountant_tier.go`). `EntryFacts` starts as
   `TTL` 5m and `LifetimeUnknown`. `apply.CacheLifetime` (the cold gate's rule) sets `LifetimeExact` or
   `LifetimeMinimum` when it knows the provider. The provider-to-lifetime table itself (Anthropic's two

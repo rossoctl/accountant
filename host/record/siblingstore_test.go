@@ -96,15 +96,15 @@ func TestSharedWarmOneHourBreakpointOutlivesReaderTTL(t *testing.T) {
 }
 
 // want=false (no keep-alive ping kept this thread's entry alive) must credit no sibling even when
-// a live one exists (accountant R54). The request's own write still lands: a later, pinged reader
-// of the same thread must still see it as the thread's last entry.
+// a live one exists. The request's own write still lands: a later, pinged request of another
+// thread of the same session still sees it as a sibling.
 func TestSharedWarmWithoutWantCreditsNothing(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
 	_ = s.SharedWarm(meta("s1", t0), "sib", time.Hour, sharedBody("a", "b", "z"), bpAt(accountant.SectionMessages, 1), true)
 	at := t0.Add(time.Minute)
 	if got := s.SharedWarm(meta("s1", at), "main", time.Hour, sharedBody("a", "b", "c"), bpAt(accountant.SectionMessages, 1), false); got != nil {
-		t.Fatalf("SharedWarm %+v with want=false, want nil (no ping, no rescue)", *got)
+		t.Fatalf("SharedWarm %+v with want=false, want nil (no ping, no credit)", *got)
 	}
 	// The write still landed: a later, pinged reader of "main" sees it as a sibling.
 	want := accountant.Position{Section: accountant.SectionMessages, Index: 1}

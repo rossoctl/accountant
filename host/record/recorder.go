@@ -112,11 +112,13 @@ type clientHash struct {
 // the reference End's own SiblingStore.Enter call returned, so a host can later call
 // Siblings.Forget(rec.Sibling) (a rejected response) or Siblings.LowerOneHour(rec.Sibling) (its own
 // usage showed a lower tier than this entry asked for) -- before it calls Compute for the request
-// the correction is about.
+// the correction is about. SharedWarm is the same credit End passed into EntryFacts.SharedWarm --
+// nil when Enter's want gate found no ping facts, or found no live sibling even when it looked.
 type EndRecord struct {
 	Client, Forwarded accountant.Body
 	Breakpoints       []accountant.Breakpoint
 	Sibling           SiblingRef
+	SharedWarm        *accountant.Position
 }
 
 // Drop forgets the client hash of a request that will never end: a panic between Begin and End makes
@@ -158,14 +160,17 @@ func (s *Recorder) End(req *accountant.Request, th accountant.Thread, forwarded 
 	} else {
 		fwd, bps = s.parse(forwarded)
 	}
-	// want is true only when a keep-alive ping kept this thread's entry alive (facts.PingWindow
-	// non-empty, set by a host's PingFacts.Apply before End): a sibling rescue a ping did not earn
-	// must not be credited (accountant R54), the same rule SiblingStore.Enter's own doc comment
-	// states.
+	// want is true only when a keep-alive ping kept this thread's entry alive: facts.PingWindow is
+	// non-empty exactly when a host's PingFacts.Apply ran before End, which also sets LastPing --
+	// the one condition Compute's own rescue (internal/engine/compute.go) requires to read
+	// SharedWarm at all. A request with no ping prices the same whether SharedWarm is set or nil;
+	// the gate exists for parity with a host's own pre-move keep-alive logic (SiblingStore.Enter's
+	// own doc comment) and so the shared_warm telemetry attribute (events/cacheacct.go) is not
+	// reported for a request that could never have earned it.
 	pos, ref := s.Siblings.Enter(meta, th.ID, facts.TTL, fwd, bps, facts.PingWindow != "")
 	facts.SharedWarm = pos
 	req.EndRequest(th, fwd, bps, facts)
-	rec := EndRecord{Client: client, Forwarded: fwd, Breakpoints: bps, Sibling: ref}
+	rec := EndRecord{Client: client, Forwarded: fwd, Breakpoints: bps, Sibling: ref, SharedWarm: pos}
 	if s.OnEnd != nil {
 		s.OnEnd(req, rec)
 	}
