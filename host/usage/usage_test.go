@@ -18,52 +18,68 @@ func TestParse(t *testing.T) {
 		ok       bool
 	}{
 		"anthropic": {`{"input_tokens":3,"cache_read_input_tokens":10,"cache_creation_input_tokens":20,"output_tokens":4}`,
-			Tiers{FreshInput: 3, CacheRead: 10, CacheWrite: 20, Output: 4}, true, true},
+			Tiers{FreshInput: 3, CacheRead: 10, CacheWrite: 20, Output: 4,
+				Present: KindFreshInput | KindCacheRead | KindCacheWrite | KindOutput}, true, true},
 		"anthropic 1h": {`{"input_tokens":3,"cache_creation_input_tokens":20,"cache_creation":{"ephemeral_1h_input_tokens":15},"output_tokens":4}`,
-			Tiers{FreshInput: 3, CacheWrite: 20, CacheWrite1h: 15, Output: 4}, true, true},
+			Tiers{FreshInput: 3, CacheWrite: 20, CacheWrite1h: 15, Output: 4,
+				Present: KindFreshInput | KindCacheWrite | KindOutput}, true, true},
 		// A 1h count larger than its own frame's cache-write total is not a breakdown of it, so it
 		// is dropped to 0 rather than reported as larger than the thing it is a subset of.
 		"anthropic 1h oversized in its own block": {`{"input_tokens":3,"cache_creation_input_tokens":20,"cache_creation":{"ephemeral_1h_input_tokens":50},"output_tokens":4}`,
-			Tiers{FreshInput: 3, CacheWrite: 20, CacheWrite1h: 0, Output: 4}, true, true},
+			Tiers{FreshInput: 3, CacheWrite: 20, CacheWrite1h: 0, Output: 4,
+				Present: KindFreshInput | KindCacheWrite | KindOutput}, true, true},
 		"responses": {`{"input_tokens":100,"input_tokens_details":{"cached_tokens":60,"cache_write_tokens":30},"output_tokens":5}`,
-			Tiers{FreshInput: 10, CacheRead: 60, CacheWrite: 30, Output: 5}, true, true},
+			Tiers{FreshInput: 10, CacheRead: 60, CacheWrite: 30, Output: 5,
+				Present: KindFreshInput | KindCacheRead | KindCacheWrite | KindOutput}, true, true},
 		"responses clamps": {`{"input_tokens":10,"input_tokens_details":{"cached_tokens":60},"output_tokens":5}`,
-			Tiers{CacheRead: 60, Output: 5}, true, true},
+			Tiers{CacheRead: 60, Output: 5,
+				Present: KindFreshInput | KindCacheRead | KindOutput}, true, true},
 		"chat": {`{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80}}`,
-			Tiers{FreshInput: 20, CacheRead: 80, Output: 7}, true, true},
+			Tiers{FreshInput: 20, CacheRead: 80, Output: 7,
+				Present: KindFreshInput | KindCacheRead | KindOutput}, true, true},
 		"chat clamps": {`{"prompt_tokens":10,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80}}`,
-			Tiers{CacheRead: 80, Output: 7}, true, true},
+			Tiers{CacheRead: 80, Output: 7,
+				Present: KindFreshInput | KindCacheRead | KindOutput}, true, true},
 		// cache_write_tokens is reported the same way on the chat dialect as on Responses
 		// (accountant.go's OpenAI conversion treats prompt_tokens and input_tokens as one rule): a
 		// write is still inside prompt_tokens and must come out of FreshInput, or it bills at the
 		// fresh rate instead of the write rate.
 		"chat with cache write": {`{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":10}}`,
-			Tiers{FreshInput: 10, CacheRead: 80, CacheWrite: 10, Output: 7}, true, true},
+			Tiers{FreshInput: 10, CacheRead: 80, CacheWrite: 10, Output: 7,
+				Present: KindFreshInput | KindCacheRead | KindCacheWrite | KindOutput}, true, true},
 		// The write path is not yet confirmed from the wire (accountant.go documents it bare, with
 		// no details-object parent, unlike its sibling cached_tokens). A corpus that reports it bare
 		// must not read as a silent zero.
 		"chat with bare cache write": {`{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80},"cache_write_tokens":10}`,
-			Tiers{FreshInput: 10, CacheRead: 80, CacheWrite: 10, Output: 7}, true, true},
+			Tiers{FreshInput: 10, CacheRead: 80, CacheWrite: 10, Output: 7,
+				Present: KindFreshInput | KindCacheRead | KindCacheWrite | KindOutput}, true, true},
 		"responses with bare cache write": {`{"input_tokens":100,"input_tokens_details":{"cached_tokens":60},"cache_write_tokens":30,"output_tokens":5}`,
-			Tiers{FreshInput: 10, CacheRead: 60, CacheWrite: 30, Output: 5}, true, true},
+			Tiers{FreshInput: 10, CacheRead: 60, CacheWrite: 30, Output: 5,
+				Present: KindFreshInput | KindCacheRead | KindCacheWrite | KindOutput}, true, true},
 		// No details object at all: a write with no read, reported entirely bare. The branch
 		// detection must route here on the bare field alone, or this falls to the Anthropic
 		// else-branch and reads CacheWrite as 0 (round-3 review finding).
 		"responses with only a bare cache write, no details object": {`{"input_tokens":100,"cache_write_tokens":30,"output_tokens":5}`,
-			Tiers{FreshInput: 70, CacheWrite: 30, Output: 5}, true, true},
+			Tiers{FreshInput: 70, CacheWrite: 30, Output: 5,
+				Present: KindFreshInput | KindCacheWrite | KindOutput}, true, true},
 		// When both paths are present, the nested one wins (it matches the confirmed sibling field).
 		"responses prefers the nested cache write over a bare one": {
 			`{"input_tokens":100,"input_tokens_details":{"cached_tokens":60,"cache_write_tokens":30},"cache_write_tokens":999,"output_tokens":5}`,
-			Tiers{FreshInput: 10, CacheRead: 60, CacheWrite: 30, Output: 5}, true, true},
+			Tiers{FreshInput: 10, CacheRead: 60, CacheWrite: 30, Output: 5,
+				Present: KindFreshInput | KindCacheRead | KindCacheWrite | KindOutput}, true, true},
 		// Anthropic's plain streaming message_delta: output only, no input count.
-		"output only": {`{"output_tokens":42}`, Tiers{Output: 42}, false, true},
+		"output only": {`{"output_tokens":42}`, Tiers{Output: 42, Present: KindOutput}, false, true},
 		// A zero input count is not a reported input: hasInput stays false so a merge does not
-		// replace an earlier real FreshInput with this block's zero.
-		"zero input": {`{"input_tokens":0,"output_tokens":5}`, Tiers{Output: 5}, false, true},
+		// replace an earlier real FreshInput with this block's zero. The field was still ON the
+		// wire, though, so KindFreshInput is set even though the value and hasInput are both false —
+		// the distinction Present exists for.
+		"zero input": {`{"input_tokens":0,"output_tokens":5}`,
+			Tiers{Output: 5, Present: KindFreshInput | KindOutput}, false, true},
 		// The ?beta=true path: a later event repeats no input_tokens but carries the deferred cache
 		// split. The output-only branch must still read the cache fields (a host bug, #1610).
 		"output only with deferred cache (beta path)": {`{"output_tokens":7,"cache_read_input_tokens":10,"cache_creation_input_tokens":20,"cache_creation":{"ephemeral_1h_input_tokens":15}}`,
-			Tiers{CacheRead: 10, CacheWrite: 20, CacheWrite1h: 15, Output: 7}, false, true},
+			Tiers{CacheRead: 10, CacheWrite: 20, CacheWrite1h: 15, Output: 7,
+				Present: KindCacheRead | KindCacheWrite | KindOutput}, false, true},
 		"unknown": {`{"inputTokens":3}`, Tiers{}, false, false},
 		"empty":   {`{}`, Tiers{}, false, false},
 	} {
@@ -105,7 +121,8 @@ func TestMergerFixesHostBug1610(t *testing.T) {
 		`{"input_tokens":3,"cache_read_input_tokens":10,"cache_creation_input_tokens":20,"cache_creation":{"ephemeral_1h_input_tokens":15}}`,
 		`{"output_tokens":7,"cache_creation_input_tokens":50}`,
 	)
-	want := Tiers{FreshInput: 3, CacheRead: 10, CacheWrite: 50, CacheWrite1h: 15, Output: 7}
+	want := Tiers{FreshInput: 3, CacheRead: 10, CacheWrite: 50, CacheWrite1h: 15, Output: 7,
+		Present: KindFreshInput | KindCacheRead | KindCacheWrite | KindOutput}
 	if got != want {
 		t.Fatalf("merge = %+v, want %+v", got, want)
 	}
@@ -189,11 +206,14 @@ func TestZero(t *testing.T) {
 }
 
 // TestMergerAllZeroStream covers a stream whose every event is benign-zero: Result must still
-// report any=true (an event was seen), with every tier at 0.
+// report any=true (an event was seen), with every count at 0. Present is NOT the zero Kind here:
+// input_tokens and output_tokens were both on the wire, just reported as 0, and Present must say
+// so rather than claim those fields were never there at all.
 func TestMergerAllZeroStream(t *testing.T) {
 	got := merge(t, `{"input_tokens":0,"output_tokens":0}`, `{"output_tokens":0}`)
-	if got != (Tiers{}) {
-		t.Fatalf("merge = %+v, want the zero Tiers", got)
+	want := Tiers{Present: KindFreshInput | KindOutput}
+	if got != want {
+		t.Fatalf("merge = %+v, want %+v (every count 0, but FreshInput/Output were reported, not absent)", got, want)
 	}
 }
 
@@ -244,5 +264,67 @@ func TestPresentIsTrueOnlyForAnObjectWithAField(t *testing.T) {
 	}
 	if Present(gjson.Get(`{}`, "usage")) {
 		t.Error("Present(missing path) = true, want false")
+	}
+}
+
+// TestPresentBitsDistinguishAbsentFromReportedZero pins Kind's whole reason for existing: a field
+// absent from the wire and a field reported as a literal zero must read differently in Present,
+// even though both leave the same Tiers count at 0 — the distinction a caller that persists this
+// bitmask into a billing record, or apportions cost only when a field was actually reported, needs.
+func TestPresentBitsDistinguishAbsentFromReportedZero(t *testing.T) {
+	absent, _, ok := Parse(gjson.Parse(`{"input_tokens":5,"output_tokens":1}`))
+	if !ok {
+		t.Fatal("ok = false")
+	}
+	if absent.Present&KindCacheRead != 0 {
+		t.Error("Present has KindCacheRead set for a block with no cache_read_input_tokens field at all")
+	}
+	reportedZero, _, ok := Parse(gjson.Parse(`{"input_tokens":5,"output_tokens":1,"cache_read_input_tokens":0}`))
+	if !ok {
+		t.Fatal("ok = false")
+	}
+	if reportedZero.Present&KindCacheRead == 0 {
+		t.Error("Present has no KindCacheRead for a block that explicitly reported cache_read_input_tokens:0")
+	}
+	if absent.CacheRead != reportedZero.CacheRead {
+		t.Fatalf("CacheRead values differ (%d vs %d); only Present should differ, not the count",
+			absent.CacheRead, reportedZero.CacheRead)
+	}
+}
+
+// TestPresenceDiffersBetweenChatWithAndWithoutCacheWrite pins that the not-yet-wire-confirmed
+// cache_write_tokens path (see cacheWriteTokens) sets KindCacheWrite only when the wire actually
+// carried a cache-write field — not just because the chat dialect in general sometimes carries
+// one. This covers the nested path only; TestParse's "chat with bare cache write" and "responses
+// with only a bare cache write" cases cover the bare path documented in accountant.go.
+func TestPresenceDiffersBetweenChatWithAndWithoutCacheWrite(t *testing.T) {
+	without, _, ok := Parse(gjson.Parse(`{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80}}`))
+	if !ok {
+		t.Fatal("ok = false")
+	}
+	if without.Present&KindCacheWrite != 0 {
+		t.Error("Present has KindCacheWrite set with no cache-write field on the wire at all")
+	}
+	with, _, ok := Parse(gjson.Parse(`{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":10}}`))
+	if !ok {
+		t.Fatal("ok = false")
+	}
+	if with.Present&KindCacheWrite == 0 {
+		t.Error("Present has no KindCacheWrite set with a nested cache_write_tokens on the wire")
+	}
+}
+
+// TestMergerUnionsPresenceAcrossFrames pins Present's union rule: once a field is observed on the
+// wire, a later event that omits it must not clear the bit — even though, for a different field
+// (FreshInput), the VALUE a later event carries replaces rather than maxes the running total. The
+// bit and the value follow different rules on purpose; see Merger's doc comment.
+func TestMergerUnionsPresenceAcrossFrames(t *testing.T) {
+	got := merge(t,
+		`{"input_tokens":3,"cache_read_input_tokens":10}`,
+		`{"output_tokens":7}`,
+	)
+	want := KindFreshInput | KindCacheRead | KindOutput
+	if got.Present != want {
+		t.Fatalf("Present = %b, want %b (union across both frames, not just the last one)", got.Present, want)
 	}
 }
