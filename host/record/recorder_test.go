@@ -92,21 +92,43 @@ func TestEndForgetsTheClientHashAndDropForgetsAnOpenOne(t *testing.T) {
 	nilRec.Drop(req) // nil-safe
 }
 
-func TestEndSharesTheWarmPrefixAcrossSiblings(t *testing.T) {
-	r := NewRecorder()
+func TestEndSharesTheWarmPrefixOnlyWhenPinged(t *testing.T) {
 	body := recBody(mustRecMsg("user", "first"), mustRecMsg("user", "second"))
-	// One thread forwards a body, then a sibling of the same session forwards the same prefix.
+	pinged := recFacts
+	accountant.PingFacts{LastPing: time.Unix(1015, 0), PingWindow: "ka:main:1"}.Apply(&pinged)
+
+	r := NewRecorder()
+	// One thread forwards a body, then a sibling of the same session forwards the same prefix,
+	// with ping facts applied as a host would for a thread a keep-alive ping kept alive.
+	req1 := r.Begin(recMeta(1, "s"), body)
+	r.End(req1, ThreadOf("main", "", false), body, nil, recFacts)
+	req2 := r.Begin(recMeta(2, "s"), body)
+	got := r.End(req2, ThreadOf("other", "", false), body, nil, pinged)
+	if len(got.Forwarded.Pos) == 0 {
+		t.Fatal("End must still record the forwarded body")
+	}
+	// End wired SharedWarm into EntryFacts itself, not just into the store a direct caller could
+	// read separately -- EndRecord.SharedWarm is exactly what facts.SharedWarm was set to.
+	if got.SharedWarm == nil {
+		t.Fatal("End must credit the pinged request with the warm sibling prefix")
+	}
+}
+
+// Without ping facts, End's want gate (facts.PingWindow == "") finds no sibling: a rescue a ping
+// did not earn is never credited, even though a live sibling exists.
+func TestEndCreditsNoSharedWarmWithoutPingFacts(t *testing.T) {
+	body := recBody(mustRecMsg("user", "first"), mustRecMsg("user", "second"))
+	r := NewRecorder()
 	req1 := r.Begin(recMeta(1, "s"), body)
 	r.End(req1, ThreadOf("main", "", false), body, nil, recFacts)
 	req2 := r.Begin(recMeta(2, "s"), body)
 	got := r.End(req2, ThreadOf("other", "", false), body, nil, recFacts)
-	if len(got.Forwarded.Pos) == 0 {
-		t.Fatal("End must still record the forwarded body")
+	if got.SharedWarm != nil {
+		t.Fatalf("End credited SharedWarm %+v with no ping facts, want nil", *got.SharedWarm)
 	}
-	// The sibling's record now carries a SharedWarm position, which the library booked from the
-	// SiblingStore. A missing store entry would leave it nil, so this pins that End wired SharedWarm.
-	if r.Siblings.SharedWarm(recMeta(2, "s"), "other", recFacts.TTL, got.Forwarded, got.Breakpoints) == nil {
-		t.Fatal("the session's other thread must be a warm sibling")
+	// The write still landed: a later, pinged thread of the session still sees "main" as a sibling.
+	if r.Siblings.SharedWarm(recMeta(3, "s"), "third", recFacts.TTL, got.Forwarded, got.Breakpoints, true) == nil {
+		t.Fatal("the unpinged request's own entry must still have been written for a later sibling")
 	}
 }
 

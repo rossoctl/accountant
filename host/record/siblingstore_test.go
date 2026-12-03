@@ -55,9 +55,9 @@ func TestSharedWarm(t *testing.T) {
 			if tc.sibAt < 0 {
 				sibAt = t0.Add(-ttl - time.Minute)
 			}
-			_ = s.SharedWarm(meta("s1", sibAt), tc.sibID, ttl, tc.sibBody, tc.sibBPs)
+			_ = s.SharedWarm(meta("s1", sibAt), tc.sibID, ttl, tc.sibBody, tc.sibBPs, true)
 			at := t0.Add(2 * time.Minute)
-			got := s.SharedWarm(meta("s1", at), "main", ttl, sharedBody("a", "b", "c"), bpAt(accountant.SectionMessages, 2))
+			got := s.SharedWarm(meta("s1", at), "main", ttl, sharedBody("a", "b", "c"), bpAt(accountant.SectionMessages, 2), true)
 			switch {
 			case tc.want == nil && got != nil:
 				t.Fatalf("SharedWarm %+v, want nil", *got)
@@ -75,9 +75,9 @@ func TestSharedWarmOneHourBreakpointOutlivesReaderTTL(t *testing.T) {
 	t0 := time.Unix(1_700_000_000, 0)
 	bps := []accountant.Breakpoint{{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 1}, TTL: "1h"}}
 	// The sibling asked for 1h; 40 minutes later a reader with only a 5m ttl of its own still sees it.
-	_ = s.SharedWarm(meta("s1", t0), "sib", time.Hour, sharedBody("a", "b", "z"), bps)
+	_ = s.SharedWarm(meta("s1", t0), "sib", time.Hour, sharedBody("a", "b", "z"), bps, true)
 	at := t0.Add(40 * time.Minute)
-	got := s.SharedWarm(meta("s1", at), "main", 5*time.Minute, sharedBody("a", "b", "c"), nil)
+	got := s.SharedWarm(meta("s1", at), "main", 5*time.Minute, sharedBody("a", "b", "c"), nil, true)
 	want := accountant.Position{Section: accountant.SectionMessages, Index: 1}
 	if got == nil || *got != want {
 		t.Fatalf("SharedWarm = %v, want %+v (the sibling's own 1h lifetime, not the reader's 5m)", got, want)
@@ -88,10 +88,29 @@ func TestSharedWarmOneHourBreakpointOutlivesReaderTTL(t *testing.T) {
 	// the sibling wrote as its entry ttl. At 40 minutes (past the entry's 5m ttl, well inside the
 	// breakpoint's 1h), it must still be live.
 	s2 := NewSiblingStore()
-	_ = s2.SharedWarm(meta("s1", t0), "sib", 5*time.Minute, sharedBody("a", "b", "z"), bps)
-	got2 := s2.SharedWarm(meta("s1", at), "main", 5*time.Minute, sharedBody("a", "b", "c"), nil)
+	_ = s2.SharedWarm(meta("s1", t0), "sib", 5*time.Minute, sharedBody("a", "b", "z"), bps, true)
+	got2 := s2.SharedWarm(meta("s1", at), "main", 5*time.Minute, sharedBody("a", "b", "c"), nil, true)
 	if got2 == nil || *got2 != want {
 		t.Fatalf("SharedWarm = %v, want %+v (the breakpoint's own 1h TTL, not the entry's 5m)", got2, want)
+	}
+}
+
+// want=false (no keep-alive ping kept this thread's entry alive) must credit no sibling even when
+// a live one exists. The request's own write still lands: a later, pinged request of another
+// thread of the same session still sees it as a sibling.
+func TestSharedWarmWithoutWantCreditsNothing(t *testing.T) {
+	s := NewSiblingStore()
+	t0 := time.Unix(1_700_000_000, 0)
+	_ = s.SharedWarm(meta("s1", t0), "sib", time.Hour, sharedBody("a", "b", "z"), bpAt(accountant.SectionMessages, 1), true)
+	at := t0.Add(time.Minute)
+	if got := s.SharedWarm(meta("s1", at), "main", time.Hour, sharedBody("a", "b", "c"), bpAt(accountant.SectionMessages, 1), false); got != nil {
+		t.Fatalf("SharedWarm %+v with want=false, want nil (no ping, no credit)", *got)
+	}
+	// The write still landed: a later, pinged reader of "main" sees it as a sibling.
+	want := accountant.Position{Section: accountant.SectionMessages, Index: 1}
+	later := t0.Add(2 * time.Minute)
+	if got := s.SharedWarm(meta("s1", later), "other", time.Hour, sharedBody("a", "b", "c"), nil, true); got == nil || *got != want {
+		t.Fatalf("SharedWarm = %v, want %+v (the want=false entry must still be recorded)", got, want)
 	}
 }
 
@@ -101,8 +120,8 @@ func TestSharedWarmModelMismatchIsNotASibling(t *testing.T) {
 	t0 := time.Unix(1_700_000_000, 0)
 	m1 := accountant.RequestMeta{Session: "s1", At: t0, Model: "a"}
 	m2 := accountant.RequestMeta{Session: "s1", At: t0.Add(time.Minute), Model: "b"}
-	_ = s.SharedWarm(m1, "sib", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1))
-	if got := s.SharedWarm(m2, "main", time.Hour, sharedBody("a", "b", "c"), nil); got != nil {
+	_ = s.SharedWarm(m1, "sib", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1), true)
+	if got := s.SharedWarm(m2, "main", time.Hour, sharedBody("a", "b", "c"), nil, true); got != nil {
 		t.Fatalf("SharedWarm %+v across models, want nil", *got)
 	}
 }
@@ -114,9 +133,9 @@ func TestSharedWarmUnknownModelStillCounts(t *testing.T) {
 	t0 := time.Unix(1_700_000_000, 0)
 	m1 := accountant.RequestMeta{Session: "s1", At: t0, Model: "a"}
 	m2 := accountant.RequestMeta{Session: "s1", At: t0.Add(time.Minute)} // no model
-	_ = s.SharedWarm(m1, "sib", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1))
+	_ = s.SharedWarm(m1, "sib", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1), true)
 	want := accountant.Position{Section: accountant.SectionMessages, Index: 1}
-	if got := s.SharedWarm(m2, "main", time.Hour, sharedBody("a", "b", "c"), nil); got == nil || *got != want {
+	if got := s.SharedWarm(m2, "main", time.Hour, sharedBody("a", "b", "c"), nil, true); got == nil || *got != want {
 		t.Fatalf("SharedWarm = %v, want %+v", got, want)
 	}
 }
@@ -125,8 +144,8 @@ func TestSharedWarmUnknownModelStillCounts(t *testing.T) {
 func TestSharedWarmIsPerSession(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
-	_ = s.SharedWarm(meta("other", t0), "sub", 5*time.Minute, sharedBody("a"), bpAt(accountant.SectionSystem, 0))
-	if got := s.SharedWarm(meta("s1", t0.Add(time.Minute)), "main", 5*time.Minute, sharedBody("a"), nil); got != nil {
+	_ = s.SharedWarm(meta("other", t0), "sub", 5*time.Minute, sharedBody("a"), bpAt(accountant.SectionSystem, 0), true)
+	if got := s.SharedWarm(meta("s1", t0.Add(time.Minute)), "main", 5*time.Minute, sharedBody("a"), nil, true); got != nil {
 		t.Fatalf("SharedWarm %+v across sessions", *got)
 	}
 }
@@ -135,11 +154,11 @@ func TestSharedWarmIsPerSession(t *testing.T) {
 func TestSharedWarmNilAndNoSession(t *testing.T) {
 	var s *SiblingStore
 	t0 := time.Unix(1_700_000_000, 0)
-	if got := s.SharedWarm(meta("s1", t0), "main", time.Minute, sharedBody("a"), nil); got != nil {
+	if got := s.SharedWarm(meta("s1", t0), "main", time.Minute, sharedBody("a"), nil, true); got != nil {
 		t.Fatal("nil store must return nil")
 	}
 	live := NewSiblingStore()
-	if got := live.SharedWarm(meta("", t0), "main", time.Minute, sharedBody("a"), nil); got != nil {
+	if got := live.SharedWarm(meta("", t0), "main", time.Minute, sharedBody("a"), nil, true); got != nil {
 		t.Fatal("empty session must return nil")
 	}
 }
@@ -149,7 +168,7 @@ func TestSharedWarmBoundsThreadsPerSession(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
 	for i := 0; i < siblingThreadsMax+10; i++ {
-		s.SharedWarm(meta("s1", t0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%03d", i), time.Hour, sharedBody("a"), nil)
+		s.SharedWarm(meta("s1", t0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%03d", i), time.Hour, sharedBody("a"), nil, true)
 	}
 	ss := s.sessions["s1"]
 	if n := len(ss); n != siblingThreadsMax {
@@ -171,9 +190,9 @@ func TestSharedWarmThreadEvictionHandlesEmptyThreadID(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
 	// "" is the oldest: fill the cap with "" first, then siblingThreadsMax more, newest last.
-	s.SharedWarm(meta("s1", t0), "", time.Hour, sharedBody("a"), nil)
+	s.SharedWarm(meta("s1", t0), "", time.Hour, sharedBody("a"), nil, true)
 	for i := 0; i < siblingThreadsMax; i++ {
-		s.SharedWarm(meta("s1", t0.Add(time.Duration(i+1)*time.Second)), fmt.Sprintf("t%03d", i), time.Hour, sharedBody("a"), nil)
+		s.SharedWarm(meta("s1", t0.Add(time.Duration(i+1)*time.Second)), fmt.Sprintf("t%03d", i), time.Hour, sharedBody("a"), nil, true)
 	}
 	ss := s.sessions["s1"]
 	if _, ok := ss[""]; ok {
@@ -191,13 +210,13 @@ func TestSharedWarmBoundsTotalEntriesAndTrims(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
 	for i := 0; i < siblingsMax; i++ {
-		s.SharedWarm(meta(fmt.Sprintf("s%d", i), t0.Add(time.Duration(i)*time.Second)), "main", time.Hour, sharedBody("a"), nil)
+		s.SharedWarm(meta(fmt.Sprintf("s%d", i), t0.Add(time.Duration(i)*time.Second)), "main", time.Hour, sharedBody("a"), nil, true)
 	}
 	if n := s.Len(); n != siblingsMax {
 		t.Fatalf("Len = %d, want %d before the cap is crossed", n, siblingsMax)
 	}
 	// One more entry crosses the cap and trims down to siblingsTrimTo, dropping the oldest first.
-	s.SharedWarm(meta("new", t0.Add(time.Duration(siblingsMax)*time.Second)), "main", time.Hour, sharedBody("a"), nil)
+	s.SharedWarm(meta("new", t0.Add(time.Duration(siblingsMax)*time.Second)), "main", time.Hour, sharedBody("a"), nil, true)
 	if n := s.Len(); n != siblingsTrimTo {
 		t.Fatalf("Len = %d, want %d after the trim", n, siblingsTrimTo)
 	}
@@ -214,7 +233,7 @@ func TestSharedWarmNoTrimAtExactCap(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
 	for i := 0; i < siblingsMax; i++ {
-		s.SharedWarm(meta(fmt.Sprintf("s%d", i), t0), "main", time.Hour, sharedBody("a"), nil)
+		s.SharedWarm(meta(fmt.Sprintf("s%d", i), t0), "main", time.Hour, sharedBody("a"), nil, true)
 	}
 	if n := s.Len(); n != siblingsMax {
 		t.Fatalf("Len = %d, want %d exactly at the cap", n, siblingsMax)
@@ -228,18 +247,18 @@ func TestSharedWarmNoTrimAtExactCap(t *testing.T) {
 func TestForgetRestoresThePriorEntry(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
-	_, ref1 := s.Enter(meta("s1", t0), "main", time.Hour, sharedBody("a"), bpAt(accountant.SectionMessages, 0))
+	_, ref1 := s.Enter(meta("s1", t0), "main", time.Hour, sharedBody("a"), bpAt(accountant.SectionMessages, 0), true)
 	if !ref1.ok {
 		t.Fatal("ref1 should be live")
 	}
-	_, ref2 := s.Enter(meta("s1", t0.Add(time.Minute)), "main", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1))
+	_, ref2 := s.Enter(meta("s1", t0.Add(time.Minute)), "main", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1), true)
 	if !ref2.ok {
 		t.Fatal("ref2 should be live")
 	}
 	s.Forget(ref2)
 	// The thread's entry should now be back to ref1's, read by a sibling check from another thread.
 	want := accountant.Position{Section: accountant.SectionMessages, Index: 0}
-	got := s.SharedWarm(meta("s1", t0.Add(2*time.Minute)), "other", time.Hour, sharedBody("a", "x"), bpAt(accountant.SectionMessages, 0))
+	got := s.SharedWarm(meta("s1", t0.Add(2*time.Minute)), "other", time.Hour, sharedBody("a", "x"), bpAt(accountant.SectionMessages, 0), true)
 	if got == nil || *got != want {
 		t.Fatalf("after Forget, SharedWarm = %v, want %+v (ref1's entry restored)", got, want)
 	}
@@ -249,7 +268,7 @@ func TestForgetRestoresThePriorEntry(t *testing.T) {
 func TestForgetRemovesTheOnlyEntry(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
-	_, ref := s.Enter(meta("s1", t0), "main", time.Hour, sharedBody("a"), nil)
+	_, ref := s.Enter(meta("s1", t0), "main", time.Hour, sharedBody("a"), nil, true)
 	s.Forget(ref)
 	if n := s.Len(); n != 0 {
 		t.Fatalf("Len = %d, want 0 after forgetting the only entry", n)
@@ -263,14 +282,14 @@ func TestForgetRemovesTheOnlyEntry(t *testing.T) {
 func TestForgetOnLosingRefIsNoop(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
-	_, _ = s.Enter(meta("s1", t0.Add(time.Minute)), "main", time.Hour, sharedBody("a"), nil)
-	_, losing := s.Enter(meta("s1", t0), "main", time.Hour, sharedBody("older"), nil) // older: loses the race
+	_, _ = s.Enter(meta("s1", t0.Add(time.Minute)), "main", time.Hour, sharedBody("a"), nil, true)
+	_, losing := s.Enter(meta("s1", t0), "main", time.Hour, sharedBody("older"), nil, true) // older: loses the race
 	if losing.ok {
 		t.Fatal("an older write racing a newer one should not be live")
 	}
 	s.Forget(losing) // must not panic or disturb the live entry
 	want := accountant.Position{Section: accountant.SectionMessages, Index: 0}
-	got := s.SharedWarm(meta("s1", t0.Add(2*time.Minute)), "other", time.Hour, sharedBody("a", "x"), bpAt(accountant.SectionMessages, 0))
+	got := s.SharedWarm(meta("s1", t0.Add(2*time.Minute)), "other", time.Hour, sharedBody("a", "x"), bpAt(accountant.SectionMessages, 0), true)
 	if got == nil || *got != want {
 		t.Fatalf("after a no-op Forget, SharedWarm = %v, want %+v (the newer entry untouched)", got, want)
 	}
@@ -283,20 +302,20 @@ func TestLowerOneHourShortensTheEntry(t *testing.T) {
 	t0 := time.Unix(1_700_000_000, 0)
 	newLowered := func() *SiblingStore {
 		s := NewSiblingStore()
-		_, ref := s.Enter(meta("s1", t0), "main", time.Hour, sharedBody("a", "b", "z"), bps)
+		_, ref := s.Enter(meta("s1", t0), "main", time.Hour, sharedBody("a", "b", "z"), bps, true)
 		s.LowerOneHour(ref)
 		return s
 	}
 	// Before 5m: still a sibling, now under the lowered (not the original 1h) lifetime. A fresh
 	// store isolates this check from the one below: SharedWarm's own read also writes an entry for
 	// "other", which must not become a second sibling for the later check.
-	got := newLowered().SharedWarm(meta("s1", t0.Add(2*time.Minute)), "other", time.Hour, sharedBody("a", "b", "c"), nil)
+	got := newLowered().SharedWarm(meta("s1", t0.Add(2*time.Minute)), "other", time.Hour, sharedBody("a", "b", "c"), nil, true)
 	want := accountant.Position{Section: accountant.SectionMessages, Index: 1}
 	if got == nil || *got != want {
 		t.Fatalf("within 5m after LowerOneHour, SharedWarm = %v, want %+v", got, want)
 	}
 	// Past 5m (but still well inside the original, un-lowered 1h): no longer a sibling.
-	if got := newLowered().SharedWarm(meta("s1", t0.Add(10*time.Minute)), "other2", time.Hour, sharedBody("a", "b", "c"), nil); got != nil {
+	if got := newLowered().SharedWarm(meta("s1", t0.Add(10*time.Minute)), "other2", time.Hour, sharedBody("a", "b", "c"), nil, true); got != nil {
 		t.Fatalf("past the lowered 5m window, SharedWarm = %+v, want nil", *got)
 	}
 }
@@ -307,14 +326,14 @@ func TestLowerOneHourCorrectsThroughPrev(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
 	bps := []accountant.Breakpoint{{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 0}, TTL: "1h"}}
-	_, ref1 := s.Enter(meta("s1", t0), "main", time.Hour, sharedBody("a"), bps)
-	_, ref2 := s.Enter(meta("s1", t0.Add(time.Second)), "main", time.Hour, sharedBody("a", "b"), nil)
+	_, ref1 := s.Enter(meta("s1", t0), "main", time.Hour, sharedBody("a"), bps, true)
+	_, ref2 := s.Enter(meta("s1", t0.Add(time.Second)), "main", time.Hour, sharedBody("a", "b"), nil, true)
 	if !ref2.ok {
 		t.Fatal("ref2 should be live")
 	}
 	s.LowerOneHour(ref1) // ref1 is now only reachable through ref2's prev
 	s.Forget(ref2)       // restores ref1's (now-lowered) entry as the thread's current one
-	if got := s.SharedWarm(meta("s1", t0.Add(10*time.Minute)), "other", time.Hour, sharedBody("a", "x"), nil); got != nil {
+	if got := s.SharedWarm(meta("s1", t0.Add(10*time.Minute)), "other", time.Hour, sharedBody("a", "x"), nil, true); got != nil {
 		t.Fatalf("past the lowered window, SharedWarm = %+v, want nil", *got)
 	}
 }
@@ -324,7 +343,7 @@ func TestLowerOneHourCorrectsThroughPrev(t *testing.T) {
 func TestSiblingStoreExportImportRoundTrips(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
-	s.SharedWarm(meta("s1", t0), "main", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 0))
+	s.SharedWarm(meta("s1", t0), "main", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 0), true)
 
 	now := t0.Add(90 * time.Minute) // "main" entry is 90m old: past oneHourTTL, must not export
 	// The only entry is stale, so the session itself has nothing left to export (the same rule
@@ -335,12 +354,12 @@ func TestSiblingStoreExportImportRoundTrips(t *testing.T) {
 	}
 
 	fresh := NewSiblingStore()
-	fresh.SharedWarm(meta("s1", t0), "warm", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 0))
+	fresh.SharedWarm(meta("s1", t0), "warm", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 0), true)
 	out2 := fresh.Export(t0.Add(time.Minute))
 	fresh2 := NewSiblingStore()
 	fresh2.Import(out2, t0.Add(time.Minute))
 	want := accountant.Position{Section: accountant.SectionMessages, Index: 0}
-	got := fresh2.SharedWarm(meta("s1", t0.Add(2*time.Minute)), "other", time.Hour, sharedBody("a", "b", "c"), nil)
+	got := fresh2.SharedWarm(meta("s1", t0.Add(2*time.Minute)), "other", time.Hour, sharedBody("a", "b", "c"), nil, true)
 	if got == nil || *got != want {
 		t.Fatalf("after Import, SharedWarm = %v, want %+v", got, want)
 	}
@@ -350,7 +369,7 @@ func TestSiblingStoreExportImportRoundTrips(t *testing.T) {
 func TestSiblingStoreImportDropsStaleEntries(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
-	s.SharedWarm(meta("s1", t0), "main", time.Hour, sharedBody("a"), nil)
+	s.SharedWarm(meta("s1", t0), "main", time.Hour, sharedBody("a"), nil, true)
 	wire := s.Export(t0.Add(time.Minute))
 	restored := NewSiblingStore()
 	restored.Import(wire, t0.Add(2*time.Hour)) // 2h later: past oneHourTTL since t0
@@ -402,9 +421,9 @@ func TestSharedWarmFiveMinuteBreakpointDoesNotRideEntryTTL(t *testing.T) {
 		{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 0}, TTL: "5m"},
 		{Pos: accountant.Position{Section: accountant.SectionMessages, Index: 2}, TTL: "1h"},
 	}
-	_ = s.SharedWarm(meta("s1", t0), "sib", time.Hour, sharedBody("a", "b", "c", "z"), bps)
+	_ = s.SharedWarm(meta("s1", t0), "sib", time.Hour, sharedBody("a", "b", "c", "z"), bps, true)
 	at := t0.Add(40 * time.Minute) // past the 5m breakpoint's own life, well inside the entry's 1h ttl
-	if got := s.SharedWarm(meta("s1", at), "main", time.Hour, sharedBody("a", "x"), nil); got != nil {
+	if got := s.SharedWarm(meta("s1", at), "main", time.Hour, sharedBody("a", "x"), nil, true); got != nil {
 		t.Fatalf("SharedWarm = %+v, want nil: the 5m breakpoint must not live as long as the entry's 1h ttl", *got)
 	}
 }
@@ -417,9 +436,9 @@ func TestSharedWarmModelKeyOverridesModelSpelling(t *testing.T) {
 	t0 := time.Unix(1_700_000_000, 0)
 	m1 := accountant.RequestMeta{Session: "s1", At: t0, Model: "claude-sonnet-4-5-20250929", ModelKey: "sonnet"}
 	m2 := accountant.RequestMeta{Session: "s1", At: t0.Add(time.Minute), Model: "claude-sonnet-4-5", ModelKey: "sonnet"}
-	_ = s.SharedWarm(m1, "sib", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1))
+	_ = s.SharedWarm(m1, "sib", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1), true)
 	want := accountant.Position{Section: accountant.SectionMessages, Index: 1}
-	if got := s.SharedWarm(m2, "main", time.Hour, sharedBody("a", "b", "c"), nil); got == nil || *got != want {
+	if got := s.SharedWarm(m2, "main", time.Hour, sharedBody("a", "b", "c"), nil, true); got == nil || *got != want {
 		t.Fatalf("SharedWarm = %v, want %+v: same ModelKey, different Model spelling, still a sibling", got, want)
 	}
 }
@@ -429,8 +448,8 @@ func TestSharedWarmModelKeyOverridesModelSpelling(t *testing.T) {
 func TestSharedWarmSiblingStartedAfterReaderIsNotCredited(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
-	_ = s.SharedWarm(meta("s1", t0.Add(time.Minute)), "sib", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1))
-	if got := s.SharedWarm(meta("s1", t0), "main", time.Hour, sharedBody("a", "b", "c"), nil); got != nil {
+	_ = s.SharedWarm(meta("s1", t0.Add(time.Minute)), "sib", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1), true)
+	if got := s.SharedWarm(meta("s1", t0), "main", time.Hour, sharedBody("a", "b", "c"), nil, true); got != nil {
 		t.Fatalf("SharedWarm %+v, want nil: the sibling's own request started after the reader's", *got)
 	}
 }
@@ -441,11 +460,11 @@ func TestSharedWarmSiblingStartedAfterReaderIsNotCredited(t *testing.T) {
 func TestImportKeepsSeqMonotonicSoAStaleRefCannotCorruptAnImportedEntry(t *testing.T) {
 	s := NewSiblingStore()
 	t0 := time.Unix(1_700_000_000, 0)
-	_, refA := s.Enter(meta("s1", t0), "main", time.Hour, sharedBody("a"), nil) // request A
+	_, refA := s.Enter(meta("s1", t0), "main", time.Hour, sharedBody("a"), nil, true) // request A
 	if !refA.ok {
 		t.Fatal("refA should be live")
 	}
-	_, refB := s.Enter(meta("s1", t0.Add(time.Minute)), "main", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1)) // request B replaces A
+	_, refB := s.Enter(meta("s1", t0.Add(time.Minute)), "main", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1), true) // request B replaces A
 	if !refB.ok {
 		t.Fatal("refB should be live")
 	}
@@ -458,7 +477,7 @@ func TestImportKeepsSeqMonotonicSoAStaleRefCannotCorruptAnImportedEntry(t *testi
 	// was replaced by B long before the import.
 	s.Forget(refA)
 	want := accountant.Position{Section: accountant.SectionMessages, Index: 1}
-	got := s.SharedWarm(meta("s1", t0.Add(3*time.Minute)), "other", time.Hour, sharedBody("a", "b", "c"), nil)
+	got := s.SharedWarm(meta("s1", t0.Add(3*time.Minute)), "other", time.Hour, sharedBody("a", "b", "c"), nil, true)
 	if got == nil || *got != want {
 		t.Fatalf("after Import then a stale Forget(refA), SharedWarm = %v, want %+v (B's imported entry must survive)", got, want)
 	}
