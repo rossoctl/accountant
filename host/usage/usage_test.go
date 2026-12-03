@@ -2,6 +2,7 @@ package usage
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/tidwall/gjson"
@@ -265,25 +266,29 @@ func TestCacheWrite1hRejectsMalformedValues(t *testing.T) {
 	}
 }
 
-// TestCacheWrite1hRejectsNearMaxInt64Window pins a 1h count right at int64's top end against a
-// cacheWrite total that is itself large but legitimately unbounded (read via cacheWriteTokens'
-// bare .Int(), the Responses dialect's path — not through lenientInt, so it is not itself capped
-// at 2^53-1). cacheWrite1h's own over-total comparison runs on the converted int64 values, after
-// lenientInt's exact-integer bound has already rejected the 1h field, so the comparison itself
-// never has to handle a value this size: the exact-integer bound catches it first, regardless of
-// how large (or how it would round as a float) cacheWrite itself is.
+// TestCacheWrite1hRejectsNearMaxInt64Window pins a 1h count at int64's top end. Its parent
+// cache_write_tokens is the largest exact integer lenientInt accepts (2^53-1), so the 1h count
+// would also fail the over-parent check. lenientInt's exact-integer bound rejects the 1h field
+// first, so the comparison never sees a value this size. A parent past that bound is itself
+// rejected, the same as every other cache field.
 func TestCacheWrite1hRejectsNearMaxInt64Window(t *testing.T) {
-	in := `{"input_tokens":10,"input_tokens_details":{"cache_write_tokens":9223372036854775807},"output_tokens":5,` +
+	in := `{"input_tokens":10,"input_tokens_details":{"cache_write_tokens":9007199254740991},"output_tokens":5,` +
 		`"cache_creation":{"ephemeral_1h_input_tokens":9223372036854775807}}`
 	got, _, ok := Parse(gjson.Parse(in))
 	if !ok {
 		t.Fatalf("Parse reported !ok for %q", in)
 	}
-	if got.CacheWrite != 9223372036854775807 {
-		t.Fatalf("CacheWrite = %d, want 9223372036854775807 (unaffected, read via cacheWriteTokens' bare .Int())", got.CacheWrite)
+	if got.CacheWrite != 9007199254740991 {
+		t.Fatalf("CacheWrite = %d, want 9007199254740991 (the exact-integer bound, still accepted)", got.CacheWrite)
 	}
 	if got.CacheWrite1h != 0 {
 		t.Errorf("CacheWrite1h = %d, want 0 (rejected by the exact-integer bound, not converted or compared)", got.CacheWrite1h)
+	}
+
+	over := `{"input_tokens":10,"input_tokens_details":{"cache_write_tokens":9223372036854775807},"output_tokens":5}`
+	got, _, _ = Parse(gjson.Parse(over))
+	if got.CacheWrite != 0 || got.Present&KindCacheWrite != 0 {
+		t.Errorf("CacheWrite past 2^53-1 = %d (Present %04b), want 0 and no KindCacheWrite", got.CacheWrite, got.Present)
 	}
 }
 
@@ -407,15 +412,77 @@ func TestLenientOutputOnlyFieldsRejectMalformedValues(t *testing.T) {
 	}
 }
 
+// TestLenientOpenAIFieldsRejectMalformedValues ports the same table to the OpenAI-shaped cache
+// fields: cached_tokens and cache_write_tokens under input_tokens_details (Responses) and
+// prompt_tokens_details (chat), and the bare cache_write_tokens. These fields are subtracted from
+// the input total, so a negative value would inflate FreshInput above it.
+func TestLenientOpenAIFieldsRejectMalformedValues(t *testing.T) {
+	shapes := []struct {
+		name, in string
+	}{
+		{"responses nested", `{"input_tokens":100,"output_tokens":7,"input_tokens_details":{"cached_tokens":%s,"cache_write_tokens":%s}}`},
+		{"responses bare write", `{"input_tokens":100,"output_tokens":7,"input_tokens_details":{"cached_tokens":%s},"cache_write_tokens":%s}`},
+		{"chat nested", `{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":%s,"cache_write_tokens":%s}}`},
+		{"chat bare write", `{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":%s},"cache_write_tokens":%s}`},
+	}
+	for _, sh := range shapes {
+		for _, c := range lenientFieldCases {
+			t.Run(sh.name+"/"+c.raw, func(t *testing.T) {
+				in := strings.Replace(strings.Replace(sh.in, "%s", c.raw, 1), "%s", c.raw, 1)
+				got, _, ok := Parse(gjson.Parse(in))
+				if !ok {
+					t.Fatalf("Parse reported !ok for %q", in)
+				}
+				wantPresent := Kind(0)
+				wantFresh := int64(100)
+				if c.wantSet {
+					wantPresent = KindCacheRead | KindCacheWrite
+					wantFresh = max(100-2*c.want, 0)
+				}
+				if got.Present&(KindCacheRead|KindCacheWrite) != wantPresent {
+					t.Errorf("Present&(read|write) = %v, want %v", got.Present&(KindCacheRead|KindCacheWrite), wantPresent)
+				}
+				if got.CacheRead != c.want || got.CacheWrite != c.want {
+					t.Errorf("CacheRead/CacheWrite = %d/%d, want %d/%d", got.CacheRead, got.CacheWrite, c.want, c.want)
+				}
+				if got.FreshInput != wantFresh {
+					t.Errorf("FreshInput = %d, want %d (never above the input total)", got.FreshInput, wantFresh)
+				}
+			})
+		}
+	}
+}
+
+// TestLenientOpenAIFieldsFallBack pins that a malformed OpenAI-shaped field reads as absent, so the
+// next field in the same precedence order is read, as when the field is not on the wire at all.
+func TestLenientOpenAIFieldsFallBack(t *testing.T) {
+	for _, tc := range []struct {
+		name, in         string
+		wantRead, wantWr int64
+	}{
+		{"chat: malformed cached_tokens falls back to cache_read_input_tokens",
+			`{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":-5},"cache_read_input_tokens":40}`, 40, 0},
+		{"chat: malformed nested write falls back to the bare write",
+			`{"prompt_tokens":100,"prompt_tokens_details":{"cache_write_tokens":"9"},"cache_write_tokens":9}`, 0, 9},
+		{"responses: malformed nested write falls back to the bare write",
+			`{"input_tokens":100,"input_tokens_details":{"cached_tokens":10,"cache_write_tokens":-50},"cache_write_tokens":20}`, 10, 20},
+	} {
+		got, _, _ := Parse(gjson.Parse(tc.in))
+		if got.CacheRead != tc.wantRead || got.CacheWrite != tc.wantWr || got.FreshInput != 100-tc.wantRead-tc.wantWr {
+			t.Errorf("%s: got %+v, want CacheRead %d, CacheWrite %d, FreshInput %d",
+				tc.name, got, tc.wantRead, tc.wantWr, 100-tc.wantRead-tc.wantWr)
+		}
+	}
+}
+
 // TestLenientChatFieldsPrecedence covers how the malformed-vs-absent distinction on the
 // litellm-anthropic fallback fields interacts with this dialect's existing OpenAI-shaped-wins
 // precedence (see "chat prefers the ... over the anthropic-named field" in TestParse).
 func TestLenientChatFieldsPrecedence(t *testing.T) {
 	// The OpenAI-shaped nested field wins even when the Anthropic-named fallback is malformed:
 	// once a valid nested field exists, the fallback is never consulted, so its own malformed
-	// state (tested here) cannot matter. This does not test a malformed NESTED field: that field
-	// is still read with a bare .Int(), a known remaining gap in this same defect class, out of
-	// this fix's scope.
+	// state (tested here) cannot matter. A malformed NESTED field is covered by
+	// TestLenientOpenAIFieldsRejectMalformedValues and TestLenientOpenAIFieldsFallBack.
 	t.Run("openai-shaped field wins over a malformed anthropic-named field", func(t *testing.T) {
 		in := `{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":10},` +
 			`"cache_read_input_tokens":"bad","cache_creation_input_tokens":"bad"}`

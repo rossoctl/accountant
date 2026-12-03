@@ -104,8 +104,8 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 			// even when the write is reported bare with no details object at all (no read, write
 			// only); an Anthropic block never carries a top-level cache_write_tokens (its write
 			// field is cache_creation_input_tokens), so this cannot misroute an Anthropic block.
-			if cr := u.Get("input_tokens_details.cached_tokens"); cr.Exists() {
-				t.CacheRead = cr.Int()
+			if cr, ok := lenientInt(u.Get("input_tokens_details.cached_tokens")); ok {
+				t.CacheRead = cr
 				t.Present |= KindCacheRead
 			}
 			if w, present := cacheWriteTokens(u, "input_tokens_details"); present {
@@ -133,8 +133,8 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 			t.Output = out.Int()
 			t.Present |= KindOutput
 		}
-		if cr := u.Get("prompt_tokens_details.cached_tokens"); cr.Exists() {
-			t.CacheRead = cr.Int()
+		if cr, ok := lenientInt(u.Get("prompt_tokens_details.cached_tokens")); ok {
+			t.CacheRead = cr
 			t.Present |= KindCacheRead
 		} else if cr, ok := lenientInt(u.Get("cache_read_input_tokens")); ok {
 			// A gateway fronting an Anthropic model while presenting an OpenAI chat-shaped
@@ -193,13 +193,14 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 // Until it is, this reads both the nested path (matching the confirmed sibling field, and preferred
 // when both are present) and the documented bare one, so neither a corpus that nests it nor one
 // that does not silently reads a write as a fresh-rate zero. present reports whether either path
-// existed on the wire, for Parse's Present bit — distinct from the value being zero.
+// existed on the wire, for Parse's Present bit — distinct from the value being zero. Each path is
+// read with lenientInt, so a malformed value reads as absent and the next path is tried.
 func cacheWriteTokens(u gjson.Result, detailsPath string) (value int64, present bool) {
-	if v := u.Get(detailsPath + ".cache_write_tokens"); v.Exists() {
-		return v.Int(), true
+	if v, ok := lenientInt(u.Get(detailsPath + ".cache_write_tokens")); ok {
+		return v, true
 	}
-	if v := u.Get("cache_write_tokens"); v.Exists() {
-		return v.Int(), true
+	if v, ok := lenientInt(u.Get("cache_write_tokens")); ok {
+		return v, true
 	}
 	return 0, false
 }
