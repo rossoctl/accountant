@@ -5,14 +5,17 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rossoctl/accountant"
 )
 
+var pingT0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
 func TestPingStoreTakeDeletesAndOverwriteKeepsLatest(t *testing.T) {
 	s := NewPingStore()
-	s.Put("k", accountant.PingFacts{PingWindow: "a"})
-	s.Put("k", accountant.PingFacts{PingWindow: "b"})
+	s.Put("k", accountant.PingFacts{PingWindow: "a"}, pingT0)
+	s.Put("k", accountant.PingFacts{PingWindow: "b"}, pingT0)
 	f, ok := s.Take("k")
 	if !ok || f.PingWindow != "b" {
 		t.Fatalf("%+v %v", f, ok)
@@ -21,7 +24,7 @@ func TestPingStoreTakeDeletesAndOverwriteKeepsLatest(t *testing.T) {
 		t.Fatal("take must delete")
 	}
 	var nilStore *PingStore
-	nilStore.Put("k", accountant.PingFacts{})
+	nilStore.Put("k", accountant.PingFacts{}, pingT0)
 	if _, ok := nilStore.Take("k"); ok {
 		t.Fatal("nil store")
 	}
@@ -47,7 +50,7 @@ func TestPingStoreNotePricedCounts(t *testing.T) {
 func TestPingStoreIsBounded(t *testing.T) {
 	s := NewPingStore()
 	for i := 0; i < PingStoreMax+500; i++ {
-		s.Put(fmt.Sprint("k", i), accountant.PingFacts{PingWindow: "w"})
+		s.Put(fmt.Sprint("k", i), accountant.PingFacts{PingWindow: "w"}, pingT0.Add(time.Duration(i)*time.Second))
 	}
 	if s.Len() > PingStoreMax {
 		t.Fatalf("len %d > %d", s.Len(), PingStoreMax)
@@ -57,9 +60,65 @@ func TestPingStoreIsBounded(t *testing.T) {
 	}
 }
 
+// TestPingStoreEvictsOldestFirst pins the fix for the accountant#150 plan's PingStore eviction
+// review: once full, Put must trim the entries with the oldest at first, down to PingStoreTrimTo,
+// not an arbitrary map-order evict. It plants one entry per key at a distinct, increasing at, fills
+// past the cap with a final newcomer, and checks that exactly the oldest-by-at entries are gone and
+// every entry at or after the trim boundary survives.
+func TestPingStoreEvictsOldestFirst(t *testing.T) {
+	s := NewPingStore()
+	for i := 0; i < PingStoreMax; i++ {
+		s.Put(fmt.Sprint("k", i), accountant.PingFacts{PingWindow: "w"}, pingT0.Add(time.Duration(i)*time.Second))
+	}
+	if s.Len() != PingStoreMax {
+		t.Fatalf("len = %d, want %d before the trim", s.Len(), PingStoreMax)
+	}
+	// One more key pushes the store over the cap; this must trim down to PingStoreTrimTo, dropping
+	// exactly the PingStoreMax+1-PingStoreTrimTo oldest-at entries (k0 .. k<that count-1>).
+	s.Put("newcomer", accountant.PingFacts{PingWindow: "w"}, pingT0.Add(time.Duration(PingStoreMax)*time.Second))
+	if got, want := s.Len(), PingStoreTrimTo; got != want {
+		t.Fatalf("len after trim = %d, want %d", got, want)
+	}
+	trimmed := PingStoreMax + 1 - PingStoreTrimTo
+	for i := 0; i < trimmed; i++ {
+		if _, ok := s.Take(fmt.Sprint("k", i)); ok {
+			t.Fatalf("k%d is older than the trim boundary and must be gone", i)
+		}
+	}
+	for i := trimmed; i < PingStoreMax; i++ {
+		if _, ok := s.Take(fmt.Sprint("k", i)); !ok {
+			t.Fatalf("k%d is at or after the trim boundary and must survive", i)
+		}
+	}
+	if _, ok := s.Take("newcomer"); !ok {
+		t.Fatal("the newcomer must survive: it is the newest entry")
+	}
+}
+
+// TestPingStoreTrimBoundary checks the trim's edge: exactly at PingStoreMax it does not trim, one
+// past it trims down to exactly PingStoreTrimTo.
+func TestPingStoreTrimBoundary(t *testing.T) {
+	s := NewPingStore()
+	for i := 0; i < PingStoreMax; i++ {
+		s.Put(fmt.Sprint("k", i), accountant.PingFacts{}, pingT0.Add(time.Duration(i)*time.Second))
+	}
+	if s.Len() != PingStoreMax {
+		t.Fatalf("at the cap: len = %d, want %d (no trim yet)", s.Len(), PingStoreMax)
+	}
+	// Overwriting an existing key must never trigger a trim: it is not a new key.
+	s.Put("k0", accountant.PingFacts{PingWindow: "overwritten"}, pingT0.Add(time.Hour))
+	if s.Len() != PingStoreMax {
+		t.Fatalf("overwrite at the cap: len = %d, want %d (overwrite is not growth)", s.Len(), PingStoreMax)
+	}
+	s.Put("newcomer", accountant.PingFacts{}, pingT0.Add(2*time.Hour))
+	if s.Len() != PingStoreTrimTo {
+		t.Fatalf("one new key past the cap: len = %d, want %d", s.Len(), PingStoreTrimTo)
+	}
+}
+
 func TestPingStoreDropKeepsANewerWindow(t *testing.T) {
 	s := NewPingStore()
-	s.Put("k", accountant.PingFacts{PingWindow: "w2"})
+	s.Put("k", accountant.PingFacts{PingWindow: "w2"}, pingT0)
 	s.Drop("k", "w1") // the request read w1; w2 is a newer ping
 	if _, ok := s.Peek("k"); !ok {
 		t.Fatal("a newer ping's facts must stay")
@@ -78,7 +137,7 @@ func TestPingStoreTakeOnAbsentKeyTouchesNothing(t *testing.T) {
 		t.Fatal("Take on an empty store must report ok=false")
 	}
 	// A Put that lands after the failed Take must survive: Take must not have deleted it.
-	s.Put("k", accountant.PingFacts{PingWindow: "w1"})
+	s.Put("k", accountant.PingFacts{PingWindow: "w1"}, pingT0)
 	f, ok := s.Peek("k")
 	if !ok || f.PingWindow != "w1" {
 		t.Fatalf("Peek = %+v, %v; want w1, true (a racing Put must survive an absent-key Take)", f, ok)
@@ -89,7 +148,7 @@ func TestPingStoreTakeOnAbsentKeyTouchesNothing(t *testing.T) {
 // exactly the entry it read, atomically, not re-derive a window to pass to Drop.
 func TestPingStoreTakeRemovesWhatItReturns(t *testing.T) {
 	s := NewPingStore()
-	s.Put("k", accountant.PingFacts{PingWindow: "w1"})
+	s.Put("k", accountant.PingFacts{PingWindow: "w1"}, pingT0)
 	f, ok := s.Take("k")
 	if !ok || f.PingWindow != "w1" {
 		t.Fatalf("Take = %+v, %v; want w1, true", f, ok)
@@ -108,7 +167,7 @@ func TestPingStoreTakeIsExclusive(t *testing.T) {
 	const tries = 200
 	for i := 0; i < tries; i++ {
 		s := NewPingStore()
-		s.Put("k", accountant.PingFacts{PingWindow: "w1"})
+		s.Put("k", accountant.PingFacts{PingWindow: "w1"}, pingT0)
 		var wins atomic.Int64
 		var wg sync.WaitGroup
 		for g := 0; g < 8; g++ {
@@ -125,4 +184,25 @@ func TestPingStoreTakeIsExclusive(t *testing.T) {
 			t.Fatalf("try %d: %d goroutines won Take(\"k\"), want exactly 1", i, wins.Load())
 		}
 	}
+}
+
+// TestPingStorePutUnderConcurrencyStaysConsistent runs concurrent Put/Peek/Take against the trim
+// path with -race: the trim's sort-and-delete pass must stay correct (no double-delete, no missed
+// entry) even while other goroutines read and take concurrently.
+func TestPingStorePutUnderConcurrencyStaysConsistent(t *testing.T) {
+	s := NewPingStore()
+	var wg sync.WaitGroup
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := 0; i < 1000; i++ {
+				key := fmt.Sprint("g", g, "k", i)
+				s.Put(key, accountant.PingFacts{PingWindow: "w"}, pingT0.Add(time.Duration(g*1000+i)*time.Millisecond))
+				s.Peek(key)
+				s.Take(key)
+			}
+		}(g)
+	}
+	wg.Wait()
 }

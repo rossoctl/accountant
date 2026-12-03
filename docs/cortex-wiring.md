@@ -649,8 +649,11 @@ How the proxy books what passes:
 - **Ping facts.** A `PingStore` holds them, at most 4096 entries keyed by session and thread. The request
   reads the facts, and after `Compute` it drops them only if their `PingWindow` is the one it read. The
   proxy counts `cg_keepalive_rescue_facts_missing_total` when a request ended a gap with pings but found
-  no facts. `host/record` (accountant#150) now holds this store (`record.PingStore`), with the same 4096
-  bound, the same arbitrary (map-order) eviction, and the same peek-then-drop-on-price rule.
+  no facts. `host/record` (accountant#150) now holds this store (`record.PingStore`), with the same
+  peek-then-drop-on-price rule, but a raised, differently-evicted bound: 10,000 entries, trimmed down to
+  9,000 strictly oldest-by-`at`-first once full (`PingStoreMax`/`PingStoreTrimTo`), not this proxy's own
+  smaller 4096-entry arbitrary (map-order) eviction. A host adopting `record.PingStore` in place of its
+  own bound takes on this new bound and eviction order, not the old 4096/arbitrary one.
 - **Shared warmth (R54)** (`proxy/accountant_shared.go`). The proxy keeps the last forwarded `Body` and
   breakpoints of each thread: at most 4096 sessions, at most 64 threads each. The siblings are the other
   threads of the session, inside the TTL and not later than this request. `host/record.SiblingStore`
