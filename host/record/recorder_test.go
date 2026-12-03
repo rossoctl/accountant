@@ -2,6 +2,7 @@ package record
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -281,21 +282,31 @@ func TestBeginErrReturnsNoErrorOnAValidBody(t *testing.T) {
 }
 
 // The full abort path: BeginErr, Drop on the error, and never call End/Price. A later request on
-// the same thread prices as if the aborted request never happened -- BeginRequest opens no thread
-// state, so dropping an unused Request leaves nothing behind to diff against.
+// the same thread must price exactly as it would on a Recorder that never saw the aborted request --
+// proven here by running the same second request on a control Recorder and requiring equal
+// accountant.Result values, not just equal parsed positions (which the abort path cannot touch
+// regardless, so asserting on them alone would not catch a real leak).
 func TestBeginErrAbortedRequestLeavesNoStateForTheNextOne(t *testing.T) {
+	m0, m1 := mustRecMsg("user", "first"), mustRecMsg("user", "second")
+	runSecondRequest := func(r *Recorder) accountant.Result {
+		req := r.Begin(recMeta(2, "s"), recBody(m0, m1))
+		r.End(req, ThreadOf("main", "", false), recBody(m0, m1), nil, recFacts)
+		return r.Compute(req, Usage{FreshInput: 10, CacheRead: 5})
+	}
+
+	control := NewRecorder()
+	controlRes := runSecondRequest(control)
+
 	r := NewRecorder()
 	bad, err := r.BeginErr(recMeta(1, "s"), []byte("not json"))
 	if err == nil {
 		t.Fatal("BeginErr err = nil, want a parse error")
 	}
 	r.Drop(bad) // the abort: no End, no Price
+	res := runSecondRequest(r)
 
-	m0, m1 := mustRecMsg("user", "first"), mustRecMsg("user", "second")
-	req := r.Begin(recMeta(2, "s"), recBody(m0, m1))
-	rec := r.End(req, ThreadOf("main", "", false), recBody(m0, m1), nil, recFacts)
-	if len(rec.Client.Pos) != 2 {
-		t.Fatalf("Client.Pos = %+v, want 2 positions, same as if the aborted request never ran", rec.Client.Pos)
+	if !reflect.DeepEqual(res, controlRes) {
+		t.Fatalf("Compute after an aborted request = %+v, want %+v (the control, with no aborted request)", res, controlRes)
 	}
 }
 
