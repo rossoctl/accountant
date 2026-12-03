@@ -221,6 +221,67 @@ func TestMergerDropsA1hCountAboveItsOwnFrameTotal(t *testing.T) {
 	}
 }
 
+// TestCacheWrite1hRejectsMalformedValues ports a host's own pinning test for
+// cache_creation.ephemeral_1h_input_tokens: a value that is not a non-negative whole number reads
+// as absent (0), the same as the field not being there at all, rather than being coerced or
+// truncated into a count that was never actually reported.
+func TestCacheWrite1hRejectsMalformedValues(t *testing.T) {
+	for _, c := range []struct {
+		raw    string
+		want1h int64
+	}{
+		{`null`, 0},
+		{`{"ephemeral_1h_input_tokens":60}`, 60},
+		{`{"ephemeral_1h_input_tokens":60.0}`, 60},
+		// Any JSON number with no fraction counts, not only a decimal literal.
+		{`{"ephemeral_1h_input_tokens":6e1}`, 60},
+		{`{"ephemeral_1h_input_tokens":60.5}`, 0},
+		{`{"ephemeral_1h_input_tokens":-1}`, 0},
+		{`{"ephemeral_1h_input_tokens":"60"}`, 0},
+		{`0`, 0},
+		{`[]`, 0},
+		{`"x"`, 0},
+		// A whole number outside int64's range must not reach the conversion: on amd64,
+		// int64(1e300) is the platform's negative "integer indefinite" value, not an error, so the
+		// bound against cacheWrite (100) has to run on the float, before any conversion happens.
+		{`{"ephemeral_1h_input_tokens":1e19}`, 0},
+		{`{"ephemeral_1h_input_tokens":1e300}`, 0},
+		{`{"ephemeral_1h_input_tokens":1e999}`, 0},
+		{`{"ephemeral_1h_input_tokens":9223372036854775808}`, 0},
+	} {
+		t.Run(c.raw, func(t *testing.T) {
+			in := `{"input_tokens":10,"cache_creation_input_tokens":100,"output_tokens":5,"cache_creation":` + c.raw + `}`
+			got, _, ok := Parse(gjson.Parse(in))
+			if !ok {
+				t.Fatalf("Parse reported !ok for %q", in)
+			}
+			if got.CacheWrite != 100 {
+				t.Fatalf("CacheWrite = %d, want 100 (unaffected by the malformed 1h field)", got.CacheWrite)
+			}
+			if got.CacheWrite1h != c.want1h {
+				t.Errorf("CacheWrite1h = %d, want %d", got.CacheWrite1h, c.want1h)
+			}
+		})
+	}
+}
+
+// TestCacheWrite1hRejectsNearMaxInt64Window pins a narrower edge than the table above: when
+// cacheWrite itself is within 1024 of int64's max, float64(cacheWrite) rounds up to 2^63, the same
+// value a wire 1h count of exactly 2^63 rounds to, so the over-total bound alone (v.Num >
+// float64(cacheWrite)) would tie rather than reject. The separate 2^53-1 exact-integer bound
+// closes this regardless of how cacheWrite rounds.
+func TestCacheWrite1hRejectsNearMaxInt64Window(t *testing.T) {
+	in := `{"input_tokens":10,"cache_creation_input_tokens":9223372036854775807,"output_tokens":5,` +
+		`"cache_creation":{"ephemeral_1h_input_tokens":9223372036854775807}}`
+	got, _, ok := Parse(gjson.Parse(in))
+	if !ok {
+		t.Fatalf("Parse reported !ok for %q", in)
+	}
+	if got.CacheWrite1h != 0 {
+		t.Errorf("CacheWrite1h = %d, want 0 (rejected by the exact-integer bound, not converted)", got.CacheWrite1h)
+	}
+}
+
 // TestZero covers every field, including CacheWrite1h: Zero's doc says "every count", and the
 // bitwise OR must name all five fields or a hand-built Tiers (not just one that came through
 // Parse, which keeps CacheWrite1h <= CacheWrite) can report Zero()==true with a real 1h count.
