@@ -240,6 +240,46 @@ func TestBeginPricesAReturnedThinkingBlockAtItsOwnCount(t *testing.T) {
 	}
 }
 
+// Begin drops the parse error and opens the record with an empty body on an invalid client body,
+// exactly as before BeginErr existed: this is the regression Begin's contract must keep.
+func TestBeginOnInvalidBodyOpensAnEmptyRecordAndDropsTheError(t *testing.T) {
+	r := NewRecorder()
+	req := r.Begin(recMeta(1, "s"), []byte("not json"))
+	rec := r.End(req, ThreadOf("main", "", false), []byte("not json"), nil, recFacts)
+	if len(rec.Client.Pos) != 0 {
+		t.Fatalf("Client.Pos = %+v, want none (an invalid body parses as empty)", rec.Client.Pos)
+	}
+}
+
+// BeginErr gives the caller the parse error Begin drops, so a host can choose not to open a record
+// at all for an invalid client body, matching a host's own stricter rule.
+func TestBeginErrReturnsTheParseErrorOnAnInvalidBody(t *testing.T) {
+	r := NewRecorder()
+	req, err := r.BeginErr(recMeta(1, "s"), []byte("not json"))
+	if err == nil {
+		t.Fatal("BeginErr err = nil, want a parse error for an invalid body")
+	}
+	r.Drop(req) // the host's abort path: discard the client hash, never call End or Price
+
+	if _, ok := r.Clients.Load(req); ok {
+		t.Fatal("Drop did not remove the client hash BeginErr stored")
+	}
+}
+
+// A valid client body gives BeginErr a nil error, and the request behaves exactly as Begin's.
+func TestBeginErrReturnsNoErrorOnAValidBody(t *testing.T) {
+	r := NewRecorder()
+	m0 := mustRecMsg("user", "first")
+	req, err := r.BeginErr(recMeta(1, "s"), recBody(m0))
+	if err != nil {
+		t.Fatalf("BeginErr err = %v, want nil for a valid body", err)
+	}
+	rec := r.End(req, ThreadOf("main", "", false), recBody(m0), nil, recFacts)
+	if len(rec.Client.Pos) != 1 {
+		t.Fatalf("Client.Pos = %+v, want 1 position", rec.Client.Pos)
+	}
+}
+
 func TestRecordThinkingAndNilSafety(t *testing.T) {
 	r := NewRecorder()
 	r.RecordThinking(thinkcount.Response{Opaques: []string{"sig"}, Tokens: 1000, HasTokens: true})
