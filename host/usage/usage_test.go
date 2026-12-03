@@ -221,6 +221,43 @@ func TestMergerDropsA1hCountAboveItsOwnFrameTotal(t *testing.T) {
 	}
 }
 
+// TestCacheWrite1hRejectsMalformedValues ports a host's own pinning test for
+// cache_creation.ephemeral_1h_input_tokens: a value that is not a non-negative whole number reads
+// as absent (0), the same as the field not being there at all, rather than being coerced or
+// truncated into a count that was never actually reported.
+func TestCacheWrite1hRejectsMalformedValues(t *testing.T) {
+	for _, c := range []struct {
+		raw    string
+		want1h int64
+	}{
+		{`null`, 0},
+		{`{"ephemeral_1h_input_tokens":60}`, 60},
+		{`{"ephemeral_1h_input_tokens":60.0}`, 60},
+		// Any JSON number with no fraction counts, not only a decimal literal.
+		{`{"ephemeral_1h_input_tokens":6e1}`, 60},
+		{`{"ephemeral_1h_input_tokens":60.5}`, 0},
+		{`{"ephemeral_1h_input_tokens":-1}`, 0},
+		{`{"ephemeral_1h_input_tokens":"60"}`, 0},
+		{`0`, 0},
+		{`[]`, 0},
+		{`"x"`, 0},
+	} {
+		t.Run(c.raw, func(t *testing.T) {
+			in := `{"input_tokens":10,"cache_creation_input_tokens":100,"output_tokens":5,"cache_creation":` + c.raw + `}`
+			got, _, ok := Parse(gjson.Parse(in))
+			if !ok {
+				t.Fatalf("Parse reported !ok for %q", in)
+			}
+			if got.CacheWrite != 100 {
+				t.Fatalf("CacheWrite = %d, want 100 (unaffected by the malformed 1h field)", got.CacheWrite)
+			}
+			if got.CacheWrite1h != c.want1h {
+				t.Errorf("CacheWrite1h = %d, want %d", got.CacheWrite1h, c.want1h)
+			}
+		})
+	}
+}
+
 // TestZero covers every field, including CacheWrite1h: Zero's doc says "every count", and the
 // bitwise OR must name all five fields or a hand-built Tiers (not just one that came through
 // Parse, which keeps CacheWrite1h <= CacheWrite) can report Zero()==true with a real 1h count.

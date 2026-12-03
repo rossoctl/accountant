@@ -661,6 +661,12 @@ How the proxy books what passes:
   own `responsesUsage.toNeutral`, which asserts `KindCacheWrite` whenever `input_tokens_details` is
   non-nil regardless of whether the write sub-field itself was on the wire — a host adopting this
   package there picks up a (likely correct) presence-bit tightening, not a regression.
+- **The 1h field is validated, not just read.** `cache_creation.ephemeral_1h_input_tokens` must be
+  a non-negative whole number or it reads as absent (0), the same as the field not being there at
+  all — a quoted `"60"`, a negative count, or a fractional one such as `60.5` is rejected rather
+  than coerced or truncated by gjson's own `.Int()` into a figure that was never actually reported.
+  Ported from Cortex's own `cacheWrite1h` (`core/parse/inference/anthropic.go`), found missing here
+  while adopting this package for Cortex's own usage parsing.
 - **Field presence.** `Tiers.Present` is a `Kind` bitmask naming which of `FreshInput`, `CacheRead`,
   `CacheWrite` and `Output` the wire actually carried a field for, as opposed to a count this
   package reports as a benign zero because that event's dialect did not carry the field at all —

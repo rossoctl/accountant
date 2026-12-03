@@ -6,7 +6,11 @@
 // gap showed up as a silent zero, not as an error.
 package usage
 
-import "github.com/tidwall/gjson"
+import (
+	"math"
+
+	"github.com/tidwall/gjson"
+)
 
 // Kind is a bitmask naming which of Tiers' counting fields the wire actually carried for this
 // event, as opposed to a field this package reports as a benign zero because that dialect's
@@ -200,12 +204,22 @@ func cacheWriteTokens(u gjson.Result, detailsPath string) (value int64, present 
 // cacheWrite1h reads cache_creation.ephemeral_1h_input_tokens, checked against this same block's
 // own cacheWrite total: a value over that total is not a breakdown of it, so it is dropped rather
 // than reported as a count larger than the thing it is a subset of.
+//
+// The field itself is validated before use: a non-number (a string, a bool, an array, null, or
+// simply absent), a negative number, or a number with a fractional part is treated as the field
+// not being there at all, the same way an absent field reads as zero. gjson's own .Int() would
+// otherwise coerce a quoted "60" or truncate 60.5 into a count that was never actually on the
+// wire, silently feeding a wrong figure into billing.
 func cacheWrite1h(u gjson.Result, cacheWrite int64) int64 {
-	v := u.Get("cache_creation.ephemeral_1h_input_tokens").Int()
-	if v > cacheWrite {
+	v := u.Get("cache_creation.ephemeral_1h_input_tokens")
+	if v.Type != gjson.Number || v.Num < 0 || v.Num != math.Trunc(v.Num) {
 		return 0
 	}
-	return v
+	n := int64(v.Num)
+	if n > cacheWrite {
+		return 0
+	}
+	return n
 }
 
 // Present reports whether a usage block is there: an object with at least one field. A JSON null
