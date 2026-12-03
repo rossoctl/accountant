@@ -120,10 +120,19 @@ type clientHash struct {
 // shows was not actually read from cache -- corrects it by calling
 // req.EndRequest(rec.Thread, rec.Forwarded, rec.Breakpoints, correctedFacts) again, with one field of
 // rec.Facts changed, before it calls Compute or Price for the request the correction is about.
-// EndRequest is safe to call twice this way: the second call's reported operations are unchanged
-// from the first, so nothing is counted again; only the facts (and so the computed result) change.
-// Pair a SharedWarm correction with Siblings.Forget(rec.Sibling) or Siblings.LowerOneHour(rec.Sibling)
-// so the store agrees with what Compute will now price.
+// EndRequest is safe to call twice this way, PROVIDED the host calls Add for every reported
+// operation before the first EndRequest and does not call Add again before the second: with the
+// same ops reported both times, the second call's active-operation bookkeeping is unchanged, so
+// nothing is counted again; only the facts (and so what Compute prices) change.
+//
+// Sibling is this request's own entry in the sibling store (what End's Enter call registered this
+// request as, for another thread's later request to match against) -- not the other thread's entry
+// that earned the wrong SharedWarm credit here. A SharedWarm correction does not need Sibling at
+// all, since Compute never reads the store; call Siblings.Forget(rec.Sibling) or
+// Siblings.LowerOneHour(rec.Sibling) only when this request's own usage also disproves what ITS
+// entry promises a later sibling (a rejected response, a lower billed tier) -- a stale entry on the
+// OTHER thread, the one whose SharedWarm is being corrected here, is fixed by that thread's own
+// Sibling reference, from its own EndRecord.
 type EndRecord struct {
 	Client, Forwarded accountant.Body
 	Breakpoints       []accountant.Breakpoint

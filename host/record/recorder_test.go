@@ -192,7 +192,6 @@ func TestEndRecordLetsAHostCorrectSharedWarmBeforeCompute(t *testing.T) {
 		corrected := rec.Facts
 		corrected.SharedWarm = nil
 		req2.EndRequest(rec.Thread, rec.Forwarded, rec.Breakpoints, corrected)
-		r.Siblings.Forget(rec.Sibling)
 		return r.Compute(req2, usage2)
 	}()
 
@@ -206,6 +205,50 @@ func TestEndRecordLetsAHostCorrectSharedWarmBeforeCompute(t *testing.T) {
 		if got.CacheEffects[i].Kind != want.CacheEffects[i].Kind || got.CacheEffects[i].Saved != want.CacheEffects[i].Saved {
 			t.Fatalf("effect %d: got %+v, want %+v", i, got.CacheEffects[i], want.CacheEffects[i])
 		}
+	}
+}
+
+// TestEndRequestCalledTwiceWithTheSameOpsPricesOnce pins the risky half of EndRecord's new doc
+// comment: a request that reported an operation (so the first EndRequest call's withReported stored
+// it as active) and then has EndRequest called again with the same ops -- no Add in between -- must
+// not count that operation twice. recOneRequest's own masked-message op is reused so the second
+// EndRequest call runs on a record with real Active bookkeeping in it, not an empty one.
+func TestEndRequestCalledTwiceWithTheSameOpsPricesOnce(t *testing.T) {
+	usage := Usage{FreshInput: 10, CacheRead: 100}
+	big, nBig := recMsg("user", strings.Repeat("tool result ", 400))
+	small, nSmall := recMsg("user", "[masked]")
+	m0, _ := recMsg("user", "first")
+	m2, _ := recMsg("assistant", "answer")
+	op := accountant.Operation{Kind: accountant.KindRewrite, Operator: "demo.mask", ChangeID: "mask:a1",
+		At:         accountant.Position{Section: accountant.SectionMessages, Index: 1},
+		SizeBefore: accountant.Size{Bytes: nBig}, SizeAfter: accountant.Size{Bytes: nSmall}}
+	client, forwarded := recBody(m0, big, m2), recBody(m0, small, m2)
+
+	// Reference: EndRequest runs exactly once, through End.
+	want := func() accountant.Result {
+		r := NewRecorder()
+		req := r.Begin(recMeta(1, "s1"), client)
+		r.End(req, ThreadOf("main", "", false), forwarded, []accountant.Operation{op}, recFacts)
+		return r.Compute(req, usage)
+	}()
+
+	// EndRequest runs a second time, with the fields EndRecord exposes and the same facts (no
+	// correction needed to exercise this claim) -- Add is not called again, so the active-operation
+	// bookkeeping the first call already stored must come through unchanged.
+	got := func() accountant.Result {
+		r := NewRecorder()
+		req := r.Begin(recMeta(2, "s2"), client)
+		rec := r.End(req, ThreadOf("main", "", false), forwarded, []accountant.Operation{op}, recFacts)
+		req.EndRequest(rec.Thread, rec.Forwarded, rec.Breakpoints, rec.Facts)
+		return r.Compute(req, usage)
+	}()
+
+	if len(got.Ops) != 1 || len(want.Ops) != 1 {
+		t.Fatalf("got %d priced ops, want %d (1): got=%+v want=%+v", len(got.Ops), len(want.Ops), got.Ops, want.Ops)
+	}
+	if got.Ops[0].Saved != want.Ops[0].Saved || got.Ops[0].Caused != want.Ops[0].Caused {
+		t.Fatalf("a second EndRequest with the same ops must not change or double-count the priced operation:\n got  = %+v\n want = %+v",
+			got.Ops[0], want.Ops[0])
 	}
 }
 
