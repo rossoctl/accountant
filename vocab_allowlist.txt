@@ -19,6 +19,6 @@ host/snapshot/snapshot.go sweep 1
 host/wire/envelope.go toolfilter 5
 host/wire/envelope.go toolschema 3
 host/wire/operators.go toolfilter 3
-host/wire/operators.go toolschema 4
+host/wire/operators.go toolschema 3
 internal/engine/compute.go sweep 1
 internal/engine/state.go sweep 1
