@@ -889,14 +889,16 @@ func (c *calcState) restored(k int, it *item, sp span, fp Position) bool {
 //   - Another change whose range covers the item and whose SizeBefore is not the client's own bytes there
 //     saw an earlier operator's output, so it may have used this change's. That is a chain, and it stays.
 //     The partner can be a rewrite with spans or a wider range.
-//   - With a splice in the state, positions of the changes are in different spaces. The rule does not run.
+//   - A position that an active splice replaced has the splice's own content in the forwarded body, not
+//     this item. The size there says nothing about the change, so the change stays (accountant#194). Any
+//     other position maps through the splices, and the rule runs as it does without one.
 //   - A change with spans or a splice, or a DryRun, says nothing about the whole item's size.
 func (c *calcState) takenOver(k int, it *item) bool {
 	if it.op.Kind != KindRewrite || it.op.DryRun || it.op.MessageSplice != nil || len(it.op.Spans) > 0 {
 		return false
 	}
 	sp := it.spans[0]
-	if sp.before.Bytes == 0 || c.hasSplice() {
+	if sp.before.Bytes == 0 || c.replacedBySplice(sp.from) {
 		return false
 	}
 	fp, ok := c.fwdSide(k, sp.from)
@@ -967,10 +969,17 @@ func (c *calcState) deleted(k int, it *item) bool {
 	return false
 }
 
-// hasSplice says whether a change that is not ended replaced a range of messages.
-func (c *calcState) hasSplice() bool {
+// replacedBySplice says whether an active splice replaced client position p. The forwarded
+// body then holds the splice's inserted content at the mapped position, and not the item. Positions that
+// are not in a replaced range map one to one. A position in tools or system is never replaced.
+func (c *calcState) replacedBySplice(p Position) bool {
 	for _, j := range c.splicers {
-		if it := c.items[j]; !it.ended && it.bad == "" && !it.op.DryRun {
+		it := c.items[j]
+		if it.ended || it.bad != "" || it.op.DryRun {
+			continue
+		}
+		var ok bool
+		if p, ok = apply(p, it.op.MessageSplice, false); !ok {
 			return true
 		}
 	}
