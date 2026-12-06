@@ -28,16 +28,15 @@ import (
 // A text matches when its words, joined without a separator, equal a banned word (see vocabHits).
 var vocabBanned = map[string]string{
 	// Words that name a host feature.
-	"sweep":           "a host cut operation",
-	"keepalive":       "a host feature (keep-alive, keep_alive, KeepAlive)",
-	"ping":            "a host keep-alive request",
-	"preset":          "a host configuration bundle",
-	"offload":         "a host reversible-cut operation",
-	"toolfilter":      "a host component",
-	"campaign":        "a host cache plan",
-	"contextguru":     "the host name (the hyphenated form, ContextGuru)",
-	"extractllm":      "a host component (extract_llm, extract_llm_sweep)",
-	"extractllmsweep": "a host component",
+	"sweep":               "a host cut operation",
+	"keepalivesubstitute": "a host keep-alive substitute (a substitute and a keep-alive in one text)",
+	"preset":              "a host configuration bundle",
+	"offload":             "a host reversible-cut operation",
+	"toolfilter":          "a host component",
+	"campaign":            "a host cache plan",
+	"contextguru":         "the host name (the hyphenated form, ContextGuru)",
+	"extractllm":          "a host component (extract_llm, extract_llm_sweep)",
+	"extractllmsweep":     "a host component",
 
 	// Component names. Source: the registered components of the main host
 	// (docs/data-dependence/components/ on origin/main). Each is a coined name with no generic meaning.
@@ -60,7 +59,7 @@ var vocabBanned = map[string]string{
 	// summarize, textclean, failed_run.
 }
 
-// vocabSuffixes are the endings that a banned word may carry: pings, pinging, pinged, presets, offloaded.
+// vocabSuffixes are the endings that a banned word may carry: presets, offloaded, sweeps.
 var vocabSuffixes = []string{"", "s", "es", "d", "ed", "ing"}
 
 // vocabWords splits a text into lower-case words. It splits at every character that is not a letter or a
@@ -95,8 +94,8 @@ func vocabWords(text string) []string {
 
 // vocabHits returns the banned words that a text holds, without duplicates, sorted. A banned word matches a
 // run of one to four consecutive words whose concatenation is the banned word plus an optional suffix. So
-// "keep-alive", "keep_alive", "KeepAlive" and "keepalive" all match "keepalive", and "mapping" does not match
-// "ping", because "mapping" is one word.
+// "OffLoad", "off_load" and "offload" all match "offload", and "sweeper" does not match "sweep", because it is
+// one word.
 func vocabHits(text string) []string {
 	words := vocabWords(text)
 	found := map[string]bool{}
@@ -113,6 +112,11 @@ func vocabHits(text string) []string {
 			}
 		}
 	}
+	// A keep-alive substitute is a host concept. A ping and a keep-alive alone are generic (CLAUDE.md), so
+	// "substitute" counts only when the same text also holds "keep-alive".
+	if hasWord(words, "substitute") && (hasWord(words, "keepalive") || hasPair(words, "keep", "alive")) {
+		found["keepalivesubstitute"] = true
+	}
 	var out []string
 	for w := range found {
 		out = append(out, w)
@@ -121,19 +125,37 @@ func vocabHits(text string) []string {
 	return out
 }
 
+func hasWord(words []string, w string) bool {
+	for _, x := range words {
+		for _, suf := range vocabSuffixes {
+			if x == w+suf {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasPair(words []string, a, b string) bool {
+	for i := 0; i+1 < len(words); i++ {
+		if words[i] == a && words[i+1] == b {
+			return true
+		}
+	}
+	return false
+}
+
 func TestVocabMatcher(t *testing.T) {
 	for _, tc := range []struct {
 		text string
 		want []string
 	}{
-		{"a ping", []string{"ping"}},
-		{"pings and pinging", []string{"ping"}},
-		{"PingAnswer", []string{"ping"}},
-		{"ping_cost", []string{"ping"}},
-		{"keep-alive", []string{"keepalive"}},
-		{"keep_alive", []string{"keepalive"}},
-		{"KeepAliveReport", []string{"keepalive"}},
-		{"keepalive", []string{"keepalive"}},
+		{"a ping, pings, a keep-alive ping, KeepAliveReport, keep_alive", nil},
+		{"KeepAliveSubstitute", []string{"keepalivesubstitute"}},
+		{"a keep-alive substitute", []string{"keepalivesubstitute"}},
+		{"keep_alive_substitutes", []string{"keepalivesubstitute"}},
+		{"substitute for the keepalive", []string{"keepalivesubstitute"}},
+		{"a substitute value", nil},
 		{"context-guru", []string{"contextguru"}},
 		{"ContextGuru", []string{"contextguru"}},
 		{"the sweep, the Sweep and SWEEP", []string{"sweep"}},
