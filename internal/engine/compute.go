@@ -871,7 +871,7 @@ func (c *calcState) restored(k int, it *item, sp span, fp Position) bool {
 	if it.op.DryRun || it.op.MessageSplice != nil || sp.before.Bytes == 0 || sp.before.Bytes == sp.after.Bytes {
 		return false // a DryRun forwards the client's own item by design
 	}
-	if c.onInsertedSlot(sp) {
+	if c.onInsertedSlot(k, sp) {
 		return false // the client item here is the one the insertion shifted, not the item the change edited
 	}
 	ci, ok1 := c.client.flat(c.clientSide(k, sp.from))
@@ -905,7 +905,7 @@ func (c *calcState) takenOver(k int, it *item) bool {
 		return false
 	}
 	sp := it.spans[0]
-	if sp.before.Bytes == 0 || c.replacedBySplice(sp) {
+	if sp.before.Bytes == 0 || c.replacedBySplice(k, sp) {
 		return false
 	}
 	fp, ok := c.fwdSide(k, sp.from)
@@ -984,19 +984,21 @@ func (c *calcState) deleted(k int, it *item) bool {
 //     inserted item at the insertion's start, which is also the slot of the item it shifted. The forwarded
 //     size there is the shifted item's, not the inserted one's. A change that did not measure the client's
 //     own bytes at that slot may edit the inserted item, so it stays. One that did measure them edits the
-//     shifted item (the same self-check as deleted).
+//     shifted item (the same self-check as deleted). Only a pure insertion before item k in item order
+//     counts: k ran after it and may have edited what it inserted. A later insertion did not shift k's item
+//     before k ran, so k edits an item that has a client position.
 //
 // A position in tools or system is never replaced.
-func (c *calcState) replacedBySplice(sp span) bool { return c.spliceHit(sp, false) }
+func (c *calcState) replacedBySplice(k int, sp span) bool { return c.spliceHit(k, sp, false) }
 
 // onInsertedSlot says whether span sp may edit an item that a pure insertion added: it sits at the
 // insertion's start and did not measure the client's own bytes there. Such an item has no client position,
 // so the client item at that slot is not the one the change edited (accountant#196). Unlike
 // replacedBySplice, a position in a removed range does not count.
-func (c *calcState) onInsertedSlot(sp span) bool { return c.spliceHit(sp, true) }
+func (c *calcState) onInsertedSlot(k int, sp span) bool { return c.spliceHit(k, sp, true) }
 
-// spliceHit walks the applied splices for replacedBySplice (insertionOnly false) and onInsertedSlot (true).
-func (c *calcState) spliceHit(sp span, insertionOnly bool) bool {
+// spliceHit walks the applied splices for item k in replacedBySplice (insertionOnly false) and onInsertedSlot (true).
+func (c *calcState) spliceHit(k int, sp span, insertionOnly bool) bool {
 	p := sp.from
 	for _, j := range c.splicers {
 		it := c.items[j]
@@ -1004,7 +1006,7 @@ func (c *calcState) spliceHit(sp span, insertionOnly bool) bool {
 			continue
 		}
 		s := it.op.MessageSplice
-		if s.Removed == 0 && s.Inserted > 0 && p.Section == SectionMessages && p.Index == s.At &&
+		if j < k && s.Removed == 0 && s.Inserted > 0 && p.Section == SectionMessages && p.Index == s.At &&
 			!c.sawClientBytes(span{sp.from, sp.from, sp.before, sp.after}) {
 			return true
 		}
