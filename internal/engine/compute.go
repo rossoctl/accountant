@@ -889,9 +889,11 @@ func (c *calcState) restored(k int, it *item, sp span, fp Position) bool {
 //   - Another change whose range covers the item and whose SizeBefore is not the client's own bytes there
 //     saw an earlier operator's output, so it may have used this change's. That is a chain, and it stays.
 //     The partner can be a rewrite with spans or a wider range.
-//   - A position that an active splice replaced has the splice's own content in the forwarded body, not
-//     this item. The size there says nothing about the change, so the change stays (accountant#194). Any
-//     other position maps through the splices, and the rule runs as it does without one.
+//   - A position that a splice the calculation applies (not ended, not bad, not a DryRun; it includes a
+//     splice first reported on this request) replaced has the splice's own content in the forwarded body,
+//     not this item. The change stays (accountant#194). A change that edits a splice's inserted content
+//     stays too, as before. Any other position maps through the splices, and the rule runs as it does
+//     without one.
 //   - A change with spans or a splice, or a DryRun, says nothing about the whole item's size.
 func (c *calcState) takenOver(k int, it *item) bool {
 	if it.op.Kind != KindRewrite || it.op.DryRun || it.op.MessageSplice != nil || len(it.op.Spans) > 0 {
@@ -940,7 +942,7 @@ func (c *calcState) takenOver(k int, it *item) bool {
 // deletion and edit the next item at the same index (removals are not mapped), so it stays too. If that next
 // item has the deleted item's size, the change looks the same as the deleted one and ends. A deletion with spans or a splice, or a DryRun, is
 // not read. The change itself must be on a whole item, as in takenOver. Positions are compared in client
-// space, so the rule needs no guard for a splice in the state, unlike takenOver.
+// space, so it needs no replaced-position guard. takenOver reads the forwarded size, so it keeps that guard.
 func (c *calcState) deleted(k int, it *item) bool {
 	if it.op.Kind != KindRewrite || it.op.DryRun || it.op.MessageSplice != nil || len(it.op.Spans) > 0 {
 		return false
@@ -969,7 +971,8 @@ func (c *calcState) deleted(k int, it *item) bool {
 	return false
 }
 
-// replacedBySplice says whether an active splice replaced client position p. The forwarded
+// replacedBySplice says whether a splice the calculation applies (not ended, not bad, not a DryRun)
+// replaced client position p. The forwarded
 // body then holds the splice's inserted content at the mapped position, and not the item. Positions that
 // are not in a replaced range map one to one. A position in tools or system is never replaced.
 func (c *calcState) replacedBySplice(p Position) bool {

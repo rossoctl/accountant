@@ -11,7 +11,8 @@ import (
 // restored (the item has another size) nor takenOver (a splice is active) ended it, so the sum check
 // claimed 11 bytes the body does not have.
 
-// wired builds a body whose items hash the mark-free content and have the given wire sizes.
+// wired builds a body whose items hash the mark-free content and have the given wire sizes. The sizes
+// differ from the content length on purpose: a host measures the wire size, which holds the cache mark.
 func wired(hashes []string, wire []int) Body {
 	ms := make([][]byte, len(hashes))
 	for i, h := range hashes {
@@ -25,9 +26,9 @@ func wired(hashes []string, wire []int) Body {
 	return bd
 }
 
-func staleChangeScenario(t *testing.T, withSplice bool) (res1, res2 Result) {
+func staleChangeScenario(t *testing.T, withSplice bool) (ts *Trackers, res1, res2 Result) {
 	t.Helper()
-	ts := NewTrackers()
+	ts = NewTrackers()
 	facts := EntryFacts{TTL: time.Hour, Lifetime: LifetimeExact}
 	bp := func(i int) []Breakpoint { return []Breakpoint{{Pos: msg(i), TTL: "1h"}} }
 	const mark, ttl = 37, 11
@@ -48,7 +49,7 @@ func staleChangeScenario(t *testing.T, withSplice bool) (res1, res2 Result) {
 	if withSplice {
 		f1 = wired([]string{"S", cHash}, []int{100, 3830 + ttl})
 	}
-	r1 := ts.BeginRequest(RequestMeta{RequestID: "r1", Session: "s", At: t0}, c1, bp(2))
+	r1 := ts.BeginRequest(RequestMeta{RequestID: "r1", Session: "s1", At: t0}, c1, bp(2))
 	if withSplice {
 		r1.Add(summ("o1"))
 	}
@@ -63,7 +64,7 @@ func staleChangeScenario(t *testing.T, withSplice bool) (res1, res2 Result) {
 	if withSplice {
 		f2 = wired([]string{"S", cHash, "d"}, []int{100, 3830 - mark, 300 + mark + ttl})
 	}
-	r2 := ts.BeginRequest(RequestMeta{RequestID: "r2", Session: "s", At: t0.Add(10 * time.Second)}, c2, bp(3))
+	r2 := ts.BeginRequest(RequestMeta{RequestID: "r2", Session: "s1", At: t0.Add(10 * time.Second)}, c2, bp(3))
 	if withSplice {
 		r2.Add(summ("p1"))
 	}
@@ -71,17 +72,20 @@ func staleChangeScenario(t *testing.T, withSplice bool) (res1, res2 Result) {
 	r2.Add(rewrite("p3", "headttl", "headttl:d", msg(cIdx+1), 300+mark, 300+mark+ttl))
 	r2.EndRequest(Thread{ID: "main"}, f2, bp(cIdx+1), facts)
 	res2 = r2.Compute(Usage{CacheRead: 4000, CacheWrite: 500, CacheWrite1h: 500})
-	return res1, res2
+	return ts, res1, res2
 }
 
 func TestAStaleRelabelEndsWhileASpliceIsActive(t *testing.T) {
-	res1, res2 := staleChangeScenario(t, true)
+	ts, res1, res2 := staleChangeScenario(t, true)
 	noChecks(t, res1)
 	noChecks(t, res2)
+	if got := activeIDs(ts); slicesContain(got, "headttl:c") {
+		t.Fatalf("Active = %v, want headttl:c ended", got)
+	}
 }
 
 func TestTheSameScenarioWithoutASplicePasses(t *testing.T) {
-	res1, res2 := staleChangeScenario(t, false)
+	_, res1, res2 := staleChangeScenario(t, false)
 	noChecks(t, res1)
 	noChecks(t, res2)
 }
