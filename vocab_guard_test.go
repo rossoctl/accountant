@@ -64,7 +64,8 @@ var vocabSuffixes = []string{"", "s", "es", "d", "ed", "ing"}
 
 // vocabWords splits a text into lower-case words. It splits at every character that is not a letter or a
 // digit, and inside camelCase: "KeepAliveReport" gives keep, alive, report. "HTTPServer" gives http, server.
-func vocabWords(text string) []string {
+func vocabWords(text string) [][]string {
+	var chunks [][]string
 	var words []string
 	var cur []rune
 	flush := func() {
@@ -73,10 +74,21 @@ func vocabWords(text string) []string {
 			cur = cur[:0]
 		}
 	}
+	endChunk := func() {
+		flush()
+		if len(words) > 0 {
+			chunks = append(chunks, words)
+			words = nil
+		}
+	}
 	rs := []rune(text)
 	for i, r := range rs {
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-			flush()
+			if r == '_' || r == '-' {
+				flush() // a separator inside one name: the chunk goes on
+			} else {
+				endChunk() // a space or punctuation: a new chunk
+			}
 			continue
 		}
 		if unicode.IsUpper(r) && len(cur) > 0 {
@@ -88,33 +100,45 @@ func vocabWords(text string) []string {
 		}
 		cur = append(cur, r)
 	}
-	flush()
-	return words
+	endChunk()
+	return chunks
 }
 
 // vocabHits returns the banned words that a text holds, without duplicates, sorted. A banned word matches a
-// run of one to four consecutive words whose concatenation is the banned word plus an optional suffix. So
-// "OffLoad", "off_load" and "offload" all match "offload", and "sweeper" does not match "sweep", because it is
-// one word.
+// run of one to four consecutive words of ONE chunk (see vocabWords) whose concatenation is the banned word plus
+// an optional suffix. So "OffLoad", "off_load" and "offload" all match "offload", and "sweeper" does not match
+// "sweep", because it is one word. Two words that a space separates never join: "keep the code safe", "a line
+// cap" and "compared to on-demand" hold no banned word. The data needs no cross-word join: every banned
+// compound is one name in the code (CodeSafe, code_safe, extract_llm, keep-alive).
 func vocabHits(text string) []string {
-	words := vocabWords(text)
+	chunks := vocabWords(text)
+	var all []string
 	found := map[string]bool{}
-	for i := range words {
-		cat := ""
-		for n := 0; n < 4 && i+n < len(words); n++ {
-			cat += words[i+n]
-			for _, suf := range vocabSuffixes {
-				if strings.HasSuffix(cat, suf) {
-					if _, ok := vocabBanned[strings.TrimSuffix(cat, suf)]; ok && (suf == "" || len(cat) > len(suf)) {
-						found[strings.TrimSuffix(cat, suf)] = true
+	for _, words := range chunks {
+		all = append(all, words...)
+		for i := range words {
+			cat := ""
+			for n := 0; n < 4 && i+n < len(words); n++ {
+				cat += words[i+n]
+				for _, suf := range vocabSuffixes {
+					if strings.HasSuffix(cat, suf) {
+						if _, ok := vocabBanned[strings.TrimSuffix(cat, suf)]; ok && (suf == "" || len(cat) > len(suf)) {
+							found[strings.TrimSuffix(cat, suf)] = true
+						}
 					}
 				}
 			}
 		}
 	}
 	// A keep-alive substitute is a host concept. A ping and a keep-alive alone are generic (CLAUDE.md), so
-	// "substitute" counts only when the same text also holds "keep-alive".
-	if hasWord(words, "substitute") && (hasWord(words, "keepalive") || hasPair(words, "keep", "alive")) {
+	// "substitute" or "substitution" counts only when the same text also holds "keep-alive".
+	keepAlive := false
+	for _, words := range chunks {
+		if hasWord(words, "keepalive") || hasPair(words, "keep", "alive") {
+			keepAlive = true
+		}
+	}
+	if keepAlive && (hasWord(all, "substitute") || hasWord(all, "substitution")) {
 		found["keepalivesubstitute"] = true
 	}
 	var out []string
@@ -156,6 +180,16 @@ func TestVocabMatcher(t *testing.T) {
 		{"keep_alive_substitutes", []string{"keepalivesubstitute"}},
 		{"substitute for the keepalive", []string{"keepalivesubstitute"}},
 		{"a substitute value", nil},
+		{"a keep-alive substitution", []string{"keepalivesubstitute"}},
+		{"KeepAliveSubstitutions", []string{"keepalivesubstitute"}},
+		{"keep the code safe", nil},
+		{"a line cap", nil},
+		{"the tool schema", nil},
+		{"the read lifecycle, expand the restore", nil},
+		{"compared to on-demand", nil},
+		{"CodeSafe", []string{"codesafe"}},
+		{"code_safe", []string{"codesafe"}},
+		{"LineCap", []string{"linecap"}},
 		{"context-guru", []string{"contextguru"}},
 		{"ContextGuru", []string{"contextguru"}},
 		{"the sweep, the Sweep and SWEEP", []string{"sweep"}},
@@ -194,7 +228,12 @@ var vocabMarkerRe = regexp.MustCompile(`^//\s*vocab:ok(\s+(\S.*))?$`)
 // vocabScan returns the hits of one file that carry no valid marker, and the marker errors.
 func vocabScan(path string) (hits []vocabHit, markerErrs []string, err error) {
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	srcLines := strings.Split(string(src), "\n")
+	f, err := parser.ParseFile(fset, path, src, parser.ParseComments)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -213,7 +252,11 @@ func vocabScan(path string) (hits []vocabHit, markerErrs []string, err error) {
 				continue
 			}
 			okLines[line] = true
-			okLines[line+1] = true
+			// A marker on its own line exempts the next line. A trailing marker (code first) exempts only its own.
+			pos := fset.Position(c.Pos())
+			if strings.TrimSpace(srcLines[line-1][:pos.Column-1]) == "" {
+				okLines[line+1] = true
+			}
 		}
 	}
 	add := func(pos token.Pos, text string) {
@@ -334,10 +377,7 @@ func TestNoHostVocabularyInGoFiles(t *testing.T) {
 		}
 		return keys[i][1] < keys[j][1]
 	})
-	for i, k := range keys {
-		if i > 0 && keys[i-1] == k {
-			continue
-		}
+	for _, k := range keys {
 		got, want := count[k], allow[k]
 		switch {
 		case got > want:
@@ -348,5 +388,33 @@ func TestNoHostVocabularyInGoFiles(t *testing.T) {
 			t.Errorf("vocab_allowlist.txt: %s %s lists %d, found %d: lower the count or remove the line (the list only shrinks)", k[0], k[1], want, got)
 		}
 	}
-	_ = filepath.Join
+}
+
+// TestVocabMarkerScope pins the marker rules: a marker on its own line exempts the next line, and a trailing
+// marker exempts only its own line.
+func TestVocabMarkerScope(t *testing.T) {
+	src := "package x\n\n" +
+		"//vocab:ok reason one\n" + // line 3: own-line marker
+		"var a = \"sweep\"\n" + // line 4: exempt
+		"var b = \"sweep\" //vocab:ok reason two\n" + // line 5: trailing marker, exempt
+		"var c = \"sweep\"\n" + // line 6: not exempt (a trailing marker does not reach down)
+		"var d = \"sweep\" //vocab:ok\n" // line 7: marker with no reason
+	path := filepath.Join(t.TempDir(), "x.go")
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hits, markerErrs, err := vocabScan(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []int
+	for _, h := range hits {
+		lines = append(lines, h.line)
+	}
+	if len(lines) != 2 || lines[0] != 6 || lines[1] != 7 {
+		t.Errorf("hit lines = %v, want [6 7]", lines)
+	}
+	if len(markerErrs) != 1 {
+		t.Errorf("marker errors = %v, want 1", markerErrs)
+	}
 }
