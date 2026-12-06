@@ -2265,7 +2265,9 @@ Where a question has test cases, a host that compares them with its own code mar
     - **the client's own item is back at its position.** The forwarded item at the change's position has
       the client item's size again, although the change made it smaller or larger. This is a restore
       in place. The size is compared, not the hash, because the hashes are cumulative and differ when
-      another change sits earlier in the body. A `DryRun` is exempt, because it forwards the client's item by design;
+      another change sits earlier in the body. A `DryRun` is exempt, because it forwards the client's item by design. A change on a pure insertion's inserted item is exempt too, unless it measured the client's own
+      bytes at the insertion's start. That item has no client position, and the client item at that slot is
+      the one the insertion shifted (accountant#196);
     - **another operator took the item over** (accountant#70). The forwarded item is not the client's and
       not the size the change gave it, and no other change could have used the change's output. The change
       then no longer shapes the item. Keeping it would count the same bytes twice in the sum check, on

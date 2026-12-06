@@ -871,6 +871,9 @@ func (c *calcState) restored(k int, it *item, sp span, fp Position) bool {
 	if it.op.DryRun || it.op.MessageSplice != nil || sp.before.Bytes == 0 || sp.before.Bytes == sp.after.Bytes {
 		return false // a DryRun forwards the client's own item by design
 	}
+	if c.onInsertedSlot(sp) {
+		return false // the client item here is the one the insertion shifted, not the item the change edited
+	}
 	ci, ok1 := c.client.flat(c.clientSide(k, sp.from))
 	fi, ok2 := c.fwd.flat(fp)
 	if !ok1 || !ok2 {
@@ -984,7 +987,16 @@ func (c *calcState) deleted(k int, it *item) bool {
 //     shifted item (the same self-check as deleted).
 //
 // A position in tools or system is never replaced.
-func (c *calcState) replacedBySplice(sp span) bool {
+func (c *calcState) replacedBySplice(sp span) bool { return c.spliceHit(sp, false) }
+
+// onInsertedSlot says whether span sp may edit an item that a pure insertion added: it sits at the
+// insertion's start and did not measure the client's own bytes there. Such an item has no client position,
+// so the client item at that slot is not the one the change edited (accountant#196). Unlike
+// replacedBySplice, a position in a removed range does not count.
+func (c *calcState) onInsertedSlot(sp span) bool { return c.spliceHit(sp, true) }
+
+// spliceHit walks the applied splices for replacedBySplice (insertionOnly false) and onInsertedSlot (true).
+func (c *calcState) spliceHit(sp span, insertionOnly bool) bool {
 	p := sp.from
 	for _, j := range c.splicers {
 		it := c.items[j]
@@ -998,7 +1010,7 @@ func (c *calcState) replacedBySplice(sp span) bool {
 		}
 		var ok bool
 		if p, ok = apply(p, s, false); !ok {
-			return true
+			return !insertionOnly
 		}
 	}
 	return false
