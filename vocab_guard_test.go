@@ -1,0 +1,330 @@
+package accountant
+
+import (
+	"bufio"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"unicode"
+)
+
+// This file is check A1 of the host issue 1665 (architecture checks). The accountant is generic (CLAUDE.md): it has no
+// concept of one host. The test parses every non-test Go file of the repo, in every nested module, and
+// fails when an identifier, a string literal or a comment holds a banned word.
+//
+// A hit is allowed in two ways:
+//   - a marker "//vocab:ok <reason>" on the same line or on the line above, with a non-empty reason;
+//   - a line in vocab_allowlist.txt. The list only shrinks: a hit above the list fails, and a list line
+//     with no hit fails too.
+
+// vocabBanned lists the banned words, each with its reason. A word is lower case and has no separator.
+// A text matches when its words, joined without a separator, equal a banned word (see vocabHits).
+var vocabBanned = map[string]string{
+	// Words that name a host feature.
+	"sweep":           "a host cut operation",
+	"keepalive":       "a host feature (keep-alive, keep_alive, KeepAlive)",
+	"ping":            "a host keep-alive request",
+	"preset":          "a host configuration bundle",
+	"offload":         "a host reversible-cut operation",
+	"toolfilter":      "a host component",
+	"campaign":        "a host cache plan",
+	"contextguru":     "the host name (the hyphenated form, ContextGuru)",
+	"extractllm":      "a host component (extract_llm, extract_llm_sweep)",
+	"extractllmsweep": "a host component",
+
+	// Component names. Source: the registered components of the main host
+	// (docs/data-dependence/components/ on origin/main). Each is a coined name with no generic meaning.
+	"agentdiet":            "a host component and preset",
+	"cacheawaresummarizer": "a host component",
+	"cacheinject":          "a host component",
+	"cmdfilter":            "a host component",
+	"expandrestore":        "a host component",
+	"linecap":              "a host component",
+	"readlifecycle":        "a host component",
+	"searchcap":            "a host component",
+	"searchfold":           "a host component",
+	"smartcrush":           "a host component",
+	"toolschema":           "a host component",
+	"toon":                 "a host component",
+	"codesmart":            "a host preset",
+	"codesafe":             "a host preset",
+	"housellm":             "a host preset",
+	// Left out on purpose, because each is a plain word: collapse, dedup, extract, format, mask, skeleton,
+	// summarize, textclean, failed_run.
+}
+
+// vocabSuffixes are the endings that a banned word may carry: pings, pinging, pinged, presets, offloaded.
+var vocabSuffixes = []string{"", "s", "es", "d", "ed", "ing"}
+
+// vocabWords splits a text into lower-case words. It splits at every character that is not a letter or a
+// digit, and inside camelCase: "KeepAliveReport" gives keep, alive, report. "HTTPServer" gives http, server.
+func vocabWords(text string) []string {
+	var words []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	rs := []rune(text)
+	for i, r := range rs {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if unicode.IsUpper(r) && len(cur) > 0 {
+			prev := rs[i-1]
+			nextLower := i+1 < len(rs) && unicode.IsLower(rs[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return words
+}
+
+// vocabHits returns the banned words that a text holds, without duplicates, sorted. A banned word matches a
+// run of one to four consecutive words whose concatenation is the banned word plus an optional suffix. So
+// "keep-alive", "keep_alive", "KeepAlive" and "keepalive" all match "keepalive", and "mapping" does not match
+// "ping", because "mapping" is one word.
+func vocabHits(text string) []string {
+	words := vocabWords(text)
+	found := map[string]bool{}
+	for i := range words {
+		cat := ""
+		for n := 0; n < 4 && i+n < len(words); n++ {
+			cat += words[i+n]
+			for _, suf := range vocabSuffixes {
+				if strings.HasSuffix(cat, suf) {
+					if _, ok := vocabBanned[strings.TrimSuffix(cat, suf)]; ok && (suf == "" || len(cat) > len(suf)) {
+						found[strings.TrimSuffix(cat, suf)] = true
+					}
+				}
+			}
+		}
+	}
+	var out []string
+	for w := range found {
+		out = append(out, w)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func TestVocabMatcher(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{"a ping", []string{"ping"}},
+		{"pings and pinging", []string{"ping"}},
+		{"PingAnswer", []string{"ping"}},
+		{"ping_cost", []string{"ping"}},
+		{"keep-alive", []string{"keepalive"}},
+		{"keep_alive", []string{"keepalive"}},
+		{"KeepAliveReport", []string{"keepalive"}},
+		{"keepalive", []string{"keepalive"}},
+		{"context-guru", []string{"contextguru"}},
+		{"ContextGuru", []string{"contextguru"}},
+		{"the sweep, the Sweep and SWEEP", []string{"sweep"}},
+		{"presets", []string{"preset"}},
+		{"extract_llm_sweep", []string{"extractllm", "extractllmsweep", "sweep"}},
+		{"cmdFilterCost", []string{"cmdfilter"}},
+		{"CacheAwareSummarizer", []string{"cacheawaresummarizer"}},
+		{"offloaded", []string{"offload"}},
+		{"mapping", nil},
+		{"shipping", nil},
+		{"typing", nil},
+		{"stopping, skipping, dumping, pumping", nil},
+		{"campaigner", nil},
+		{"sweeper", nil},
+		{"cartoon, toonify", nil},
+		{"a rate, a tier, a miss, a ratio, an operation", nil},
+		{"", nil},
+	} {
+		got := vocabHits(tc.text)
+		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("vocabHits(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}
+
+// vocabHit is one place where a banned word appears.
+type vocabHit struct {
+	file string
+	line int
+	word string
+	text string
+}
+
+var vocabMarkerRe = regexp.MustCompile(`^//\s*vocab:ok(\s+(\S.*))?$`)
+
+// vocabScan returns the hits of one file that carry no valid marker, and the marker errors.
+func vocabScan(path string) (hits []vocabHit, markerErrs []string, err error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+	if err != nil {
+		return nil, nil, err
+	}
+	okLines := map[int]bool{}
+	markers := map[*ast.Comment]bool{}
+	for _, cg := range f.Comments {
+		for _, c := range cg.List {
+			m := vocabMarkerRe.FindStringSubmatch(c.Text)
+			if m == nil {
+				continue
+			}
+			markers[c] = true
+			line := fset.Position(c.Pos()).Line
+			if strings.TrimSpace(m[2]) == "" {
+				markerErrs = append(markerErrs, path+":"+strconv.Itoa(line)+": //vocab:ok needs a reason")
+				continue
+			}
+			okLines[line] = true
+			okLines[line+1] = true
+		}
+	}
+	add := func(pos token.Pos, text string) {
+		start := fset.Position(pos).Line
+		for i, ln := range strings.Split(text, "\n") {
+			for _, w := range vocabHits(ln) {
+				if okLines[start+i] {
+					continue
+				}
+				hits = append(hits, vocabHit{path, start + i, w, strings.TrimSpace(ln)})
+			}
+		}
+	}
+	for _, cg := range f.Comments {
+		for _, c := range cg.List {
+			if !markers[c] {
+				add(c.Pos(), c.Text)
+			}
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.Ident:
+			add(x.Pos(), x.Name)
+		case *ast.BasicLit:
+			if x.Kind == token.STRING {
+				add(x.Pos(), x.Value)
+			}
+		}
+		return true
+	})
+	return hits, markerErrs, nil
+}
+
+// vocabFiles returns the non-test Go files of the repo, in every nested module.
+func vocabFiles(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for _, p := range goFiles(t) {
+		if strings.HasSuffix(p, "_test.go") {
+			continue
+		}
+		skip := false
+		for _, part := range strings.Split(p, "/") {
+			if strings.HasPrefix(part, ".") || part == "testdata" {
+				skip = true
+			}
+		}
+		if !skip {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// vocabAllowlist reads vocab_allowlist.txt. Each line is "<path> <word> <count>". A "#" starts a comment.
+func vocabAllowlist(t *testing.T) map[[2]string]int {
+	t.Helper()
+	list := map[[2]string]int{}
+	f, err := os.Open("vocab_allowlist.txt")
+	if err != nil {
+		t.Fatalf("open allow-list: %v", err)
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		n, err := strconv.Atoi(fields[len(fields)-1])
+		if len(fields) != 3 || err != nil || n < 1 {
+			t.Fatalf("allow-list line %q: want \"<path> <word> <count>\"", line)
+		}
+		list[[2]string{fields[0], fields[1]}] = n
+	}
+	return list
+}
+
+// TestNoHostVocabularyInGoFiles is check A1. See the top of this file.
+func TestNoHostVocabularyInGoFiles(t *testing.T) {
+	files := vocabFiles(t)
+	if len(files) < 20 {
+		t.Fatalf("scanned %d non-test Go files: the file list is broken, the guard proves nothing", len(files))
+	}
+	count := map[[2]string]int{}
+	first := map[[2]string]vocabHit{}
+	for _, path := range files {
+		hits, markerErrs, err := vocabScan(path)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		for _, e := range markerErrs {
+			t.Error(e)
+		}
+		for _, h := range hits {
+			k := [2]string{h.file, h.word}
+			if count[k] == 0 {
+				first[k] = h
+			}
+			count[k]++
+		}
+	}
+	allow := vocabAllowlist(t)
+	var keys [][2]string
+	for k := range count {
+		keys = append(keys, k)
+	}
+	for k := range allow {
+		if _, ok := count[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i][0] != keys[j][0] {
+			return keys[i][0] < keys[j][0]
+		}
+		return keys[i][1] < keys[j][1]
+	})
+	for i, k := range keys {
+		if i > 0 && keys[i-1] == k {
+			continue
+		}
+		got, want := count[k], allow[k]
+		switch {
+		case got > want:
+			h := first[k]
+			t.Errorf("%s:%d holds the host word %q (%s) %d time(s), the allow-list has %d: use a generic word, or add //vocab:ok <reason>\n\t%s",
+				k[0], h.line, k[1], vocabBanned[k[1]], got, want, h.text)
+		case got < want:
+			t.Errorf("vocab_allowlist.txt: %s %s lists %d, found %d: lower the count or remove the line (the list only shrinks)", k[0], k[1], want, got)
+		}
+	}
+	_ = filepath.Join
+}
