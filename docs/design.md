@@ -2276,8 +2276,11 @@ Where a question has test cases, a host that compares them with its own code mar
       a splice in the state, because the positions of a change are in client space and `toFwd` maps the
       item into the forwarded body (accountant#194). It does not run when a splice the calculation applies
       (not ended, not bad, not a `DryRun`; this includes a splice first reported on this request) replaced the
-      item's position: the forwarded body holds the splice's content there, not the item. A change that edits
-      a splice's inserted content stays, as before.
+      item's position: the forwarded body holds the splice's content there, not the item. A pure insertion
+      (nothing removed) replaces no position, but a change on its inserted item has the insertion's start
+      as its position, the slot of the item it shifted. A change there that did not measure the client's own
+      bytes may edit the inserted item, so it stays. One that measured them edits the shifted item, and the
+      rule runs. A change that edits the first item a splice inserted stays, as before.
       For a change with spans, a stale change still stays and the sum check still fails. It
       repeats until no change ends, because ending one can free the one before it in a chain. It also clears
       a stale change that is already in a saved state. When two changes give the item the same forwarded

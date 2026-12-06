@@ -891,8 +891,10 @@ func (c *calcState) restored(k int, it *item, sp span, fp Position) bool {
 //     The partner can be a rewrite with spans or a wider range.
 //   - A position that a splice the calculation applies (not ended, not bad, not a DryRun; it includes a
 //     splice first reported on this request) replaced has the splice's own content in the forwarded body,
-//     not this item. The change stays (accountant#194). A change that edits a splice's inserted content
-//     stays too, as before. Any other position maps through the splices, and the rule runs as it does
+//     not this item. The change stays (accountant#194). A pure insertion replaces no position, but a
+//     change on its inserted item sits at the slot of the item it shifted: it stays unless it measured
+//     the client's own bytes there (see replacedBySplice). A change that edits the first item a splice
+//     inserted stays too, as before. Any other position maps through the splices, and the rule runs as it does
 //     without one.
 //   - A change with spans or a splice, or a DryRun, says nothing about the whole item's size.
 func (c *calcState) takenOver(k int, it *item) bool {
@@ -900,7 +902,7 @@ func (c *calcState) takenOver(k int, it *item) bool {
 		return false
 	}
 	sp := it.spans[0]
-	if sp.before.Bytes == 0 || c.replacedBySplice(sp.from) {
+	if sp.before.Bytes == 0 || c.replacedBySplice(sp) {
 		return false
 	}
 	fp, ok := c.fwdSide(k, sp.from)
@@ -972,17 +974,30 @@ func (c *calcState) deleted(k int, it *item) bool {
 }
 
 // replacedBySplice says whether a splice the calculation applies (not ended, not bad, not a DryRun)
-// replaced client position p. The forwarded
-// body then holds the splice's inserted content at the mapped position, and not the item. Positions that
-// are not in a replaced range map one to one. A position in tools or system is never replaced.
-func (c *calcState) replacedBySplice(p Position) bool {
+// replaced the position of span sp, or may have put the item sp edited there. The forwarded body then holds
+// the splice's inserted content at the mapped position, and not the item the size test would read.
+//   - A position in a removed range is replaced.
+//   - A pure insertion (Removed 0, Inserted above 0) removes nothing, but undo stores a change on its
+//     inserted item at the insertion's start, which is also the slot of the item it shifted. The forwarded
+//     size there is the shifted item's, not the inserted one's. A change that did not measure the client's
+//     own bytes at that slot may edit the inserted item, so it stays. One that did measure them edits the
+//     shifted item (the same self-check as deleted).
+//
+// A position in tools or system is never replaced.
+func (c *calcState) replacedBySplice(sp span) bool {
+	p := sp.from
 	for _, j := range c.splicers {
 		it := c.items[j]
 		if it.ended || it.bad != "" || it.op.DryRun {
 			continue
 		}
+		s := it.op.MessageSplice
+		if s.Removed == 0 && s.Inserted > 0 && p.Section == SectionMessages && p.Index == s.At &&
+			!c.sawClientBytes(span{sp.from, sp.from, sp.before, sp.after}) {
+			return true
+		}
 		var ok bool
-		if p, ok = apply(p, it.op.MessageSplice, false); !ok {
+		if p, ok = apply(p, s, false); !ok {
 			return true
 		}
 	}
