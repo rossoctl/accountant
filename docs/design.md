@@ -2272,9 +2272,16 @@ Where a question has test cases, a host that compares them with its own code mar
       every later request. The rule ends a change only on proof. Another change whose range covers the
       item, and whose size before is not the client's own bytes there, measured an earlier operator's
       output: a chain, and the change stays. This holds also when that change reports spans or a wider
-      range. The rule applies to a change on a whole item (no spans, no splice, not a `DryRun`). It does not
-      run while a splice that `toFwd` applies is in the state, because positions are then in different spaces.
-      In such a session, and for a change with spans, a stale change still stays and the sum check still fails. It
+      range. The rule applies to a change on a whole item (no spans, no splice, not a `DryRun`). It runs with
+      a splice in the state, because the positions of a change are in client space and `toFwd` maps the
+      item into the forwarded body (accountant#194). It does not run when a splice the calculation applies
+      (not ended, not bad, not a `DryRun`; this includes a splice first reported on this request) replaced the
+      item's position: the forwarded body holds the splice's content there, not the item. A pure insertion
+      (nothing removed) replaces no position, but a change on its inserted item has the insertion's start
+      as its position, the slot of the item it shifted. A change there that did not measure the client's own
+      bytes may edit the inserted item, so it stays. One that measured them edits the shifted item, and the
+      rule runs. A change that edits the first item a splice inserted stays, as before.
+      For a change with spans, a stale change still stays and the sum check still fails. It
       repeats until no change ends, because ending one can free the one before it in a chain. It also clears
       a stale change that is already in a saved state. When two changes give the item the same forwarded
       size, the library cannot tell which one ran, and both stay;
@@ -2291,7 +2298,8 @@ Where a question has test cases, a host that compares them with its own code mar
       client index. If the next item has the same size as the deleted one, such a change looks like the
       #108 case, the rule ends it, and the sum check fails. The rule applies to a change on a whole item
       (no spans, no splice, not a `DryRun`), and it reads only deletions of that form. It compares positions
-      in client space, so, unlike the take-over rule, it also runs while a splice is in the state. It runs in
+      in client space, so it needs no replaced-position guard. The take-over rule reads the forwarded size, so it
+      keeps that guard. The deletion rule runs while a splice is in the state. It runs in
       the same repeat as the take-over rule;
     - **for content the operator added** (a size before of zero), the client edited something before
       its position. Its position is in forwarded space, so the client body having nothing there does not
