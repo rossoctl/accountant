@@ -71,9 +71,9 @@ A new host does not need to read all of W1-W9 before it prices its first request
    - `rec.Price(req, in)` -- gate on the structural reasons (W6.1), compute, and return the figure;
      `in.Usage` comes from `usage.Parse` (W6.6).
 
-3. **Gate the figure before you trust it.** `rec.Price` returns the `accountant.Result`; a host books a
-   figure only once `accountant.Withhold(res)` returns empty (W6.5). The example skips this to keep to
-   one path; a real host must add it.
+3. **Gate the figure before you trust it.** `rec.Price` returns a `record.PriceOut`; when `out.Priced` is
+   set, a host books `out.Result` only once `accountant.Withhold(out.Result)` returns empty (W6.5). The
+   example skips this to keep to one path; a real host must add it.
 
 4. **Read W6 for the deep detail.** Each call above has a W6 subsection that names the exact function,
    what it returns, what the host still decides, and the bugs the shared code already fixes. W6.6 adds
@@ -600,9 +600,7 @@ the proxy itself has not switched to it yet.
 The pipeline operations and the message-level ops stay host-built: the engine returns each component's
 own operations (`apply/ops.go`), and the host builds the rest of this table. Every operation is
 `KindRewrite`, with `Operator = "context-guru." + component`. `DryRun` is set when the change was not
-applied, or in observe mode. The only `spend` operations come from `PingOps`. The proxy adds these: Every operation is `KindRewrite`,
-with `Operator = "context-guru." + component`. `DryRun` is set when the change was not applied, or in
-observe mode. The only `spend` operations come from `PingOps`. The proxy adds these:
+applied, or in observe mode. The only `spend` operations come from `PingOps`. The proxy adds these:
 
 | Operation | `ChangeID` | Where |
 |---|---|---|
