@@ -20,7 +20,7 @@ func BenchmarkExtentNoBreakpoints(b *testing.B) {
 }
 
 // BenchmarkSnapshotAtCap measures Snapshot at maxThreads, each with a 400-position conversation
-// (accountant#88's measured shape). The map copy under ts.mu is now the only part done locked; the
+// (accountant#88's measured shape). Building each thread's wire copy still runs under ts.mu; the
 // sort and the JSON encode run after it unlocks.
 func BenchmarkSnapshotAtCap(b *testing.B) {
 	ts := NewTrackers()

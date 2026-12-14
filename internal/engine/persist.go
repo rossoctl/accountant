@@ -121,7 +121,7 @@ func (ts *Trackers) SnapshotSince(cutoff time.Time) ([]byte, error) {
 	ts.mu.Lock()
 	threads := make([]wireThread, 0, len(ts.m))
 	for k, t := range ts.m {
-		if t.lastSeen().Before(cutoff) {
+		if !cutoff.IsZero() && t.lastSeen().Before(cutoff) {
 			continue
 		}
 		s := t.snapshot()
