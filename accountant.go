@@ -283,6 +283,23 @@ const (
 // See docs/design.md §6.7.
 func Withhold(res Result) string { return engine.Withhold(res) }
 
+// CheckRequestMeta reports whether meta is well-formed enough for [Trackers.BeginRequest] to key
+// and order a request by: RequestID and Session are non-empty, and At is not the zero time.Time.
+// ok is true, reason "", when it is; see [engine.CheckRequestMeta] for why each check is there and
+// why Model is not checked. This is a sanity check a host may run on its own construction of meta
+// before calling BeginRequest — BeginRequest itself does not call it (R26: the library does no I/O
+// and never rejects a request on its own).
+func CheckRequestMeta(meta RequestMeta) (ok bool, reason string) {
+	return engine.CheckRequestMeta(meta)
+}
+
+// Reasons [CheckRequestMeta] returns.
+const (
+	MetaReasonNoRequestID = engine.MetaReasonNoRequestID
+	MetaReasonNoSession   = engine.MetaReasonNoSession
+	MetaReasonNoAt        = engine.MetaReasonNoAt
+)
+
 // What a host reports.
 type (
 	RequestMeta = engine.RequestMeta
