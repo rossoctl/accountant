@@ -84,7 +84,9 @@ func (t Tiers) Zero() bool {
 //	                 no input_tokens: Anthropic's streaming message_delta carries exactly this on
 //	                 the plain path (output_tokens alone), and the split cache counts on the
 //	                 ?beta=true path, which defers them from message_start without repeating
-//	                 input_tokens.
+//	                 input_tokens. Also fires on completion_tokens with no prompt_tokens: an
+//	                 OpenAI chat dialect stream's trailing usage chunk, which confirms the output
+//	                 count after an earlier event already reported the input side.
 //
 // OpenAI counts cached tokens INSIDE its input total, so fresh is the difference. Anthropic
 // reports the tiers apart. Reading one as the other double-counts the whole transcript.
@@ -163,11 +165,19 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 		}
 		t.FreshInput = max(prompt-t.CacheRead-t.CacheWrite, 0)
 		t.CacheWrite1h = cacheWrite1h(u, t.CacheWrite)
-	case u.Get("output_tokens").Exists() || u.Get("cache_read_input_tokens").Exists() || u.Get("cache_creation_input_tokens").Exists():
-		// No input_tokens: an output-only event (the Anthropic plain streaming path), or the
-		// Anthropic ?beta=true path's deferred cache split, or both together. Either way there is
-		// no fresh-input count to report, and hasInput stays false.
+	case u.Get("output_tokens").Exists() || u.Get("completion_tokens").Exists() ||
+		u.Get("cache_read_input_tokens").Exists() || u.Get("cache_creation_input_tokens").Exists():
+		// No input_tokens and no prompt_tokens: an output-only event. Either the Anthropic plain
+		// streaming path (output_tokens alone), the Anthropic ?beta=true path's deferred cache
+		// split, or an OpenAI chat dialect event that reports completion_tokens without the
+		// prompt_tokens it is normally paired with — a stream's trailing usage chunk can do this
+		// (a Merger's later event only confirms the output count, the input side having already
+		// been reported). Any mix of these reads here too. Either way there is no fresh-input
+		// count to report, and hasInput stays false.
 		if out := u.Get("output_tokens"); out.Exists() {
+			t.Output = out.Int()
+			t.Present |= KindOutput
+		} else if out := u.Get("completion_tokens"); out.Exists() {
 			t.Output = out.Int()
 			t.Present |= KindOutput
 		}
