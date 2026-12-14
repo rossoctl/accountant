@@ -29,6 +29,10 @@ import (
 // reports it again. The host must report it again when its operation differs from the last reported one,
 // because a carried change replays the stored operation. This keeps every script valid.
 //
+// Contract the generator assumes (see accountant#206): a host that reports a change again also reports
+// every later change of its pipeline again, in pipeline order. The engine reads a carried change as
+// earlier in the pipeline than every reported one.
+//
 // Defaults: a fixed seed list, under 10 s. Long run: ACCT_PROPTEST_N=100000 (sequences) and
 // ACCT_PROPTEST_SEED (first seed). Print the shapes: ACCT_PROPTEST_VERBOSE=1.
 
@@ -271,7 +275,7 @@ func (s propScript) play() *propFailure {
 		// A change that is reported again makes the host report every later change of the pipeline
 		// again, in pipeline order: the host ran that part of the pipeline again. The engine reads a
 		// carried change as earlier in the pipeline than every reported one, so a carried change after
-		// a reported one is outside the contract (see TestReReportedChangeBeforeACarriedSplice).
+		// a reported one is outside the contract (accountant#206).
 		again := false
 		for i, a := range ops {
 			report := false
@@ -510,7 +514,7 @@ func (s propScript) hasSplice() bool {
 
 // propShape is a failure shape that an issue explains. The sweep counts a minimal script that matches
 // and does not fail the test. Repro is the smallest script of the shape: it runs as a named case that
-// skips while the shape still fails. A shape marked "new" has no issue yet: the issue body is in the PR.
+// skips while the shape still fails.
 type propShape struct {
 	Name  string
 	Issue string
@@ -548,7 +552,7 @@ var propShapes = []propShape{
 		}},
 	},
 	{
-		Name: "no rule ends a stopped pure insertion, summary or removal", Issue: "new: stopped-splice",
+		Name: "no rule ends a stopped pure insertion, summary or removal", Issue: "accountant#203",
 		Match: func(s propScript) bool { _, st := s.kinds(); return st["insert"] || st["summary"] || st["remove"] },
 		Repro: propScript{Init: []int{3287, 1968}, Steps: []propStep{
 			{Add: []propChange{{ID: "c1", Kind: "summary", Op: "A", Target: "m0", N: 2, Size: 150}}},
@@ -556,7 +560,7 @@ var propShapes = []propShape{
 		}},
 	},
 	{
-		Name: "a summary right after a pure insertion ends the insertion", Issue: "new: insertion-then-summary",
+		Name: "a summary right after a pure insertion ends the insertion", Issue: "accountant#204",
 		Match: func(s propScript) bool {
 			all, st := s.kinds()
 			return all["insert"] && all["summary"] && len(st) == 0
@@ -567,7 +571,7 @@ var propShapes = []propShape{
 		}},
 	},
 	{
-		Name: "a change reported again while a later change of the pipeline is carried", Issue: "new: rereport-before-carried-splice",
+		Name: "a change reported again while a later change of the pipeline is carried", Issue: "accountant#206",
 		Match: func(propScript) bool { return false }, // the generator never builds it: see propScript.Raw
 		Repro: propScript{Raw: true, Init: []int{1000, 1000, 1000, 1000, 1000}, Steps: []propStep{
 			{Add: []propChange{{ID: "c1", Kind: "shrink", Op: "A", Target: "m3", Frac: 50}}},
@@ -577,7 +581,7 @@ var propShapes = []propShape{
 		}},
 	},
 	{
-		Name: "a stopped change inside a summarized range stays", Issue: "new: stopped-inside-summary",
+		Name: "a stopped change inside a summarized range stays", Issue: "accountant#205",
 		Match: func(s propScript) bool { all, st := s.kinds(); return all["summary"] && len(st) > 0 },
 		Repro: propScript{Init: []int{1480, 2001, 4295}, Steps: []propStep{
 			{Add: []propChange{{ID: "rl-m2", Kind: "relabel", Op: "headttl", Target: "m2"}}},
