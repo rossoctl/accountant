@@ -19,6 +19,24 @@ func BenchmarkExtentNoBreakpoints(b *testing.B) {
 	}
 }
 
+// BenchmarkSnapshotAtCap measures Snapshot at maxThreads, each with a 400-position conversation
+// (accountant#88's measured shape). Building each thread's wire copy still runs under ts.mu; the
+// sort and the JSON encode run after it unlocks.
+func BenchmarkSnapshotAtCap(b *testing.B) {
+	ts := NewTrackers()
+	client := mk(nil, nil, msgs(400, 50))
+	for i := 0; i < maxThreads; i++ {
+		req{at: t0, client: client, clientBPs: bps5(msg(400)), facts: exact5m,
+			thread: Thread{ID: itoa(i)}, usage: Usage{CacheWrite: 20000}}.run(ts)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ts.Snapshot(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 // BenchmarkComputeActiveChanges measures one request that replays many active changes.
 func BenchmarkComputeActiveChanges(b *testing.B) {
 	const n = 2000

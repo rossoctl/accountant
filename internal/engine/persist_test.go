@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 )
@@ -137,4 +138,125 @@ func TestSnapshotReturnsAnErrorForAnUnencodableTime(t *testing.T) {
 	if _, err := ts.Snapshot(); err == nil {
 		t.Fatal("want an error for a year past 9999")
 	}
+}
+
+// A zero cutoff keeps every thread, the same bytes as Snapshot.
+func TestSnapshotSinceWithAZeroCutoffMatchesSnapshot(t *testing.T) {
+	ts := NewTrackers()
+	seenAt(ts, "s", "a", t0)
+	seenAt(ts, "s", "b", t0.Add(time.Hour))
+	since, err := ts.SnapshotSince(time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(since) != string(mustSnap(t, ts)) {
+		t.Fatal("a zero cutoff must give the same bytes as Snapshot")
+	}
+}
+
+// A thread last seen before cutoff is absent from SnapshotSince but still held in memory, and
+// Restore(SnapshotSince(...)) round-trips the rest.
+func TestSnapshotSinceDropsOnlyThreadsOlderThanCutoff(t *testing.T) {
+	ts := NewTrackers()
+	seenAt(ts, "s", "old", t0)
+	seenAt(ts, "s", "new", t0.Add(time.Hour))
+	since, err := ts.SnapshotSince(t0.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has(ts, "s", "old") || !has(ts, "s", "new") {
+		t.Fatal("SnapshotSince must not drop a thread from memory, only from the saved bytes")
+	}
+	restored := NewTrackers()
+	if err := restored.Restore(since); err != nil {
+		t.Fatal(err)
+	}
+	if has(restored, "s", "old") {
+		t.Fatal("a thread older than the cutoff must be absent from the restored set")
+	}
+	if !has(restored, "s", "new") {
+		t.Fatal("a thread at or after the cutoff must be in the restored set")
+	}
+}
+
+// A thread's age for the cutoff is its previous request's At, the same rule trim uses — not its
+// Created, once it has had one.
+func TestSnapshotSinceAgesByThePreviousRequestNotCreation(t *testing.T) {
+	ts := NewTrackers()
+	ts.tracker(ThreadKey("s", Thread{ID: "a"}), t0).state = ThreadState{PrevPrint: &Fingerprint{At: t0.Add(time.Hour)}}
+	since, err := ts.SnapshotSince(t0.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := NewTrackers()
+	if err := restored.Restore(since); err != nil {
+		t.Fatal(err)
+	}
+	if !has(restored, "s", "a") {
+		t.Fatal("a thread whose previous request is after the cutoff must be kept, even if Created is before it")
+	}
+}
+
+// A thread with no previous request ages by Created, the same rule trim uses for a thread that has
+// not yet had one.
+func TestSnapshotSinceAgesANewThreadByCreated(t *testing.T) {
+	ts := NewTrackers()
+	ts.tracker(ThreadKey("s", Thread{ID: "old"}), t0) // no state: ages by Created = t0
+	since, err := ts.SnapshotSince(t0.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := NewTrackers()
+	if err := restored.Restore(since); err != nil {
+		t.Fatal(err)
+	}
+	if has(restored, "s", "old") {
+		t.Fatal("a never-requested thread created before the cutoff must be absent from the restored set")
+	}
+}
+
+// A zero cutoff must keep every thread, including one whose age is in year 0 — a time that would
+// otherwise compare Before a zero time.Time{}, since time.Time{} is 0001-01-01, not the year 0.
+func TestSnapshotSinceWithAZeroCutoffKeepsAYearZeroThread(t *testing.T) {
+	ts := NewTrackers()
+	seenAt(ts, "s", "ancient", time.Date(0, 6, 1, 0, 0, 0, 0, time.UTC))
+	since, err := ts.SnapshotSince(time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := NewTrackers()
+	if err := restored.Restore(since); err != nil {
+		t.Fatal(err)
+	}
+	if !has(restored, "s", "ancient") {
+		t.Fatal("a zero cutoff must keep a thread whose age is in year 0, the same as Snapshot")
+	}
+}
+
+// SnapshotSince races safely against concurrent requests: a stored ThreadState is only ever
+// replaced, never mutated in place, so reading it with no lock held during the sort/encode phase
+// is safe. Run with -race.
+func TestSnapshotSinceIsSafeAgainstConcurrentRequests(t *testing.T) {
+	ts := NewTrackers()
+	body := mk(nil, nil, msgs(3, 100))
+	var wg sync.WaitGroup
+	for g := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 200 {
+				at := t0.Add(time.Duration(i) * time.Hour)
+				th := Thread{ID: fmt.Sprint("t", g, "-", i%5)}
+				r := ts.BeginRequest(RequestMeta{Session: "s", At: at, Billing: Billing{Mode: BillingAPI}}, body, nil)
+				r.EndRequest(th, body, nil, EntryFacts{TTL: 5 * time.Minute})
+				r.Compute(Usage{Input: 300})
+			}
+		}()
+	}
+	for range 200 {
+		if _, err := ts.SnapshotSince(t0.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wg.Wait()
 }

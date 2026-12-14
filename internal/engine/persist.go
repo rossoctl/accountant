@@ -104,10 +104,26 @@ type wirePrint struct {
 // the same bytes. It returns an error when the state cannot be encoded, for example a request time
 // outside the years 0 to 9999 (Compute prices such a request without error).
 func (ts *Trackers) Snapshot() ([]byte, error) {
+	return ts.SnapshotSince(time.Time{})
+}
+
+// SnapshotSince is [Trackers.Snapshot] without the threads last seen before cutoff: a thread idle
+// past every cache TTL has no live provider cache left to save, and most of a long-running host's
+// saved state is threads like that. A thread's age is what trim already uses: its previous
+// request's At, else its Created. The threads a cutoff leaves out stay in memory; only the saved
+// state leaves them out. The host chooses cutoff, because only the host knows how long its own
+// keep-alive pings can keep a cache alive past a thread's last request. A zero cutoff keeps every
+// thread, the same as Snapshot.
+//
+// The copy of each kept thread is built while the lock is held; the sort and the JSON encoding run
+// after it is released, so a large snapshot no longer blocks BeginRequest for the whole encode.
+func (ts *Trackers) SnapshotSince(cutoff time.Time) ([]byte, error) {
 	ts.mu.Lock()
-	defer ts.mu.Unlock()
 	threads := make([]wireThread, 0, len(ts.m))
 	for k, t := range ts.m {
+		if !cutoff.IsZero() && t.lastSeen().Before(cutoff) {
+			continue
+		}
 		s := t.snapshot()
 		wt := wireThread{Key: k, Created: t.created, Active: s.Active, Cache: s.Cache, Version: s.Version,
 			Requests: s.Requests, FirstApplied: s.FirstApplied}
@@ -121,6 +137,7 @@ func (ts *Trackers) Snapshot() ([]byte, error) {
 		}
 		threads = append(threads, wt)
 	}
+	ts.mu.Unlock()
 	slices.SortFunc(threads, func(a, b wireThread) int { return strings.Compare(a.Key, b.Key) })
 	out, err := json.Marshal(wireSnapshot{Version: snapshotVersion, Threads: &threads})
 	if err != nil {
