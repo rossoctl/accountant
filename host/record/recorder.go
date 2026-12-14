@@ -52,8 +52,18 @@ type Recorder struct {
 	Thinking *thinkcount.Table
 	// Clients holds the hash of each open request's client body, by request, from Begin to End.
 	Clients sync.Map // *accountant.Request -> clientHash
+	// TrackRequests turns on the per-request state: from End until Price or Drop, the Recorder keeps
+	// each request's forwarded body, thread, facts and sibling ref. With it on, Drop and a Price with a
+	// rejected status call Siblings.Forget for the request, Price lets the usage overrule a sibling
+	// credit the request disproves (see overruleSibling), and RatioFor, RatioTextFor and LowerTTL have
+	// the state they read. Off (the default), none of this runs and the Recorder behaves as before.
+	// Set it before the first Begin.
+	TrackRequests bool
 	// OnEnd, when set, is called with each record after End. Tests only.
 	OnEnd func(*accountant.Request, EndRecord)
+
+	// open holds the state of each ended request while TrackRequests is set.
+	open sync.Map // *accountant.Request -> openRequest
 
 	// rescueFactsMissing counts a request that passed the gate (see Price), followed keep-alive
 	// pings, and found no ping facts for its thread -- whether it then priced or panicked. A
@@ -148,6 +158,12 @@ type EndRecord struct {
 func (s *Recorder) Drop(req *accountant.Request) {
 	if s != nil && req != nil {
 		s.Clients.Delete(req)
+		// A request that ends here without a Price got no usage: it did not write the cache, so the
+		// sibling store forgets it. Price releases the state first for a priced request, so this does
+		// nothing for it.
+		if o, ok := s.release(req); ok {
+			s.Siblings.Forget(o.ref)
+		}
 	}
 }
 
@@ -210,6 +226,7 @@ func (s *Recorder) End(req *accountant.Request, th accountant.Thread, forwarded 
 	pos, ref := s.Siblings.Enter(meta, th.ID, facts.TTL, fwd, bps, facts.PingWindow != "")
 	facts.SharedWarm = pos
 	req.EndRequest(th, fwd, bps, facts)
+	s.keep(req, openRequest{forwarded: fwd, thread: th, bps: bps, facts: facts, ref: ref, at: meta.At})
 	rec := EndRecord{Client: client, Forwarded: fwd, Breakpoints: bps, Thread: th, Facts: facts, Sibling: ref, SharedWarm: pos}
 	if s.OnEnd != nil {
 		s.OnEnd(req, rec)
@@ -287,9 +304,18 @@ type PriceOut struct {
 // next priced request only.
 func (s *Recorder) Price(req *accountant.Request, in PriceIn) PriceOut {
 	out := PriceOut{NoResult: in.NoResult}
+	// The state served BeforeCompute (RatioFor, LowerTTL) and the overrule; nothing reads it after Price.
+	open, tracked := s.open.Load(req)
+	defer s.open.Delete(req)
 	if why, compute := gate(in.Status, in.Rounds, in.NoResult); !compute {
+		if tracked && skip.Rejected(in.Status) { // a refused request wrote nothing: it is no sibling
+			s.Siblings.Forget(open.(openRequest).ref)
+		}
 		out.NoResult = why
 		return out
+	}
+	if tracked {
+		s.overruleSibling(req, open.(openRequest), in.Usage)
 	}
 	if in.BeforeCompute != nil {
 		in.BeforeCompute()

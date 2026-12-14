@@ -1,0 +1,202 @@
+package record
+
+import (
+	"time"
+
+	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/providerfacts"
+)
+
+// BaseTTL and OneHourTTL are the two cache lifetimes a breakpoint can ask for, from providerfacts.
+const (
+	BaseTTL    = providerfacts.AnthropicTTL5m
+	OneHourTTL = providerfacts.AnthropicTTL1h
+)
+
+// sharedWriteMargin is the allowance for the byte-to-token estimate of the shared prefix, as a
+// divisor: the reader must have read less than the prefix by more than 1/16 of it to count as having
+// written it. A miss judged a hit costs a saving that is too high; a hit judged a miss costs one that
+// is too low, which is the safe direction.
+const sharedWriteMargin = 16
+
+// openRequest is what End keeps for Price, from End until Price or Drop, when Recorder.TrackRequests
+// is set. It holds hashes, sizes, times and the parsed forwarded body the library already holds.
+type openRequest struct {
+	forwarded accountant.Body
+	thread    accountant.Thread
+	bps       []accountant.Breakpoint
+	facts     accountant.EntryFacts
+	ref       SiblingRef
+	at        time.Time // the request's own time (meta.At), for the tier store's trim
+}
+
+// OpenRequests is the number of requests End kept state for that Price or Drop has not yet released.
+// It is 0 when TrackRequests is off. A test uses it to check that nothing leaks. Nil-safe.
+func (s *Recorder) OpenRequests() (n int) {
+	if s == nil {
+		return 0
+	}
+	s.open.Range(func(any, any) bool { n++; return true })
+	return n
+}
+
+// keep stores the state of an ended request, when TrackRequests is set.
+func (s *Recorder) keep(req *accountant.Request, o openRequest) {
+	if s.TrackRequests {
+		s.open.Store(req, o)
+	}
+}
+
+// release removes the state of a request. It returns the state, when there was any.
+func (s *Recorder) release(req *accountant.Request) (openRequest, bool) {
+	v, ok := s.open.LoadAndDelete(req)
+	if !ok {
+		return openRequest{}, false
+	}
+	return v.(openRequest), true
+}
+
+// BilledTTL decides the entry TTL after the response, when a gateway billed a lower tier than the
+// request asked for (1 hour). It returns lower=true when the caller must set the facts' TTL to
+// BaseTTL and lower the TTL of every 1-hour breakpoint of the record with it. It also teaches tiers
+// the tier of this write.
+//
+// The rule is accountant.HeadLifetimeOneHour: a write lives 1 hour when any token of it was billed
+// at 1 hour. A turn that wrote nothing bills none and keeps the thread's last billed tier. A thread
+// with no earlier write has none to keep, so the asked tier stands. Only an exact lifetime has a TTL
+// that can be lowered. key is the thread's PingKey. at is the request's own time: tiers trims by it.
+func BilledTTL(tiers *TierStore, key string, f accountant.EntryFacts, cacheWrite, cacheWrite1h int64, at time.Time) (lower bool) {
+	if f.Lifetime != accountant.LifetimeExact || f.TTL <= BaseTTL {
+		return false
+	}
+	prev, known := tiers.Get(key)
+	if !known {
+		prev = true // no earlier write: the asked tier stands on a read-only turn
+	}
+	oneHour := accountant.HeadLifetimeOneHour(int(cacheWrite), int(cacheWrite1h), prev)
+	if cacheWrite > 0 || oneHour {
+		tiers.Set(key, oneHour, at) // a read-only turn leaves the remembered tier alone
+	}
+	return !oneHour
+}
+
+// LowerTTL sets the entry TTL to the tier the response billed, when a gateway billed a lower tier
+// than the request asked for, and returns the facts. It applies BilledTTL to Tiers, lowers the
+// request with Request.LowerTTL, and lowers the request's entry in Siblings (LowerOneHour) when
+// TrackRequests kept it. key is the thread's PingKey. It runs after the usage arrives and before
+// Compute, which reads the facts' TTL. A host calls it only after Price starts (inside BeforeCompute):
+// when the overrule fires, its second EndRequest passes the breakpoints as they were at End, so a
+// lowering made before Price is lost. Nil-safe: a nil request changes nothing.
+func (s *Recorder) LowerTTL(req *accountant.Request, key string, f accountant.EntryFacts, cacheWrite, cacheWrite1h int64) accountant.EntryFacts {
+	if s == nil || req == nil {
+		return f
+	}
+	var at time.Time // a request with no End state has no time; the tier store then trims it first
+	o, tracked := s.open.Load(req)
+	if tracked {
+		at = o.(openRequest).at
+	}
+	if BilledTTL(s.Tiers, key, f, cacheWrite, cacheWrite1h, at) {
+		f.TTL = BaseTTL
+		req.LowerTTL(BaseTTL)
+		if tracked {
+			s.Siblings.LowerOneHour(o.(openRequest).ref)
+		}
+	}
+	return f
+}
+
+// RatioFor is the request ratio of an ended request, before Compute: the provider's billed tokens of
+// the forwarded text (accountant.NewRatio), the same ratio Compute builds. A host uses it to convert
+// the bytes of a cost it reports as an operation, so the operation and the figure share one ratio. It
+// is nil when TrackRequests kept no forwarded body for the request, the usage bills nothing, or the
+// ratio is out of range (accountant check 9): the host keeps its own fallback. Nil-safe.
+func (s *Recorder) RatioFor(req *accountant.Request, u Usage) *accountant.Ratio {
+	if s == nil || req == nil {
+		return nil
+	}
+	v, ok := s.open.Load(req)
+	if !ok {
+		return nil
+	}
+	return ratioOf(v.(openRequest).forwarded, u)
+}
+
+func ratioOf(fwd accountant.Body, u Usage) *accountant.Ratio {
+	a := u.Accountant()
+	billed := a.Input + a.CacheRead + a.CacheWrite
+	if billed <= 0 {
+		return nil
+	}
+	r := accountant.NewRatio(billed, fwd)
+	if !r.InRange() {
+		return nil // Compute would refuse this ratio (check 9) and set no Result.Ratio
+	}
+	return &r
+}
+
+// RatioTextFor is the text counts of the request ratio that a thread keeps for its next turn: the
+// provider's billed tokens of the forwarded text, and its bytes. It is the rule for which ratio a
+// thread keeps, so a host only calls it. It returns 0, 0 (keep none) when the request books no figure
+// (a rejected status, or several upstream rounds, where the body is the first round's and the usage
+// is the last's), when RatioFor has no ratio, or when the ratio is capped (its text ratio is a
+// floor). Nil-safe.
+func (s *Recorder) RatioTextFor(req *accountant.Request, u Usage, status, rounds int) (tokens, bytes int) {
+	if _, compute := gate(status, rounds, ""); !compute {
+		return 0, 0
+	}
+	r := s.RatioFor(req, u)
+	if r == nil || r.Capped() {
+		return 0, 0
+	}
+	return r.Text()
+}
+
+// overruleSibling lets the usage overrule the sibling store. The store said a sibling kept a prefix
+// of the request warm (EntryFacts.SharedWarm), and the library takes that prefix off the ping rescue.
+// If the response shows that the request WROTE part of that prefix (it read less of it than the
+// prefix holds), the sibling's write was not readable to it (the two started almost together) and the
+// request paid for the prefix itself. Then the sibling reduces nothing: SharedWarm is cleared and the
+// library gets the request again, with the same thread, body, breakpoints and facts. It runs before
+// the host's BeforeCompute, which lowers the TTL on the record. EndRequest takes a new copy of the
+// thread's state, which is the state at this call, and the replace is guarded by its version as before.
+func (s *Recorder) overruleSibling(req *accountant.Request, o openRequest, u Usage) {
+	w := o.facts.SharedWarm
+	if w == nil || u.CacheWrite <= 0 {
+		return
+	}
+	fwd := o.forwarded
+	ratio := ratioOf(fwd, u)
+	if ratio == nil {
+		return
+	}
+	var idx int
+	switch w.Section {
+	case accountant.SectionTools:
+		idx = 0
+	case accountant.SectionSystem:
+		idx = 1
+	case accountant.SectionMessages:
+		idx = 2
+	default:
+		return
+	}
+	last := fwd.Start[idx] + w.Index
+	if w.Index < 0 || last >= len(fwd.Pos) {
+		return
+	}
+	// text leaves out the media and the opaque bytes, so shared is below the billed tokens of the
+	// prefix. That biases the overrule to "keep the credit" (the safe direction).
+	text := 0
+	for _, p := range fwd.Pos[:last+1] {
+		text += int(p.Bytes - p.Media - p.Opaque)
+	}
+	shared := int64(ratio.Tokens(text))
+	// On a small prefix, shared/16 can be smaller than one 128-token read step, so a warm read short by
+	// one step can be judged a miss. The over-credit is then bounded by one read step.
+	if u.CacheRead >= shared-shared/sharedWriteMargin {
+		return
+	}
+	o.facts.SharedWarm = nil
+	req.EndRequest(o.thread, fwd, o.bps, o.facts)
+}
