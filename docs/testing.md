@@ -201,7 +201,13 @@ reason.
 1. **Property tests in `accountant`:** `Saved` and `Caused` are never negative; an empty list gives an
    empty result; reordering context operations of different context operators does not change each one's price,
    except for break attribution.
-2. **End-to-end:** the LiteLLM integration test (`06c712cb` on `feat/contextguru-keepalive`) runs a request
+2. **End-rules property test:** `internal/engine/endrules_prop_test.go` builds random sequences of one thread
+   (in-place changes by up to 3 operators, 1-hour relabels, insertions, summaries, removals, changes
+   reported or carried, a host that stops a change). It checks that no `sum` or `conservation` check fails
+   and that the active changes equal the changes the host still applies. A failure matches a known issue
+   or fails the test. The client never edits or compacts in it. Long run: `ACCT_PROPTEST_N`,
+   `ACCT_PROPTEST_SEED`, `ACCT_PROPTEST_HOT`, `ACCT_PROPTEST_REMOVALS`. See accountant#200.
+3. **End-to-end:** the LiteLLM integration test (`06c712cb` on `feat/contextguru-keepalive`) runs a request
    through the laptop Cortex. The comparison of Cortex, the context-guru proxy and a control arm is
    `62333ee9` on the same branch. The test checks that the reported saving equals the change in billed
    cost against the control arm, within a tolerance.
