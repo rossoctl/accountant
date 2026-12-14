@@ -34,7 +34,10 @@ func (m RequestMeta) modelID() string {
 type RequestMeta struct {
 	RequestID string `json:"requestId"`
 	Session   string `json:"session"`
-	Model     string `json:"model,omitempty"`
+	// Model is the model the request was sent for. Empty means the host does not say: a real,
+	// intentional value, not a missing one. defaultWindow and compactionPoint both return their
+	// no-default zero for an empty Model, so a request with none still prices correctly.
+	Model string `json:"model,omitempty"`
 	// ModelKey names the model apart from the spelling of its id. Two ids with the same ModelKey are one
 	// model: a dated id (claude-sonnet-4-5-20250929), an alias (claude-sonnet-4-5) and a vendor prefix
 	// (aws/..., anthropic/...) of one model share a key. The library compares ModelKey, so a change of

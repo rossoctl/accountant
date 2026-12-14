@@ -1299,13 +1299,34 @@ func (ts *Trackers) Trimmed() uint64
 // that are not operations.
 type RequestMeta struct {
     RequestID, Session string
-    Model              string
+    Model              string // the model the request was sent for; "" = the host does not say (a real, intentional value)
     ModelKey           string // the model apart from the spelling of its id; compared instead of Model when set (§6.3, Cause)
     Params             map[string]string
     At                 time.Time
     Billing            Billing
     Compaction         CompactionTrigger // the host's verdict of a client compaction (R55); "" says nothing
 }
+
+// CheckRequestMeta reports whether meta is well-formed enough for BeginRequest to key and order a
+// request by: RequestID and Session are non-empty, and At is not the zero time.Time. ok is true,
+// reason "", when it is. This is a sanity check a host may run on its own construction of meta; it
+// is not a library invariant BeginRequest enforces (R26 — the library does no I/O and never rejects
+// a request on its own). Model is deliberately not checked: "" is a real, documented value
+// (defaultWindow and compactionPoint both return their no-default zero for it), not a sign the host
+// built meta wrong. There is no upper bound on At: a "too far in the future" check would need a
+// clock-skew tolerance this package does not otherwise define, so none is invented for this check.
+func CheckRequestMeta(meta RequestMeta) (ok bool, reason string)
+
+// Reasons CheckRequestMeta returns.
+const (
+    MetaReasonNoRequestID = "no_request_id" // RequestID is empty
+    MetaReasonNoSession   = "no_session"    // Session is empty: every request with this Session and
+                                             // thread ID shares one Tracker, so this is a real bug, not
+                                             // a missing label
+    MetaReasonNoAt        = "no_at"         // At is the zero time.Time: the thread's next Fingerprint.At
+                                             // is year 1, so every later request on the thread reads the
+                                             // entry as expired an impossible time ago
+)
 
 // CompactionTrigger is "manual", "auto" or "unknown". The library cannot tell a compaction from another
 // client edit, so the host says it. The library records the verdict and prices nothing from it.

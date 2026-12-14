@@ -23,10 +23,10 @@ const (
 //     from year 1, so phaseAndBoundary's clock reads the entry as having expired an impossible time
 //     ago on every later request of the thread, even one a second later by wall-clock time.
 //
-// Model is deliberately not checked: RequestMeta's own doc states "" means the host does not say,
-// and the library already treats that as a real, intentional value (defaultWindow and
-// compactionPoint both return their no-default zero for an empty Model) — rejecting it here would
-// make a correct, documented input look like a host bug.
+// Model is deliberately not checked: "" means the host does not say (RequestMeta.Model's own doc,
+// and docs/design.md §6.1), and the library already treats that as a real, intentional value
+// (defaultWindow and compactionPoint both return their no-default zero for an empty Model) —
+// rejecting it here would make a correct, documented input look like a host bug.
 //
 // There is no upper bound on At: a check against "too far in the future" would need a clock-skew
 // tolerance this package does not otherwise define (every other tolerance here is in tokens or
