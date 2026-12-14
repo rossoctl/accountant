@@ -457,10 +457,21 @@ and a `thinkcount.Table`. The code moved from context-guru's `accrec.Recorder`. 
   rule some hosts already run themselves) calls `BeginErr`, checks the error, and calls `Drop` instead of
   `End`/`Price` when it is non-nil.
 
-`Record`, `LowerTTL` and `RatioFor`/`RatioTextFor` did NOT move in this PR. `Record` needs the envelope
-diff (`EnvelopeOpsFor`, a separate in-review PR) and `BilledForwarded` (tool-deferral, host-only).
-`LowerTTL` needs the billed-tier rule (`BilledTTL`), not yet moved. `RatioFor` depends on `Record`'s
-`Forwarded` bookkeeping. They move in later PRs, once those dependencies are in.
+`Record` did NOT move: it needs the envelope diff (`EnvelopeOpsFor`) and `BilledForwarded` (tool deferral,
+host-only), so `Record` stays with the host. The per-request state and these helpers did move, and each is
+opt-in:
+
+- **`Recorder.TrackRequests`** (default false). When true, `End` keeps each open request's forwarded
+  body, thread, breakpoints, facts and sibling ref until `Price` or `Drop`. `Drop`, and `Price` with a
+  rejected status, call `Siblings.Forget` for the request, so a failed request leaves no sibling entry.
+  `Price` runs the overrule before `BeforeCompute`: when the usage shows that the request wrote the
+  shared prefix itself, it clears `SharedWarm` and calls `EndRequest` again.
+- **`RatioFor(req, usage)` and `RatioTextFor(req, usage, status, rounds)`** give the live request ratio
+  before `Compute`. They need `TrackRequests`; without it they return nil and 0, 0.
+- **`LowerTTL(req, key, facts, cacheWrite, cacheWrite1h)` and `BilledTTL(tiers, key, facts, cacheWrite,
+  cacheWrite1h, at)`** apply the downgraded-tier rule to `TierStore` and `Request.LowerTTL`. With
+  `TrackRequests` on, `LowerTTL` also calls `Siblings.LowerOneHour`. A host calls `LowerTTL` inside
+  `BeforeCompute`, because the overrule's second `EndRequest` would undo an earlier lowering.
 
 ### W6.2 When the calls run
 
@@ -470,7 +481,7 @@ diff (`EnvelopeOpsFor`, a separate in-review PR) and `BilledForwarded` (tool-def
    calls `BeginRequest`, `Add` for every operation and `EndRequest`. This keeps the hashing off the
    request path (#1059). Last changes means the expand and adjudicate injection and the tool deferral.
 3. **After the response is flushed**, the proxy waits for that goroutine. It then calls
-   `Request.LowerTTL` when the usage shows a 1h ask billed as 5m (W6.6), then `Compute`, then the metrics
+   `Recorder.LowerTTL` (inside `Price`'s `BeforeCompute`; it calls `Request.LowerTTL`) when the usage shows a 1h ask billed as 5m (W6.6), then `Compute`, then the metrics
    observer (W6.7).
 4. The proxy does not order the `Compute` calls of one thread. It relies on `Result.Recomputed` (design
    §6.1, R53).
@@ -783,8 +794,8 @@ How the proxy books what passes:
   trimmed to 9,000 strictly oldest-`at`-first once full, the same shape as `PingStore`'s own fix — a
   thread that loses its entry under the trim still meets the asked tier on its next read-only turn
   (the pre-existing behavior this store already documented for the reset case), but the trim no longer
-  forgets every other thread's tier at once to make room for one new key. The `BilledTTL` rule that reads it stays with the host: it
-  depends on the host's own billed-tier split. The rule is `accountant.HeadLifetimeOneHour` (added for cortex#2259;
+  forgets every other thread's tier at once to make room for one new key. `host/record.BilledTTL` and `Recorder.LowerTTL` hold the rule that reads it (they take the cache-write
+  and 1h-write tokens, no host split). The rule is `accountant.HeadLifetimeOneHour` (added for cortex#2259;
   `accrec.BilledTTL` calls it too, as `keepalive.HeadLifetimeOneHour` before the move):
   1. A response that wrote to the cache bills its HEAD at the tier of the HEAD's breakpoint: 1h as soon as
      any of the write is 1h (`CacheWrite1h > 0`), not only when all of it is (`CacheWrite1h` = `CacheWrite`;

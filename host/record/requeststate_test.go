@@ -279,3 +279,103 @@ func TestLowerTTLLowersTheSiblingEntry(t *testing.T) {
 		t.Fatal("setup: without TrackRequests the entry keeps its asked hour")
 	}
 }
+
+// trackedSharedRequest ends a request with a sibling credit and, when withOp, a rewrite operation.
+// withSibling false gives the same request with no sibling.
+func trackedSharedRequest(t *testing.T, withSibling, withOp bool) (*Recorder, *accountant.Request) {
+	t.Helper()
+	meta := func(id string, at time.Time) accountant.RequestMeta {
+		return accountant.RequestMeta{RequestID: id, Session: "s", At: at, Billing: accountant.Billing{Mode: accountant.BillingAPI}}
+	}
+	turn1, turn2 := pingMsgsBody(6), pingMsgsBody(7)
+	client2 := turn2
+	var ops []accountant.Operation
+	if withOp {
+		// The client sent a big last message; the forwarded body has the small one, as pingMsgsBody builds it.
+		bigLast := strings.Replace(string(turn2), "msg6 ", "msg6 "+strings.Repeat("x", 3000), 1)
+		client2 = []byte(bigLast)
+		ops = []accountant.Operation{{Kind: accountant.KindRewrite, Operator: "demo.mask", ChangeID: "mask:a1",
+			At:         accountant.Position{Section: accountant.SectionMessages, Index: 6},
+			SizeBefore: accountant.Size{Bytes: lastMsgBytes(bigLast)}, SizeAfter: accountant.Size{Bytes: lastMsgBytes(string(turn2))}}}
+	}
+	facts1 := accountant.EntryFacts{TTL: 5 * time.Minute, Lifetime: accountant.LifetimeExact}
+	facts2 := accountant.EntryFacts{TTL: 5 * time.Minute, Lifetime: accountant.LifetimeExact,
+		LastPing: t0.Add(24 * time.Minute), PingRead: &accountant.Position{Section: accountant.SectionMessages, Index: 5},
+		PingWindow: "ka:main:w1"}
+	r := tracking()
+	req1 := r.Begin(meta("r1", t0.Add(20*time.Minute)), turn1)
+	r.End(req1, ThreadOf("main", "", false), turn1, nil, facts1)
+	r.ComputeSafe(req1, Usage{CacheWrite: 10000})
+	if withSibling {
+		sib := r.Begin(meta("rsib", t0.Add(26*time.Minute)), turn2)
+		r.End(sib, ThreadOf("other", "", false), turn2, nil, facts1)
+	}
+	req2 := r.Begin(meta("r2", t0.Add(28*time.Minute)), client2)
+	rec := r.End(req2, ThreadOf("main", "", false), turn2, ops, facts2)
+	if withSibling && rec.Facts.SharedWarm == nil {
+		t.Fatal("setup: the sibling must earn a SharedWarm credit")
+	}
+	return r, req2
+}
+
+func TestOverruleWithARewriteOperationEqualsNoSibling(t *testing.T) {
+	wrote := Usage{FreshInput: 10, CacheRead: 100, CacheWrite: 10400}
+	price := func(withSibling bool) accountant.Result {
+		r, req := trackedSharedRequest(t, withSibling, true)
+		out := r.Price(req, PriceIn{Status: 200, Rounds: 1, Usage: wrote})
+		if !out.Priced {
+			t.Fatalf("not priced: %q", out.NoResult)
+		}
+		return out.Result
+	}
+	got, want := price(true), price(false)
+	// Setup check: without the overrule the credit stays and the result differs.
+	r, req := trackedSharedRequest(t, true, true)
+	r.open.Delete(req)
+	if kept := r.Compute(req, wrote); reflect.DeepEqual(kept.CacheEffects, want.CacheEffects) && reflect.DeepEqual(kept.Ops, want.Ops) {
+		t.Fatal("setup: the sibling credit must change the result, or this test proves nothing")
+	}
+	if len(got.Checks) != 0 || len(want.Checks) != 0 {
+		t.Fatalf("check failures: got %+v, want %+v (unique_change or sum)", got.Checks, want.Checks)
+	}
+	if !reflect.DeepEqual(got.CacheEffects, want.CacheEffects) || !reflect.DeepEqual(got.Ops, want.Ops) {
+		t.Fatalf("overruled with an operation: effects %+v ops %+v, want %+v %+v",
+			got.CacheEffects, got.Ops, want.CacheEffects, want.Ops)
+	}
+}
+
+// The overrule clears the credit only when the read is more than 1/16 below the shared prefix.
+func TestOverruleMarginBoundary(t *testing.T) {
+	const total = 10500
+	usage := func(read int64) Usage { return Usage{FreshInput: 10, CacheRead: read, CacheWrite: total - read} }
+	r, req := trackedSharedRequest(t, true, false)
+	o, _ := r.open.Load(req)
+	shared, ok := sharedTokens(o.(openRequest), usage(0))
+	if !ok || shared < 100 {
+		t.Fatalf("setup: shared = %d, ok = %v", shared, ok)
+	}
+	edge := shared - shared/sharedWriteMargin
+	cleared := func(read int64) bool {
+		r, req := trackedSharedRequest(t, true, false)
+		o, _ := r.open.Load(req)
+		r.overruleSibling(req, o.(openRequest), usage(read))
+		// overruleSibling re-ends the request with the cleared facts; the open state keeps the old ones,
+		// so observe the effect by pricing against the no-sibling truth instead.
+		res := r.Compute(req, usage(read))
+		rt, rq := trackedSharedRequest(t, false, false)
+		truth := rt.Compute(rq, usage(read))
+		return reflect.DeepEqual(res.CacheEffects, truth.CacheEffects)
+	}
+	if cleared(edge) {
+		t.Fatalf("a read of %d (the margin edge) must keep the credit", edge)
+	}
+	if !cleared(edge - 1) {
+		t.Fatalf("a read of %d (just below the margin) must clear the credit", edge-1)
+	}
+}
+
+// lastMsgBytes is the size of the last message of a pingMsgsBody body.
+func lastMsgBytes(body string) int {
+	i := strings.LastIndex(body, `{"role":"user"`)
+	return len(strings.TrimSuffix(body[i:], `]}`))
+}

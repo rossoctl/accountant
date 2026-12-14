@@ -55,8 +55,9 @@ type Recorder struct {
 	// TrackRequests turns on the per-request state: from End until Price or Drop, the Recorder keeps
 	// each request's forwarded body, thread, facts and sibling ref. With it on, Drop and a Price with a
 	// rejected status call Siblings.Forget for the request, Price lets the usage overrule a sibling
-	// credit the request disproves (see overruleSibling), and RatioFor, RatioTextFor and LowerTTL have
-	// the state they read. Off (the default), none of this runs and the Recorder behaves as before.
+	// credit the request disproves (see overruleSibling), and RatioFor and RatioTextFor have the body
+	// they read. LowerTTL runs with it off too; only its Siblings.LowerOneHour call is skipped. Off
+	// (the default), none of the rest runs and the Recorder behaves as before.
 	// Set it before the first Begin.
 	TrackRequests bool
 	// OnEnd, when set, is called with each record after End. Tests only.
@@ -130,7 +131,8 @@ type clientHash struct {
 // the one case today is a SharedWarm credit a sibling's body matched but the response's real usage
 // shows was not actually read from cache -- corrects it by calling
 // req.EndRequest(rec.Thread, rec.Forwarded, rec.Breakpoints, correctedFacts) again, with one field of
-// rec.Facts changed, before it calls Compute or Price for the request the correction is about.
+// rec.Facts changed, before it calls Compute or Price for the request the correction is about. With
+// Recorder.TrackRequests on, Price does this SharedWarm correction itself (overruleSibling).
 // EndRequest is safe to call twice this way, PROVIDED the host calls Add for every reported
 // operation before the first EndRequest and does not call Add again before the second: with the
 // same ops reported both times, the second call's active-operation bookkeeping is unchanged, so

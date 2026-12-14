@@ -7,16 +7,13 @@ import (
 	"github.com/rossoctl/accountant/host/providerfacts"
 )
 
-// BaseTTL and OneHourTTL are the two cache lifetimes a breakpoint can ask for, from providerfacts.
-const (
-	BaseTTL    = providerfacts.AnthropicTTL5m
-	OneHourTTL = providerfacts.AnthropicTTL1h
-)
+// BaseTTL is the 5-minute cache lifetime, from providerfacts.
+const BaseTTL = providerfacts.AnthropicTTL5m
 
 // sharedWriteMargin is the allowance for the byte-to-token estimate of the shared prefix, as a
 // divisor: the reader must have read less than the prefix by more than 1/16 of it to count as having
-// written it. A miss judged a hit costs a saving that is too high; a hit judged a miss costs one that
-// is too low, which is the safe direction.
+// written it. Clearing the sibling credit RAISES the saving, so a wrong clear books too much, and a
+// wrong keep books too little. The margin biases to keep the credit, the safe direction.
 const sharedWriteMargin = 16
 
 // openRequest is what End keeps for Price, from End until Price or Drop, when Recorder.TrackRequests
@@ -75,7 +72,7 @@ func BilledTTL(tiers *TierStore, key string, f accountant.EntryFacts, cacheWrite
 	}
 	oneHour := accountant.HeadLifetimeOneHour(int(cacheWrite), int(cacheWrite1h), prev)
 	if cacheWrite > 0 || oneHour {
-		tiers.Set(key, oneHour, at) // a read-only turn leaves the remembered tier alone
+		tiers.Set(key, oneHour, at) // a write, or a read-only turn on a 1h tier, stores it; a read-only turn on 5m leaves it
 	}
 	return !oneHour
 }
@@ -140,7 +137,8 @@ func ratioOf(fwd accountant.Body, u Usage) *accountant.Ratio {
 // thread keeps, so a host only calls it. It returns 0, 0 (keep none) when the request books no figure
 // (a rejected status, or several upstream rounds, where the body is the first round's and the usage
 // is the last's), when RatioFor has no ratio, or when the ratio is capped (its text ratio is a
-// floor). Nil-safe.
+// floor). It takes no NoResult reason: Price's earlier-step reasons (an unplaced rewrite) are the
+// host's to check. Nil-safe.
 func (s *Recorder) RatioTextFor(req *accountant.Request, u Usage, status, rounds int) (tokens, bytes int) {
 	if _, compute := gate(status, rounds, ""); !compute {
 		return 0, 0
@@ -161,14 +159,27 @@ func (s *Recorder) RatioTextFor(req *accountant.Request, u Usage, status, rounds
 // the host's BeforeCompute, which lowers the TTL on the record. EndRequest takes a new copy of the
 // thread's state, which is the state at this call, and the replace is guarded by its version as before.
 func (s *Recorder) overruleSibling(req *accountant.Request, o openRequest, u Usage) {
-	w := o.facts.SharedWarm
-	if w == nil || u.CacheWrite <= 0 {
+	if o.facts.SharedWarm == nil || u.CacheWrite <= 0 {
 		return
 	}
-	fwd := o.forwarded
+	shared, ok := sharedTokens(o, u)
+	if !ok || u.CacheRead >= shared-shared/sharedWriteMargin {
+		return
+	}
+	o.facts.SharedWarm = nil
+	req.EndRequest(o.thread, o.forwarded, o.bps, o.facts)
+}
+
+// sharedTokens is the size, in billed tokens, of the prefix the sibling credit covers. ok is false
+// when the credit has no place in the body or the usage gives no ratio.
+func sharedTokens(o openRequest, u Usage) (tokens int64, ok bool) {
+	w, fwd := o.facts.SharedWarm, o.forwarded
+	if w == nil {
+		return 0, false
+	}
 	ratio := ratioOf(fwd, u)
 	if ratio == nil {
-		return
+		return 0, false
 	}
 	var idx int
 	switch w.Section {
@@ -179,11 +190,11 @@ func (s *Recorder) overruleSibling(req *accountant.Request, o openRequest, u Usa
 	case accountant.SectionMessages:
 		idx = 2
 	default:
-		return
+		return 0, false
 	}
 	last := fwd.Start[idx] + w.Index
 	if w.Index < 0 || last >= len(fwd.Pos) {
-		return
+		return 0, false
 	}
 	// text leaves out the media and the opaque bytes, so shared is below the billed tokens of the
 	// prefix. That biases the overrule to "keep the credit" (the safe direction).
@@ -191,12 +202,8 @@ func (s *Recorder) overruleSibling(req *accountant.Request, o openRequest, u Usa
 	for _, p := range fwd.Pos[:last+1] {
 		text += int(p.Bytes - p.Media - p.Opaque)
 	}
-	shared := int64(ratio.Tokens(text))
 	// On a small prefix, shared/16 can be smaller than one 128-token read step, so a warm read short by
-	// one step can be judged a miss. The over-credit is then bounded by one read step.
-	if u.CacheRead >= shared-shared/sharedWriteMargin {
-		return
-	}
-	o.facts.SharedWarm = nil
-	req.EndRequest(o.thread, fwd, o.bps, o.facts)
+	// one step can be judged a miss. A false clear then books the whole rescue, min(ping read,
+	// CacheRead), not one read step.
+	return int64(ratio.Tokens(text)), true
 }
