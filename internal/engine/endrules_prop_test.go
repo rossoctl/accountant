@@ -619,8 +619,8 @@ var propShapes = []propShape{
 		}},
 	},
 	{
-		// No splice. A stopped change, or a change reported again, and 2 other in-place changes on the
-		// stopped change's item.
+		// No splice in the script, and the host stops a change (the script says so) whose item has 2 other
+		// in-place changes. A re-report or a stop by the simulator does not count.
 		Name: "a stale change stays when a chain guard sees a partner that did not use its output", Issue: "accountant#199",
 		Match: func(s propScript, _ *propFailure) bool {
 			if s.hasSplice() {
