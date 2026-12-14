@@ -562,7 +562,7 @@ type propShape struct {
 	Name  string
 	Issue string
 	Match func(s propScript, f *propFailure) bool
-	// AnyDir lets the shape show any direction: a stale or wrongly ended splice shifts the positions of other changes, so
+	// AnyDir lets the shape show any direction (#149, #203, #204 only): a stale or wrongly ended splice shifts the positions of other changes, so
 	// they end or stay by mistake too.
 	AnyDir bool
 	Repro  propScript
@@ -716,10 +716,23 @@ var propShapes = []propShape{
 		}},
 	},
 	{
-		// Found by the sweep. It has no Match: the sweep reports it as unknown and fails, until the issue
-		// is fixed. Replace the placeholder with the issue number.
-		Name: "a change on an inserted item ends although the host still applies it", Issue: "new: shrink-on-inserted-item-ends",
-		Match: func(propScript, *propFailure) bool { return false },
+		// A shrink on an item that a pure insertion added, and nothing is stopped. The engine ends the
+		// shrink: direction "missing", the direction of the Repro.
+		Name: "a change on an inserted item ends although the host still applies it", Issue: "accountant#207",
+		Match: func(s propScript, _ *propFailure) bool {
+			in := s.info()
+			if len(in.stopped) > 0 {
+				return false
+			}
+			for _, x := range in.by {
+				for _, o := range in.by {
+					if x.Kind == "shrink" && o.Kind == "insert" && strings.HasPrefix(x.Target, "i"+o.ID+".") {
+						return true
+					}
+				}
+			}
+			return false
+		},
 		Repro: propScript{Init: []int{1000, 1000}, Steps: []propStep{
 			{Append: []int{770}, Add: []propChange{{ID: "c5", Kind: "insert", Op: "B", Target: "m2", N: 1, Size: 770}}},
 			{Add: []propChange{{ID: "c6", Kind: "shrink", Op: "C", Target: "ic5.0", Frac: 72}}},
