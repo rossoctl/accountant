@@ -891,7 +891,9 @@ func (c *calcState) restored(k int, it *item, sp span, fp Position) bool {
 // The rule ends a change only on proof, and keeps it when it cannot tell:
 //   - Another change whose range covers the item and whose SizeBefore is not the client's own bytes there
 //     saw an earlier operator's output, so it may have used this change's. That is a chain, and it stays.
-//     The partner can be a rewrite with spans or a wider range.
+//     One exception: a partner that reports one whole item (no spans, no splice) at this item, whose
+//     SizeBefore is not this change's SizeAfter, chained on another change (accountant#199). Every other
+//     partner shape counts, because its SizeBefore is not the size of this one item.
 //   - A position that a splice the calculation applies (not ended, not bad, not a DryRun; it includes a
 //     splice first reported on this request) replaced has the splice's own content in the forwarded body,
 //     not this item. The change stays (accountant#194). A pure insertion replaces no position, but a
@@ -921,6 +923,10 @@ func (c *calcState) takenOver(k int, it *item) bool {
 		if j == k || o.ended || o.bad != "" || o.op.Kind != KindRewrite || o.op.DryRun {
 			continue
 		}
+		// The item order is the order of the last report, not the run order, so no partner is skipped by index.
+		// A partner that reports one whole item with no spans and no splice has a SizeBefore that is the size
+		// of that item. Only that partner is compared by size. Any other shape counts as a chain.
+		wholeItem := len(o.op.Spans) == 0 && o.op.MessageSplice == nil
 		for _, os := range o.spans {
 			if os.before.Bytes == 0 {
 				continue // added content measured no client bytes, so it cannot have used this change's output
@@ -928,7 +934,10 @@ func (c *calcState) takenOver(k int, it *item) bool {
 			from, to := c.clientSide(j, os.from), c.clientSide(j, os.to)
 			if from.Section == cp.Section && from.Index <= cp.Index && cp.Index <= to.Index &&
 				!c.sawClientBytes(span{from, to, os.before, os.after}) {
-				return false // it measured another operator's output: a chain
+				if wholeItem && from == to && os.before.Bytes != sp.after.Bytes {
+					continue // another size than k's output: it chained on another change, or sits on added or inserted content that maps to this position
+				}
+				return false // it may have measured k's output: a chain
 			}
 		}
 	}
