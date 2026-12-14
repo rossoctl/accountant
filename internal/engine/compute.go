@@ -935,7 +935,7 @@ func (c *calcState) takenOver(k int, it *item) bool {
 			if from.Section == cp.Section && from.Index <= cp.Index && cp.Index <= to.Index &&
 				!c.sawClientBytes(span{from, to, os.before, os.after}) {
 				if wholeItem && from == to && os.before.Bytes != sp.after.Bytes {
-					continue // it measured another size than k's output: it chained on another change
+					continue // another size than k's output: it chained on another change, or sits on added or inserted content that maps to this position
 				}
 				return false // it may have measured k's output: a chain
 			}
