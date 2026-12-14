@@ -163,11 +163,19 @@ func Parse(u gjson.Result) (t Tiers, hasInput, ok bool) {
 		}
 		t.FreshInput = max(prompt-t.CacheRead-t.CacheWrite, 0)
 		t.CacheWrite1h = cacheWrite1h(u, t.CacheWrite)
-	case u.Get("output_tokens").Exists() || u.Get("cache_read_input_tokens").Exists() || u.Get("cache_creation_input_tokens").Exists():
-		// No input_tokens: an output-only event (the Anthropic plain streaming path), or the
-		// Anthropic ?beta=true path's deferred cache split, or both together. Either way there is
-		// no fresh-input count to report, and hasInput stays false.
+	case u.Get("output_tokens").Exists() || u.Get("completion_tokens").Exists() ||
+		u.Get("cache_read_input_tokens").Exists() || u.Get("cache_creation_input_tokens").Exists():
+		// No input_tokens and no prompt_tokens: an output-only event. Either the Anthropic plain
+		// streaming path (output_tokens alone), the Anthropic ?beta=true path's deferred cache
+		// split, or an OpenAI chat dialect event that reports completion_tokens without the
+		// prompt_tokens it is normally paired with — a stream's trailing usage chunk can do this
+		// (a Merger's later event only confirms the output count, the input side having already
+		// been reported). Any mix of these reads here too. Either way there is no fresh-input
+		// count to report, and hasInput stays false.
 		if out := u.Get("output_tokens"); out.Exists() {
+			t.Output = out.Int()
+			t.Present |= KindOutput
+		} else if out := u.Get("completion_tokens"); out.Exists() {
 			t.Output = out.Int()
 			t.Present |= KindOutput
 		}

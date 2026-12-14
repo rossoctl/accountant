@@ -120,6 +120,19 @@ func TestParse(t *testing.T) {
 		"output only with deferred cache (beta path)": {`{"output_tokens":7,"cache_read_input_tokens":10,"cache_creation_input_tokens":20,"cache_creation":{"ephemeral_1h_input_tokens":15}}`,
 			Tiers{CacheRead: 10, CacheWrite: 20, CacheWrite1h: 15, Output: 7,
 				Present: KindCacheRead | KindCacheWrite | KindOutput}, false, true},
+		// A chat-dialect event that reports completion_tokens with no prompt_tokens: a stream's
+		// trailing usage chunk can do this, the input side having already been reported by an
+		// earlier event. Without this, the whole block fell to default (ok=false), and the
+		// completion_tokens count was silently dropped — the output-only branch only recognized
+		// Anthropic's own field name, output_tokens, not this dialect's.
+		"chat output only, no prompt_tokens": {`{"completion_tokens":5,"total_tokens":5}`,
+			Tiers{Output: 5, Present: KindOutput}, false, true},
+		// Same gap, with completion_tokens_details present too (Reasoning is read by the caller
+		// from the same raw bytes, not by this package, but the block must still not fall to
+		// default just because completion_tokens_details is there instead of prompt_tokens).
+		"chat output only with reasoning details, no prompt_tokens": {
+			`{"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":3}}`,
+			Tiers{Output: 5, Present: KindOutput}, false, true},
 		"unknown": {`{"inputTokens":3}`, Tiers{}, false, false},
 		"empty":   {`{}`, Tiers{}, false, false},
 	} {
