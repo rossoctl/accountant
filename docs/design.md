@@ -1288,6 +1288,13 @@ type Trackers struct{ /* map from thread.Key to *Tracker */ }
 // It holds hashes (as decimal strings), sizes, positions, and the IDs and names the state needs. It
 // does no I/O. The same state gives the same bytes. It returns an error when a time cannot be encoded.
 func (ts *Trackers) Snapshot() ([]byte, error)
+// SnapshotSince is Snapshot without the threads last seen before cutoff: a thread idle past every
+// cache TTL has no live provider cache left to save (accountant#88). A thread's age is its previous
+// request's At, else its Created, the same rule trim uses. The threads a cutoff leaves out stay in
+// memory; only the saved state leaves them out. A zero cutoff keeps every thread, the same as
+// Snapshot. The host chooses cutoff: only it knows how long its own keep-alive pings can keep a
+// cache alive past a thread's last request.
+func (ts *Trackers) SnapshotSince(cutoff time.Time) ([]byte, error)
 // Restore replaces the state of every thread with a Snapshot. On an error it changes nothing. It
 // refuses a change recorded after the thread's next request. An EndRequest in flight during Restore
 // can be lost.

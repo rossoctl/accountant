@@ -138,3 +138,60 @@ func TestSnapshotReturnsAnErrorForAnUnencodableTime(t *testing.T) {
 		t.Fatal("want an error for a year past 9999")
 	}
 }
+
+// A zero cutoff keeps every thread, the same bytes as Snapshot.
+func TestSnapshotSinceWithAZeroCutoffMatchesSnapshot(t *testing.T) {
+	ts := NewTrackers()
+	seenAt(ts, "s", "a", t0)
+	seenAt(ts, "s", "b", t0.Add(time.Hour))
+	since, err := ts.SnapshotSince(time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(since) != string(mustSnap(t, ts)) {
+		t.Fatal("a zero cutoff must give the same bytes as Snapshot")
+	}
+}
+
+// A thread last seen before cutoff is absent from SnapshotSince but still held in memory, and
+// Restore(SnapshotSince(...)) round-trips the rest.
+func TestSnapshotSinceDropsOnlyThreadsOlderThanCutoff(t *testing.T) {
+	ts := NewTrackers()
+	seenAt(ts, "s", "old", t0)
+	seenAt(ts, "s", "new", t0.Add(time.Hour))
+	since, err := ts.SnapshotSince(t0.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has(ts, "s", "old") || !has(ts, "s", "new") {
+		t.Fatal("SnapshotSince must not drop a thread from memory, only from the saved bytes")
+	}
+	restored := NewTrackers()
+	if err := restored.Restore(since); err != nil {
+		t.Fatal(err)
+	}
+	if has(restored, "s", "old") {
+		t.Fatal("a thread older than the cutoff must be absent from the restored set")
+	}
+	if !has(restored, "s", "new") {
+		t.Fatal("a thread at or after the cutoff must be in the restored set")
+	}
+}
+
+// A thread's age for the cutoff is its previous request's At, the same rule trim uses — not its
+// Created, once it has had one.
+func TestSnapshotSinceAgesByThePreviousRequestNotCreation(t *testing.T) {
+	ts := NewTrackers()
+	ts.tracker(ThreadKey("s", Thread{ID: "a"}), t0).state = ThreadState{PrevPrint: &Fingerprint{At: t0.Add(time.Hour)}}
+	since, err := ts.SnapshotSince(t0.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := NewTrackers()
+	if err := restored.Restore(since); err != nil {
+		t.Fatal(err)
+	}
+	if !has(restored, "s", "a") {
+		t.Fatal("a thread whose previous request is after the cutoff must be kept, even if Created is before it")
+	}
+}
