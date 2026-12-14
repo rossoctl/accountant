@@ -753,6 +753,8 @@ func (c *calcState) endSpans(k int, it *item, added bool) {
 				// The host stopped adding it (accountant#89). A DryRun forwards the client's own body by
 				// design, so an equal section is no proof for it.
 				it.ended = true
+			} else if !it.op.DryRun && c.messageInsertionGone(k, it) {
+				it.ended = true
 			}
 			if _, ok := c.toFwd(k, sp.from); !ok {
 				it.ended = true
@@ -827,6 +829,46 @@ func (c *calcState) addedContentGone(s Section) bool {
 	}
 	for j := 0; j < ce-cs; j++ {
 		if got := c.fwd.Pos[fs+j].Bytes; got != c.client.Pos[cs+j].Bytes && !c.inPlaceSize(Position{s, j}, int(got)) {
+			return false
+		}
+	}
+	return true
+}
+
+// messageInsertionGone says whether the host stopped forwarding a pure insertion's own inserted item in the
+// messages section (accountant#198): addedContentGone leaves messages out, because its positions go through
+// the splices, so a second active splice there would make the same section-wide comparison unsound (its own
+// shift would move the boundary too). With item k the only active splice, nothing else in the section moves,
+// and the comparison is the same one addedContentGone runs: the forwarded section has the client's own item
+// count, and each item has the client's own size, or the size an in-place change gives it (accountant#196's
+// change on this item's own inserted slot included, since its position is the same client index once k ends).
+//
+// The rule ends a change only on proof, like addedContentGone: with another active splice, or a count or size
+// mismatch, it keeps the change.
+func (c *calcState) messageInsertionGone(k int, it *item) bool {
+	s := it.op.MessageSplice
+	if s == nil || s.Removed != 0 || s.Inserted <= 0 {
+		return false
+	}
+	for _, j := range c.splicers {
+		if j == k {
+			continue
+		}
+		if o := c.items[j]; !o.ended && o.bad == "" && !o.op.DryRun {
+			return false // another active splice: the section-wide comparison is unsound
+		}
+	}
+	i := sectionIndex(SectionMessages)
+	if len(c.fwd.Pos) == 0 {
+		return false
+	}
+	cs, ce := c.client.Start[i], c.client.sectionEnd(i)
+	fs, fe := c.fwd.Start[i], c.fwd.sectionEnd(i)
+	if ce-cs != fe-fs {
+		return false
+	}
+	for j := 0; j < ce-cs; j++ {
+		if got := c.fwd.Pos[fs+j].Bytes; got != c.client.Pos[cs+j].Bytes && !c.inPlaceSize(Position{SectionMessages, j}, int(got)) {
 			return false
 		}
 	}
