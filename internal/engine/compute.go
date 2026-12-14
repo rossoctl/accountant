@@ -847,7 +847,7 @@ func (c *calcState) addedContentGone(s Section) bool {
 // mismatch, it keeps the change.
 func (c *calcState) messageInsertionGone(k int, it *item) bool {
 	s := it.op.MessageSplice
-	if s == nil || s.Removed != 0 || s.Inserted == 0 {
+	if s == nil || s.Removed != 0 || s.Inserted <= 0 {
 		return false
 	}
 	for _, j := range c.splicers {
