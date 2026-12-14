@@ -2273,12 +2273,12 @@ Where a question has test cases, a host that compares them with its own code mar
     - **another operator took the item over** (accountant#70). The forwarded item is not the client's and
       not the size the change gave it, and no other change could have used the change's output. The change
       then no longer shapes the item. Keeping it would count the same bytes twice in the sum check, on
-      every later request. The rule ends a change only on proof. Another change that runs after it, whose
-      range covers the item, and whose size before is not the client's own bytes there, measured an earlier
-      operator's output: a chain, and the change stays. A change that runs before it cannot have used its
-      output. A change on that one item counts only when its size before is the size this change gave the
-      item: another size means it chained on a different change (accountant#199). A change that reports
-      spans or a wider range cannot be compared, so it counts. The rule applies to a change on a whole item (no spans, no splice, not a `DryRun`). It runs with
+      every later request. The rule ends a change only on proof. Another change whose range covers the
+      item, and whose size before is not the client's own bytes there, measured an earlier operator's
+      output: a chain, and the change stays. This holds also when that change reports spans or a wider
+      range. The one exception is a partner that reports one whole item (no spans, no splice) at this
+      item with a size before other than the size this change gave it: it chained on another change
+      (accountant#199). The rule applies to a change on a whole item (no spans, no splice, not a `DryRun`). It runs with
       a splice in the state, because the positions of a change are in client space and `toFwd` maps the
       item into the forwarded body (accountant#194). It does not run when a splice the calculation applies
       (not ended, not bad, not a `DryRun`; this includes a splice first reported on this request) replaced the
