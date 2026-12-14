@@ -2,9 +2,9 @@
 
 **Status:** implemented in the context-guru proxy: migration steps 1 to 5, with gaps in step 4, and part of
 steps 6 and 10 (W9). Proposed for Cortex (steps 7 to 11). The proxy pins `accountant` v0.1.2. Status checked on 2026-11-17 against context-guru `b87af32`.
-**Reference implementation:** the context-guru proxy. [W6](#w6-host-obligations-what-the-context-guru-proxy-does)
-lists what the proxy does that the method documents leave to the host. A Cortex host must make the same
-choices, or record why it does not.
+**Reference implementation:** the context-guru proxy. [W6](#w6-calling-accountanthost-the-calls-and-what-a-host-still-decides)
+names the `accountant/host` call for each choice the method documents leave to the host, and what a host
+still decides for itself. A Cortex host must make the same calls, or record why it does not.
 **Companion:** [`spec.md`](spec.md) (what the system must do) and [`design.md`](design.md) (how) in this repository define the
 method (the context operation model, the counterfactual, the tiers). This document says how Cortex and the
 context-guru proxy connect to it. A plain `§N` reference points at the method documents. They share one numbering, and [the map](spec.md#numbering-map) says which of the two holds §N. Sections that start with `W` are this document's own.
@@ -48,6 +48,40 @@ Cortex side. This document answers them as follows.
 | 6 | Credit across several plugins | Each context operator is measured against its own input (R29), and R25 for the same content. |
 | 7 | Observe mode | `DryRun` (R12), never counted in totals. |
 | — | Where the baseline lives, and how changes to it are reviewed | In the `accountant` library, in its own repository (D2). A change to it changes the case list, and every intended difference a host has is recorded with that host's tests (testing §10.2, §10.4). |
+
+### W0.2 Start here: a new host in four calls
+
+A new host does not need to read all of W1-W9 before it prices its first request. The shortest path:
+
+1. **Copy the runnable skeleton.** `host/examplehost` is a worked ~140-line `main.go`. Run it with
+   `cd host && go run ./examplehost`. It prices two turns of one thread over made-up bodies and usage,
+   and prints the saving the accountant books. It is not a real proxy (no network, no real provider
+   body, no host rewriting), but it shows the SHAPE of every call below. See
+   `host/examplehost/README.md`.
+
+2. **Make the four calls for each request,** through one shared `host/record.Recorder` (made once with
+   `record.NewRecorder` and kept for the whole run):
+   - `rec.Begin(meta, client)` -- open the record with the client body, before any host rewrite
+     (W6.1, W6.2).
+   - *the host's own rewrite* -- the host changes the body and reports each change as an
+     `accountant.Operation`; for the request envelope it calls `wire.EnvelopeOps` (W6.4), and it builds
+     the `Body` with `wire.Parse` (W6.3).
+   - `rec.End(req, thread, forwarded, ops, facts)` -- record the operations, the thread and the
+     forwarded body; `facts` comes from `providerfacts.For` (W6.6).
+   - `rec.Price(req, in)` -- gate on the structural reasons (W6.1), compute, and return the figure;
+     `in.Usage` comes from `usage.Parse` (W6.6).
+
+3. **Gate the figure before you trust it.** `rec.Price` returns the `accountant.Result`; a host books a
+   figure only once `accountant.Withhold(res)` returns empty (W6.5). The example skips this to keep to
+   one path; a real host must add it.
+
+4. **Read W6 for the deep detail.** Each call above has a W6 subsection that names the exact function,
+   what it returns, what the host still decides, and the bugs the shared code already fixes. W6.6 adds
+   keep-alive pings and the bounded stores; W6.7 adds metrics; W6.8 adds saving and restoring state
+   across a restart.
+
+The rest of this document (W4 to W9) is the full model and the two reference hosts' own wiring. Read it
+when the four calls above are not enough.
 
 ### W4.6 How context operations reach the host
 
@@ -389,13 +423,33 @@ thread's immediately previous request** would be misattributed by a stale match.
   `MaxCachedIdx` against B\* and counts a disagreement (a bug in one of them). **Not built:** the proxy
   does not read `Result.Boundary`, and it has no such counter (checked at `b87af32`).
 
-## W6. Host obligations: what the context-guru proxy does
+## W6. Calling `accountant/host`: the calls and what a host still decides
 
 The method documents say what the library does with its inputs. They do not say how a host prepares
-those inputs, when it calls the library, or when it accepts the figure. The context-guru proxy made
-these choices, mostly while it fixed bugs. This section lists them, so that Cortex can make the same
-choices or record why it does not. Paths are in context-guru, at `b87af32`. Issue numbers without a repo
-are context-guru issues.
+those inputs, when it calls the library, or when it accepts the figure. `accountant/host`
+(accountant#150) now packages those choices as shared code, so a new host CALLS it instead of writing
+them again. Each subsection below leads with the call to make, then names what the host still decides
+for itself, then records WHY the shared code works the way it does -- the bugs the context-guru proxy
+hit while it made these choices by hand, and the behavior differences between the two hosts that matter
+for anyone adopting the shared code. The context-guru proxy is the reference: a Cortex host makes the
+same calls, or records why it does not.
+
+**Adoption, as of this writing.** The shared packages exist and are callable; the two hosts have
+adopted them to different degrees:
+
+- **context-guru** already aliases the three shared stores in `accrec` (`record.PingStore`,
+  `record.TierStore`, `record.SiblingStore`) and uses `SiblingStore.Export`/`Import` for its snapshot
+  (W6.6). It also ships an adapter library, `acadapter`, that wraps `host/wire`, `host/usage`,
+  `host/providerfacts`, `host/skip` and `host/record` for its own concepts. The proxy does not call
+  that adapter yet: for parsing, the envelope diff, the skip rule and the `Recorder`, the proxy still
+  runs its own copies, until it switches (phase 5).
+- **Cortex** still runs its own copies of all of it in `core/accounting`; it has merged no
+  `accountant/host` import yet. Its per-package switchover PRs are open, not merged.
+
+So where a subsection below says a host "calls" a package, read it as the call a new host makes and the
+call each existing host is moving to; the per-package notes say which host has actually switched.
+
+Paths without a repo, and issue numbers without a repo, are context-guru's, at `b87af32`.
 
 > **Runnable skeleton.** `host/examplehost` is a worked, ~140-line `main.go` that shows the four steps
 > below (`Begin`, the host's own rewrite, `End`, `Price`) over made-up bodies and usage. It is not a
@@ -403,6 +457,22 @@ are context-guru issues.
 > a real host's much larger code. See `host/examplehost/README.md`.
 
 ### W6.1 When to call `Compute`, and when not to
+
+**The call.** A host does not re-derive this. `host/skip` (accountant#150) holds the structural rule,
+and `host/record.Recorder` runs the whole call sequence around one request:
+
+- `skip.Reason(skip.Input)` returns the first structural reason a finished request books no figure --
+  `no_record` (no session), `server_held_history`, `rejected_status`, `deferral_unplaced` or
+  `upstream_rounds=N`, in that order -- or "" to go on and price. `skip.Rejected(status)` is the status
+  rule alone; `skip.ServerHeldHistory(body)` reads the body for a provider-held OpenAI Responses history.
+- `record.NewRecorder`, then for each request `Begin` (open the record with the client body), `End`
+  (record the operations, the thread and the forwarded body, and set `EntryFacts.SharedWarm` from the
+  `SiblingStore`), `ComputeSafe` (price the request, fail open on a library panic as
+  `compute_panicked`) and `Price` (gate on the structural reasons, compute, then spend the thread's
+  ping facts). The `Recorder` composes the three stores (W6.6) with the `accountant.Trackers` and a
+  `thinkcount.Table`. The code moved from context-guru's `accrec.Recorder`.
+
+The rule these calls encode is the context-guru proxy's own table:
 
 | Case | What the proxy does | Why | Where |
 |---|---|---|---|
@@ -414,10 +484,9 @@ are context-guru issues.
 | A panic before the forward | `drop` the open record. | A record that never ends must not stay in memory. | `proxy/proxy.go` (`accDrop`) |
 | A panic in `Compute` or in ping pricing | Recover, log, book no figure. The fallback reason is `no_result`; the log names `compute_panicked`. | The keeper runs pings in its own goroutine, so a panic would end the process (#918). | `proxy/accountant_savings.go` (`computeSafe`), `proxy/accountant_ping.go` |
 
-`host/skip` (accountant#150) now holds five of this table's seven rows: `skip.Reason` over
-`skip.Input` returns `no_record`, `server_held_history`, `rejected_status`, `deferral_unplaced` or
-`upstream_rounds=N`, in this order; `skip.Rejected` is the status rule; `skip.ServerHeldHistory` reads
-the body. Three things stay with the host, by one decision each:
+**What `skip.Reason` covers, and what stays with the host.** `skip.Reason` covers five of the table's
+seven rows (`no_record` for no session, `server_held_history`, `rejected_status`, `deferral_unplaced`,
+`upstream_rounds=N`). Three things stay with the host, by one decision each:
 
 - **The panic-before-the-forward row.** Not in `skip.Reason`: that record is dropped before any
   `Compute` call is even considered, so there is no reason string to decide.
@@ -429,12 +498,7 @@ the body. Three things stay with the host, by one decision each:
   only after `skip.Reason` passes. So each host runs its own usage check around the shared answer, and
   `skip.Reason` stays structural.
 
-`host/record` (accountant#150) now also holds the `Recorder` that runs these calls around one request:
-`record.NewRecorder`, `Begin` (open the record with the client body), `End` (record the operations, the
-thread and the forwarded body, and set `EntryFacts.SharedWarm` from the `SiblingStore`), `ComputeSafe`
-(price the request, fail open on a library panic as `compute_panicked`) and `Price` (gate, compute,
-then spend the thread's ping facts). It composes the three stores (W6.6) with the `accountant.Trackers`
-and a `thinkcount.Table`. The code moved from context-guru's `accrec.Recorder`. Four decisions:
+**Why the `Recorder` decides as it does (four decisions behind the calls above):**
 
 - **`Price` keeps its own gate, it does not call `skip.Reason`.** By the time `Price` runs, `Begin`
   opened the record, so the no-session and server-held-history rows are moot. `Price`'s gate is the last
@@ -475,6 +539,11 @@ opt-in:
 
 ### W6.2 When the calls run
 
+`host/record.Recorder` gives the call SEQUENCE (`Begin`, `End`, `ComputeSafe`/`Price`, W6.1); it does
+not decide WHEN each stage runs relative to the host's own pipeline and upstream call. That timing
+stays with the host, because it depends on host concepts (when the session is known, where the hashing
+must stay off the request path). The context-guru proxy's own timing:
+
 1. **Before the pipeline**, the proxy keeps the client body. The session is known only after the
    pipeline, so `BeginRequest` runs later. It still gets the body as it was before any change.
 2. **After the last change and before the upstream call**, the proxy starts a goroutine. That goroutine
@@ -486,11 +555,16 @@ opt-in:
 4. The proxy does not order the `Compute` calls of one thread. It relies on `Result.Recomputed` (design
    §6.1, R53).
 
-### W6.3 How the proxy builds a `Body`
+### W6.3 How the host builds a `Body`
 
-This section describes the rule. The shared implementation now lives in `host/wire`
-(`wire.Parse`, `wire.AllMarksAsk1h`, accountant#150) -- a host calls it instead of writing this
-again; the proxy still does, until it switches (accountant#157).
+**The call.** `host/wire` (accountant#150) builds the `Body` from a raw request body.
+`wire.Parse(raw)` returns the `accountant.Body` and its breakpoints; `wire.ParseCounted(raw, count)`
+is the same with a thinking-block token count (D16, last bullet), and `wire.Parse` is now
+`ParseCounted(raw, nil)`. `wire.AllMarksAsk1h(raw)` reports whether every raw cache mark asked for the
+1h tier -- the one bit `host/providerfacts.For` needs (W6.6). A host calls these instead of writing
+the parse again. The context-guru proxy still runs its own copy until it switches (accountant#157).
+
+The rule `wire.Parse` follows, so a host adopting it knows what it gets:
 
 - **Sections.** The order is tools, system, messages. A string system prompt is one position. On the
   Responses wire, `instructions` is the system section and each `input` item is one message position
@@ -514,7 +588,19 @@ again; the proxy still does, until it switches (accountant#157).
 
 ### W6.4 Which operations the host builds
 
-The engine returns the operations of its components (`apply/ops.go`). Every operation is `KindRewrite`,
+**The call.** For the request envelope -- tool declarations removed, added or rewritten, the system
+prompt rewritten, an in-place head-TTL relabel, and the top-level `cache_control` relabel (automatic
+caching) -- a host calls `wire.EnvelopeOps(client, forwarded, operatorPrefix, changeNS, owner)`
+(`host/wire`, accountant#150). It returns the `accountant.Operation` list for those rows, so a host
+does not diff the envelope by hand. The host supplies three things the library may not invent (detailed
+below): its operator prefix (`"context-guru."`), its ChangeID namespace (`"cg:"`), and a `wire.Owner`
+callback. context-guru's `acadapter.EnvelopeOps` already binds these three for the proxy's own concepts;
+the proxy itself has not switched to it yet.
+
+The pipeline operations and the message-level ops stay host-built: the engine returns each component's
+own operations (`apply/ops.go`), and the host builds the rest of this table. Every operation is
+`KindRewrite`, with `Operator = "context-guru." + component`. `DryRun` is set when the change was not
+applied, or in observe mode. The only `spend` operations come from `PingOps`. The proxy adds these: Every operation is `KindRewrite`,
 with `Operator = "context-guru." + component`. `DryRun` is set when the change was not applied, or in
 observe mode. The only `spend` operations come from `PingOps`. The proxy adds these:
 
@@ -528,10 +614,7 @@ observe mode. The only `spend` operations come from `PingOps`. The proxy adds th
 | A cache mark relabelled in place to another lifetime (`headttl`) | `headttl:<hash>` on the proxy; `wire.EnvelopeOps` keys a tools declaration's relabel the same way, but a system block's relabel carries its block index too, `headttl:<index>:<hash>` (two system blocks with the same text need two ChangeIDs). No `cg:` prefix either way. It is its own operation, so the library can book its premium (W7.1). | `proxy/accountant_envelope.go` |
 | A message inserted or rewritten by the tool deferral | `cg:tooldefer:msg-inserted:<i>`, `cg:tooldefer:msg-rewritten:<i>:<hash>`. Operator `context-guru.tooldefer`. | `proxy/accountant_envelope.go`, `proxy/accountant_wire.go` |
 
-**The envelope diff now lives in `host/wire`** (`wire.EnvelopeOps`, accountant#150). It holds the rows
-above for tool declarations removed, added or rewritten, the system prompt rewritten, and the in-place
-head-TTL relabel, plus the top-level `cache_control` relabel (automatic caching). A host passes three
-things it cannot invent in a generic library:
+**The three things a host passes to `wire.EnvelopeOps`,** because a generic library cannot invent them:
 
 - Its **operator prefix** (`"context-guru."`), because the library may not name a host. The library
   puts it on every operator; a metrics sink cuts it off again for the component label.
@@ -593,6 +676,14 @@ Rules the proxy follows:
 
 ### W6.5 When the host accepts the figure
 
+**The call, and what stays host logic.** The one shared call here is `accountant.Withhold(res)` (root
+library, not `accountant/host`): it covers gates 6 to 8 below, measures the size itself (message tokens
+only), and returns empty when the figure is safe to book. The `metrics` sink calls it too, so the push
+gates the same way. The ORDER of the full gate list, and gates 1 to 5, stay host logic: the two hosts
+order the `unpriced` usage check differently against the structural reasons (W6.1), so there is no
+single shared "accept the figure" call -- a host runs its own gate sequence around `Withhold`. The
+context-guru proxy's own sequence:
+
 `dash.Event.PriceMode` (`dash/accountant_price.go`) tests these gates in order. The first one that fails
 gives the fallback reason. The proxy then books its own figure and logs `acc_fallback` with the reason,
 the checks and `Recomputed` (`proxy/accountant_shadow.go`). A request whose `Compute` was skipped (W6.1) gets
@@ -642,6 +733,23 @@ How the proxy books what passes:
   request the session and thread totals of the two hosts differ by the interaction (W7.3).
 
 ### W6.6 Keep-alive pings, shared warmth and billed lifetime
+
+**The calls.** Most of this subsection's work is shared code now:
+
+- **Usage:** `usage.Parse(gjson)` (`host/usage`) reads the Anthropic and OpenAI (Responses and chat)
+  dialects into `usage.Tiers` (`FreshInput`/`CacheRead`/`CacheWrite`/`CacheWrite1h`/`Output`);
+  `usage.Merger.Add` merges stream events; `usage.Tiers.Present` is the field-presence bitmask.
+- **Provider cache facts:** `providerfacts.For(provider, model, allMarksAsk1h)` (`host/providerfacts`)
+  returns the `EntryFacts` TTL and lifetime (Anthropic's two tiers, OpenAI's GPT-5.6+ minimum).
+- **Billed-tier rule:** `accountant.HeadLifetimeOneHour` (root library) is the head-tier rule a host
+  feeds the billed usage; the host still supplies `CacheWrite1h` from the bill and decides `LowerTTL`.
+- **Stores:** `record.PingStore`, `record.SiblingStore`, `record.TierStore` (one package,
+  `host/record`), keyed with `record.PingKey(session, threadID)` for the ping and tier stores.
+
+context-guru already aliases the three stores through `accrec` and uses `SiblingStore.Export`/`Import`
+for its snapshot (it has switched the STORES); it wraps `usage`/`providerfacts` in `acadapter` but the
+proxy does not call that yet, and its `Recorder` is still its own. Cortex has merged none of these. What
+the host still decides, and why each shared call behaves as it does:
 
 - **Reading the usage block.** `host/usage` (accountant#150) now holds the shared tiers type
   (`usage.Tiers`), the dialect parser (`usage.Parse`) and the stream-merge (`usage.Merger`). It reads
@@ -777,8 +885,9 @@ How the proxy books what passes:
   `TTL` 5m and `LifetimeUnknown`. `apply.CacheLifetime` (the cold gate's rule) sets `LifetimeExact` or
   `LifetimeMinimum` when it knows the provider. The provider-to-lifetime table itself (Anthropic's two
   tiers, OpenAI's GPT-5.6+ minimum) now also lives in `host/providerfacts` (`For`, accountant#150): a
-  plain, bifrost-free copy with the same rows, so a new host can call it directly. Neither host has
-  switched to it yet. `apply.CacheLifetime` and `core/accounting/facts` each still carry their own copy.
+  plain, bifrost-free copy with the same rows, so a new host can call it directly. Neither host's
+  production path calls it yet: context-guru's `acadapter.For` wraps `providerfacts.For` but the proxy
+  still calls `apply.CacheLifetime`, and Cortex's `core/accounting/facts` carries its own copy.
   They were checked against `host/providerfacts.For` once, during accountant#150's own PR: 3,048
   composed cases, through `accrec.EntryFacts` and `facts.For` (not the lower-level helpers), all agreed.
   No test in this repo keeps them in agreement; a future edit to one copy can still drift from the
@@ -832,8 +941,12 @@ How the proxy books what passes:
   snapshot of the siblings is still its own concern (`Export`/`Import` give the wire shape, saving the
   file is the host's). `threadBilling` stays entirely host-specific: it conflates a ping credential
   (no shared-package equivalent) with the last-billed-tier bit `record.TierStore` is, in one map with
-  one trim, and needs its own split before any part of it can move. Neither host has switched to
-  `host/record` yet.
+  one trim, and needs its own split before any part of it can move. **context-guru has switched the
+  stores:** its `accrec` package now aliases `record.PingStore`, `record.TierStore` and
+  `record.SiblingStore` (so the proxy's own copies are gone), and `accrec`'s snapshot calls
+  `SiblingStore.Export`/`Import` with `record.SiblingWire`. **Cortex has not:** it still runs
+  `core/accounting/ping.go`, `sibling.go` and the `threadBilling` store. Neither host's `Recorder`
+  itself has switched to `record.Recorder` yet (W6.1).
 - **Compaction (R55).** `RequestMeta.Compaction` is `CompactionUnknown` after a compaction that the
   proxy found by phrase match. Otherwise it is empty (`proxy/agentcompaction.go`).
 - **Billing.** The proxy sets `Billing{Mode: BillingAPI}` on every request. It does not tell a
@@ -843,7 +956,9 @@ How the proxy books what passes:
 
 ### W6.7 Metrics
 
-The proxy uses `github.com/rossoctl/accountant/metrics` ([metrics.md](metrics/metrics.md)):
+**The call.** For metrics a host calls `github.com/rossoctl/accountant/metrics`
+([metrics.md](metrics/metrics.md)) -- a separate module from `accountant/host`. The context-guru proxy's
+own wiring, which a new host can follow:
 
 - `acmetrics.New(meter, pricer, WithComponents(...))`. The pricer maps each tier to the
   `modelinfo` rate. An unknown model returns an estimated zero (`proxy/metricsink.go`).
@@ -853,10 +968,13 @@ The proxy uses `github.com/rossoctl/accountant/metrics` ([metrics.md](metrics/me
 
 ### W6.8 Saving and restoring the state
 
-W5.3 ("Restart") says why a host saves the state: without a save, every restart drops the active
-changes of every live thread. `host/snapshot` (accountant#150) now holds the shared file I/O both
-hosts wrote on their own: `proxy/accountant_state.go` and `core/accounting/snapshot.go`. A host calls
-it instead of writing the save/restore code again. Neither host has switched to it yet.
+**The call.** `host/snapshot` (accountant#150) holds the shared file I/O both hosts wrote on their own
+(`proxy/accountant_state.go`, `core/accounting/snapshot.go`): a host calls `snapshot.Save`,
+`snapshot.Load`, `snapshot.Keep` and `Payload.Age` instead of writing save/restore again. W5.3
+("Restart") says why a host saves at all: without a save, every restart drops the active changes of
+every live thread. Neither host has switched the file I/O to `host/snapshot` yet (context-guru's own
+snapshot does already call `SiblingStore.Export`/`Import` from `host/record`, W6.6, but still writes the
+file itself).
 
 What the package holds:
 
