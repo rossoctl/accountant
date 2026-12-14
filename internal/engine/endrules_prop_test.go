@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -32,6 +33,9 @@ import (
 // Contract the generator assumes (see accountant#206): a host that reports a change again also reports
 // every later change of its pipeline again, in pipeline order. The engine reads a carried change as
 // earlier in the pipeline than every reported one.
+//
+// Out of scope: the client never edits an earlier message and never compacts. It only appends. The end
+// rules that fire on a client edit or a compaction (design §4.3) have no coverage here.
 //
 // Defaults: a fixed seed list, under 10 s. Long run: ACCT_PROPTEST_N=100000 (sequences) and
 // ACCT_PROPTEST_SEED (first seed). Print the shapes: ACCT_PROPTEST_VERBOSE=1.
@@ -115,10 +119,25 @@ type propFailure struct {
 	Req    int
 	Prop   string // sum | conservation | active
 	Detail string
-	Trace  []string
+	// Section is the section of the failed check, "" for the active property.
+	Section string
+	// Dir says which side holds the change that the other side lacks, in every case, also when a check
+	// failed: "extra" (the engine keeps a change the host dropped), "missing" (the engine ended a change
+	// the host still applies), "both" or "same".
+	Dir string
+	// UnderSummary says that a change the host stopped has its item inside a range that a summary removed.
+	UnderSummary bool
+	// AutoStopped says that the simulator stopped a splice by itself: its target was gone, or the summary
+	// no longer shrank what it covered. The host stopped it, as if the script had said so.
+	AutoStopped bool
+	Trace       []string
 }
 
-func (f *propFailure) sig() string { return f.Prop }
+// sig is the failure the shrinker keeps: the property, its section and the direction.
+func (f *propFailure) sig() string { return f.Prop + "/" + f.Section + "/" + f.Dir }
+
+// kind is the failure a known shape must show: the property and the direction.
+func (f *propFailure) kind() string { return f.Prop + "/" + f.Dir }
 
 func propWired(items []propItem) Body {
 	h := make([]string, len(items))
@@ -162,6 +181,8 @@ func (s propScript) play() *propFailure {
 	}
 	var live []*propLive
 	var trace []string
+	removed := map[string]bool{} // the keys that a summary removed, in any request
+	autoStopped := false
 	clock := t0
 	var prevWork []propItem
 	prevBP := -1
@@ -244,6 +265,11 @@ func (s propScript) play() *propFailure {
 						break
 					}
 				}
+				if c.Kind == "summary" {
+					for _, it := range work[i : i+c.N] {
+						removed[it.key] = true
+					}
+				}
 				work = slices.Replace(work, i, i+c.N, ins...)
 				op.At, op.SizeBefore, op.SizeAfter = msg(i), Size{Bytes: sum}, Size{Bytes: after}
 				op.MessageSplice = &MessageSplice{At: i, Removed: c.N, Inserted: len(ins)}
@@ -251,6 +277,7 @@ func (s propScript) play() *propFailure {
 			}
 			if !ok {
 				l.stopped = true // the target is gone: the host never applies it again
+				autoStopped = autoStopped || propSplice(c)
 				continue
 			}
 			ops = append(ops, applied{l, op})
@@ -323,11 +350,6 @@ func (s propScript) play() *propFailure {
 		}
 		prevWork, prevBP = slices.Clone(work), fi
 		res := r.Compute(u)
-		for _, c := range res.Checks {
-			if c.Check == CheckSum || c.Check == CheckConservation {
-				return &propFailure{Req: ri, Prop: string(c.Check), Detail: c.Detail, Trace: trace}
-			}
-		}
 		got := activeIDs(ts)
 		var wantIDs []string
 		for id := range want {
@@ -335,8 +357,28 @@ func (s propScript) play() *propFailure {
 		}
 		sort.Strings(got)
 		sort.Strings(wantIDs)
+		dir := "same"
 		if !slices.Equal(got, wantIDs) {
-			return &propFailure{Req: ri, Prop: "active", Detail: fmt.Sprintf("active %v, applied %v", got, wantIDs), Trace: trace}
+			extra, missing := false, false
+			for _, id := range got {
+				extra = extra || !want[id]
+			}
+			for _, id := range wantIDs {
+				missing = missing || !slices.Contains(got, id)
+			}
+			dir = map[[2]bool]string{{true, false}: "extra", {false, true}: "missing", {true, true}: "both"}[[2]bool{extra, missing}]
+		}
+		under := false
+		for _, x := range s.info().stopped {
+			under = under || (x.Kind != "insert" && x.Kind != "summary" && x.Kind != "remove" && removed[x.Target])
+		}
+		for _, c := range res.Checks {
+			if c.Check == CheckSum || c.Check == CheckConservation {
+				return &propFailure{Req: ri, Prop: string(c.Check), Detail: c.Detail, Section: string(c.Section), Dir: dir, UnderSummary: under, AutoStopped: autoStopped, Trace: trace}
+			}
+		}
+		if dir != "same" {
+			return &propFailure{Req: ri, Prop: "active", Dir: dir, UnderSummary: under, AutoStopped: autoStopped, Detail: fmt.Sprintf("active %v, applied %v", got, wantIDs), Trace: trace}
 		}
 	}
 	return nil
@@ -481,7 +523,7 @@ func (s propScript) shrink(sig string) propScript {
 // ---- the test
 
 func propEnvInt(name string, def int) int {
-	if v, err := strconv.Atoi(os.Getenv(name)); err == nil {
+	if v, err := strconv.Atoi(os.Getenv(name)); err == nil && v > 0 {
 		return v
 	}
 	return def
@@ -512,28 +554,92 @@ func (s propScript) hasSplice() bool {
 	return all["insert"] || all["summary"] || all["remove"]
 }
 
-// propShape is a failure shape that an issue explains. The sweep counts a minimal script that matches
-// and does not fail the test. Repro is the smallest script of the shape: it runs as a named case that
+// propShape is a failure shape that an issue explains. A failing script is skipped as known only when
+// it has the structural precondition of the issue (Match) and its failure has the property and the
+// direction of the issue's Repro. Repro is the smallest script of the shape: it runs as a named case that
 // skips while the shape still fails.
 type propShape struct {
 	Name  string
 	Issue string
-	Match func(s propScript) bool
-	Repro propScript
+	Match func(s propScript, f *propFailure) bool
+	// AnyDir lets the shape show any direction: a stale or wrongly ended splice shifts the positions of other changes, so
+	// they end or stay by mistake too.
+	AnyDir bool
+	Repro  propScript
+}
+
+// propInfo is what a Match reads from a script: the changes by ID, and the changes the host stops.
+type propInfo struct {
+	by      map[string]propChange
+	stopped []propChange
+	rereps  bool
+}
+
+func (s propScript) info() propInfo {
+	in := propInfo{by: map[string]propChange{}}
+	for _, st := range s.Steps {
+		for _, c := range st.Add {
+			in.by[c.ID] = c
+		}
+		in.rereps = in.rereps || len(st.Rereport) > 0
+	}
+	for _, st := range s.Steps {
+		for _, id := range st.Stop {
+			if c, ok := in.by[id]; ok {
+				in.stopped = append(in.stopped, c)
+			}
+		}
+	}
+	return in
+}
+
+func propSplice(c propChange) bool {
+	return c.Kind == "insert" || c.Kind == "summary" || c.Kind == "remove"
+}
+
+// clientIndex is the index of a client key "m<i>", or -1 for an inserted key.
+func clientIndex(key string) int {
+	if n, err := strconv.Atoi(strings.TrimPrefix(key, "m")); err == nil && strings.HasPrefix(key, "m") {
+		return n
+	}
+	return -1
 }
 
 var propShapes = []propShape{
 	{
-		Name: "a pure removal is stored past its range", Issue: "accountant#149",
-		Match: func(s propScript) bool { all, st := s.kinds(); return all["remove"] && !st["remove"] },
+		// A pure removal that the host does not stop, and that the engine then ends (direction "missing").
+		Name: "a pure removal is stored past its range", Issue: "accountant#149", AnyDir: true,
+		Match: func(s propScript, _ *propFailure) bool {
+			all, st := s.kinds()
+			return all["remove"] && !st["remove"]
+		},
 		Repro: propScript{Init: []int{1000, 1000, 1000}, Steps: []propStep{
-			{Append: nil, Add: []propChange{{ID: "c1", Kind: "remove", Op: "A", Target: "m1", N: 2}}},
+			{Add: []propChange{{ID: "c1", Kind: "remove", Op: "A", Target: "m1", N: 2}}},
 			{},
 		}},
 	},
 	{
+		// No splice. A stopped change, or a change reported again, and 2 other in-place changes on the
+		// stopped change's item.
 		Name: "a stale change stays when a chain guard sees a partner that did not use its output", Issue: "accountant#199",
-		Match: func(s propScript) bool { return !s.hasSplice() },
+		Match: func(s propScript, _ *propFailure) bool {
+			if s.hasSplice() {
+				return false
+			}
+			in := s.info()
+			for _, x := range in.stopped {
+				n := 0
+				for _, o := range in.by {
+					if o.ID != x.ID && o.Target == x.Target {
+						n++
+					}
+				}
+				if n >= 2 {
+					return true
+				}
+			}
+			return false
+		},
 		Repro: propScript{Init: []int{1372, 2988, 1354}, Steps: []propStep{
 			{Add: []propChange{{ID: "rl-m2", Kind: "relabel", Op: "headttl", Target: "m2"}, {ID: "c3", Kind: "shrink", Op: "A", Target: "m2", Frac: 51}}},
 			{Add: []propChange{{ID: "c4", Kind: "shrink", Op: "B", Target: "m2", Frac: 58}}},
@@ -541,10 +647,22 @@ var propShapes = []propShape{
 		}},
 	},
 	{
+		// The host stops an in-place change on an item that an insertion added, or on the item at the
+		// insertion's slot (the anchor).
 		Name: "no rule ends a stopped change at a pure insertion", Issue: "accountant#198",
-		Match: func(s propScript) bool {
-			all, st := s.kinds()
-			return all["insert"] && !all["summary"] && !st["insert"] && !st["summary"] && !st["remove"]
+		Match: func(s propScript, _ *propFailure) bool {
+			in := s.info()
+			for _, x := range in.stopped {
+				if x.Kind != "shrink" && x.Kind != "relabel" {
+					continue
+				}
+				for _, o := range in.by {
+					if o.Kind == "insert" && (o.Target == x.Target || strings.HasPrefix(x.Target, "i"+o.ID+".")) {
+						return true
+					}
+				}
+			}
+			return false
 		},
 		Repro: propScript{Init: []int{2422, 1853}, Steps: []propStep{
 			{Add: []propChange{{ID: "c1", Kind: "insert", Op: "C", Target: "m1", N: 3, Size: 525}, {ID: "c2", Kind: "shrink", Op: "B", Target: "ic1.1", Frac: 44}}},
@@ -552,18 +670,34 @@ var propShapes = []propShape{
 		}},
 	},
 	{
-		Name: "no rule ends a stopped pure insertion, summary or removal", Issue: "accountant#203",
-		Match: func(s propScript) bool { _, st := s.kinds(); return st["insert"] || st["summary"] || st["remove"] },
+		// The stopped change is the splice itself.
+		Name: "no rule ends a stopped pure insertion, summary or removal", Issue: "accountant#203", AnyDir: true,
+		Match: func(s propScript, f *propFailure) bool {
+			for _, x := range s.info().stopped {
+				if propSplice(x) {
+					return true
+				}
+			}
+			return f.AutoStopped
+		},
 		Repro: propScript{Init: []int{3287, 1968}, Steps: []propStep{
 			{Add: []propChange{{ID: "c1", Kind: "summary", Op: "A", Target: "m0", N: 2, Size: 150}}},
 			{Stop: []string{"c1"}},
 		}},
 	},
 	{
-		Name: "a summary right after a pure insertion ends the insertion", Issue: "accountant#204",
-		Match: func(s propScript) bool {
-			all, st := s.kinds()
-			return all["insert"] && all["summary"] && len(st) == 0
+		// A summary that starts at the insertion's anchor, or at an item the insertion added.
+		Name: "a summary right after a pure insertion ends the insertion", Issue: "accountant#204", AnyDir: true,
+		Match: func(s propScript, _ *propFailure) bool {
+			in := s.info()
+			for _, a := range in.by {
+				for _, b := range in.by {
+					if a.Kind == "insert" && b.Kind == "summary" && (a.Target == b.Target || strings.HasPrefix(b.Target, "i"+a.ID+".")) {
+						return true
+					}
+				}
+			}
+			return false
 		},
 		Repro: propScript{Init: []int{4276, 2750, 1369}, Steps: []propStep{
 			{Add: []propChange{{ID: "c1", Kind: "insert", Op: "B", Target: "m2", N: 3, Size: 922}}},
@@ -571,8 +705,9 @@ var propShapes = []propShape{
 		}},
 	},
 	{
+		// Only by hand: the generator reports every later change again.
 		Name: "a change reported again while a later change of the pipeline is carried", Issue: "accountant#206",
-		Match: func(propScript) bool { return false }, // the generator never builds it: see propScript.Raw
+		Match: func(propScript, *propFailure) bool { return false }, // the generator never builds it: see propScript.Raw
 		Repro: propScript{Raw: true, Init: []int{1000, 1000, 1000, 1000, 1000}, Steps: []propStep{
 			{Add: []propChange{{ID: "c1", Kind: "shrink", Op: "A", Target: "m3", Frac: 50}}},
 			{Add: []propChange{{ID: "c2", Kind: "insert", Op: "B", Target: "m0", N: 1, Size: 500}}},
@@ -581,8 +716,20 @@ var propShapes = []propShape{
 		}},
 	},
 	{
+		// Found by the sweep. It has no Match: the sweep reports it as unknown and fails, until the issue
+		// is fixed. Replace the placeholder with the issue number.
+		Name: "a change on an inserted item ends although the host still applies it", Issue: "new: shrink-on-inserted-item-ends",
+		Match: func(propScript, *propFailure) bool { return false },
+		Repro: propScript{Init: []int{1000, 1000}, Steps: []propStep{
+			{Append: []int{770}, Add: []propChange{{ID: "c5", Kind: "insert", Op: "B", Target: "m2", N: 1, Size: 770}}},
+			{Add: []propChange{{ID: "c6", Kind: "shrink", Op: "C", Target: "ic5.0", Frac: 72}}},
+			{},
+		}},
+	},
+	{
+		// The host stops an in-place change whose item a summary removed (the simulator tells).
 		Name: "a stopped change inside a summarized range stays", Issue: "accountant#205",
-		Match: func(s propScript) bool { all, st := s.kinds(); return all["summary"] && len(st) > 0 },
+		Match: func(s propScript, f *propFailure) bool { return f.UnderSummary },
 		Repro: propScript{Init: []int{1480, 2001, 4295}, Steps: []propStep{
 			{Add: []propChange{{ID: "rl-m2", Kind: "relabel", Op: "headttl", Target: "m2"}}},
 			{Append: []int{2402, 3110}, Stop: []string{"rl-m2"}, Add: []propChange{
@@ -592,13 +739,46 @@ var propShapes = []propShape{
 	},
 }
 
-func propIssue(s propScript) string {
-	for _, k := range propShapes {
-		if k.Match(s) {
-			return k.Issue
+var (
+	propReproKindsOnce sync.Once
+	propReproKinds     map[string]string
+)
+
+// propIssue returns the issues that explain a failing script, or "". The script must have the
+// precondition of each issue. The failure must have the property of the issue's Repro, and its direction
+// must be one the issues show together: "extra" and "missing" together make "both".
+func propIssue(s propScript, f *propFailure) string {
+	propReproKindsOnce.Do(func() {
+		propReproKinds = map[string]string{}
+		for _, k := range propShapes {
+			if r := k.Repro.play(); r != nil {
+				propReproKinds[k.Issue] = r.kind()
+			}
 		}
+	})
+	var issues []string
+	dirs := map[string]bool{}
+	for _, k := range propShapes {
+		if !k.Match(s, f) {
+			continue
+		}
+		rk := propReproKinds[k.Issue]
+		if !k.AnyDir && !strings.HasPrefix(rk, f.Prop+"/") {
+			continue
+		}
+		issues = append(issues, k.Issue)
+		if k.AnyDir {
+			dirs["extra"], dirs["missing"], dirs["both"], dirs["same"] = true, true, true, true
+		}
+		dirs[rk[strings.Index(rk, "/")+1:]] = true
 	}
-	return ""
+	if dirs["extra"] && dirs["missing"] {
+		dirs["both"] = true
+	}
+	if len(issues) == 0 || !dirs[f.Dir] {
+		return ""
+	}
+	return strings.Join(issues, "+")
 }
 
 // The named cases: each runs the smallest script of a shape. A case skips while the shape still fails,
@@ -639,7 +819,7 @@ func TestEndRulesProperty(t *testing.T) {
 		}
 		small := s.shrink(f.sig())
 		sf := small.play()
-		if iss := propIssue(small); iss != "" {
+		if iss := propIssue(small, sf); iss != "" {
 			known[iss]++
 			if verbose {
 				known[iss+" | "+sf.Prop+" "+small.shape()]++
@@ -666,7 +846,7 @@ func TestEndRulesProperty(t *testing.T) {
 		for _, k := range keys {
 			small := firstOfShape[k]
 			f := small.play()
-			t.Errorf("%d sequences: %s [%s] at req %d: %s\n%s%s", shapes[k], f.Prop, small.shape(), f.Req, f.Detail, small, strings.Join(f.Trace, "\n")+"\n")
+			t.Errorf("%d sequences: %s dir=%s [%s] at req %d: %s\n%s%s", shapes[k], f.Prop, f.Dir, small.shape(), f.Req, f.Detail, small, strings.Join(f.Trace, "\n")+"\n")
 		}
 	}
 }
