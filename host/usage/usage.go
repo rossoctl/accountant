@@ -84,7 +84,9 @@ func (t Tiers) Zero() bool {
 //	                 no input_tokens: Anthropic's streaming message_delta carries exactly this on
 //	                 the plain path (output_tokens alone), and the split cache counts on the
 //	                 ?beta=true path, which defers them from message_start without repeating
-//	                 input_tokens.
+//	                 input_tokens. Also fires on completion_tokens with no prompt_tokens: an
+//	                 OpenAI chat dialect stream's trailing usage chunk, which confirms the output
+//	                 count after an earlier event already reported the input side.
 //
 // OpenAI counts cached tokens INSIDE its input total, so fresh is the difference. Anthropic
 // reports the tiers apart. Reading one as the other double-counts the whole transcript.
