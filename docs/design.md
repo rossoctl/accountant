@@ -2331,7 +2331,17 @@ Where a question has test cases, a host that compares them with its own code mar
       messages section, whose positions go through the splices. A host that drops only some of the added
       items leaves the section larger than the client's, and every change there stays. An item that an
       in-place change with spans shaped keeps them too. Another operator that removes items and adds
-      others of exactly the same sizes looks like no change.
+      others of exactly the same sizes looks like no change;
+    - **for a pure insertion in the messages section, the host stopped forwarding it** (accountant#198).
+      The rule above is left out for the messages section, because a second active splice there would move
+      the same boundary and make the section-wide comparison unsound. With the insertion the only active
+      splice in the section, nothing else moves it, and the same comparison as accountant#89 runs: the
+      forwarded section has the client's own item count, and each item has the client's own size, or the
+      size an in-place change gives it. Ending the insertion this way also lets a change on its own
+      inserted item end through the restore-in-place rule above, since that change's position is then the
+      same client index the insertion no longer shifts. The rule ends the insertion only on proof: with
+      another active splice in the section, or a count or size mismatch, it keeps the insertion, and the
+      change on its inserted item too.
 
     **Positions of in-place changes after added content** (accountant#94). In tools or system, the
     position of an in-place change is in its operator's input, so it counts the content that changes
