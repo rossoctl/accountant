@@ -138,7 +138,8 @@ type Operation struct {
 	// report only. With them, a carried change ends by what the forwarded body holds, not by a guess from
 	// sizes and positions (design Q12, "The fingerprint rule"). 0 means not set. Not read for a change
 	// with Spans or a MessageSplice, for a DryRun, or when BeforeHash equals AfterHash (a change of a
-	// cache mark only): those keep the size rules.
+	// cache mark only): those keep the size rules. A change in a chain is found by BeforeHash: any change
+	// in the list whose BeforeHash is this AfterHash (also an ended or an earlier one) is a link.
 	BeforeHash uint64 `json:"beforeHash,omitempty"`
 	AfterHash  uint64 `json:"afterHash,omitempty"`
 

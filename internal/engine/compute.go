@@ -652,6 +652,7 @@ type calcState struct {
 	countedBreak  *CacheEffect // the break that is part of the bill difference, found on the scratch pass
 	baselineBreak bool         // a break in the baseline covers the positions after the read: the client body lost them too
 
+	fwdMarks []bp // the forwarded breakpoints with the TTL the host sent, before a downgrade (hostBreakpoints)
 	fwdItems bool // every position of the forwarded body has PosHash.Item: the fingerprint rule can run
 
 	derivedPingRead *Position // pingRead's cache; derivedPingOK is false when the ping read nothing
@@ -671,6 +672,7 @@ func (r *Request) newCalc(s ThreadState, items []*item, usage Usage) *calcState 
 	c.invalid = c.validate(usage)
 	c.clientBPs = c.client.breakpoints(r.clientBreakpoints)
 	c.fwdBPs = c.fwd.breakpoints(r.breakpoints)
+	c.fwdMarks = c.fwd.breakpoints(r.hostBreakpoints)
 	if c.downgraded() {
 		for _, bps := range [][]bp{c.clientBPs, c.fwdBPs} {
 			for i := range bps {
@@ -776,9 +778,11 @@ func (c *calcState) endSpans(k int, it *item, added bool) {
 		if i, ok := c.client.flat(c.clientSide(k, sp.from)); !ok || c.clientEdited(i) {
 			it.ended = true // the client edited at or before it, or compacted (§4.3)
 		}
-		if c.markFingerprinted(it) && !c.inRemovedRange(sp.from) {
+		if c.markFingerprinted(it) && !c.inRemovedRange(sp.from) && !c.onInsertedSlot(k, sp) {
 			// Decided by the forwarded mark. When a splice may have read the item (inRemovedRange), the
-			// mark proves nothing and the size rules decide, as for the hash rule. A pure insertion
+			// mark proves nothing and the size rules decide, as for the hash rule. The same holds when the item
+			// may be one that a pure insertion added (onInsertedSlot): its slot is the slot of a client item, so the mapped
+			// position may be the wrong item. A pure insertion
 			// does not read the item, so it is no reason to keep the size rules.
 			if fp, ok := c.fwdSide(k, sp.from); ok && c.markHasTTL(fp, it.op.SetsTTL) {
 				it.fpApplied = true
@@ -853,7 +857,7 @@ func (c *calcState) markHasTTL(p Position, ttl string) bool {
 	if !ok {
 		return false
 	}
-	for _, b := range c.fwdBPs {
+	for _, b := range c.fwdMarks {
 		if b.at == fi && b.ttl == ttl {
 			return true
 		}

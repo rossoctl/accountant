@@ -190,6 +190,92 @@ func TestFingerprintSurvivesASnapshot(t *testing.T) {
 	if len(act) != 1 || act[0].BeforeHash != x.BeforeHash || act[0].AfterHash != x.AfterHash {
 		t.Fatalf("restored Active = %+v, want the fingerprint of x", act)
 	}
+	// SetsTTL goes through the same document.
+	rl := relabel1h("rl", 5302, 5313)
+	ts, _ = fpSession(t, false, fpStep{ops: []Operation{rl}, m2: b("c2", 5313), bps: mark2at1h})
+	if data, err = ts.Snapshot(); err != nil {
+		t.Fatal(err)
+	}
+	back = NewTrackers()
+	if err := back.Restore(data); err != nil {
+		t.Fatal(err)
+	}
+	act = back.tracker(ThreadKey("s1", Thread{ID: "main"}), time.Time{}).snapshot().Active
+	if len(act) != 1 || act[0].SetsTTL != "1h" {
+		t.Fatalf("restored Active = %+v, want SetsTTL 1h", act)
+	}
+}
+
+// ---- the TTL rule reads the mark the host sent, not the mark that a downgrade lowered for pricing
+
+// A request that the provider billed at 5m (a 1h ask, a write, no read, no 1h write, the host says 5m) lowers
+// every 1h breakpoint for pricing. The host's mark is still 1h at the item, so the relabel stays.
+func TestRelabelTTLSurvivesADowngradedRequest(t *testing.T) {
+	rl := relabel1h("rl", 5302, 5313)
+	ts := NewTrackers()
+	client := with(msgs(9, 3000), b("m9", 3000))
+	client[2] = b("c2", 5302)
+	fwd := slices.Clone(client)
+	fwd[2] = b("c2", 5313)
+	var res []Result
+	for i, st := range []struct {
+		ops   []Operation
+		facts EntryFacts
+		usage Usage
+	}{
+		{[]Operation{rl}, EntryFacts{TTL: time.Hour, Lifetime: LifetimeExact}, Usage{CacheWrite: 40000, CacheWrite1h: 40000}},
+		{nil, EntryFacts{TTL: 5 * time.Minute, Lifetime: LifetimeExact}, Usage{CacheWrite: 40000}}, // billed at 5m
+	} {
+		res = append(res, req{at: t0.Add(time.Duration(i) * 10 * time.Second), client: mk(nil, ex2Sys, client),
+			clientBPs: bps5(sys(0), msg(9)), ops: st.ops, fwd: mk(nil, ex2Sys, fwd), fwdBPs: mark2at1h, facts: st.facts, usage: st.usage}.run(ts))
+	}
+	noChecks(t, res[1])
+	if got := activeIDs(ts); !slices.Equal(got, []string{"ch:rl"}) {
+		t.Fatalf("downgraded request: Active = %v, want ch:rl", got)
+	}
+}
+
+// The host learns the downgrade after EndRequest and calls LowerTTL. The mark it sent is the same.
+func TestRelabelTTLSurvivesLowerTTL(t *testing.T) {
+	rl := relabel1h("rl", 5302, 5313)
+	ts := NewTrackers()
+	client := with(msgs(9, 3000), b("m9", 3000))
+	client[2] = b("c2", 5302)
+	fwd := slices.Clone(client)
+	fwd[2] = b("c2", 5313)
+	q := req{at: t0, client: mk(nil, ex2Sys, client), clientBPs: bps5(sys(0), msg(9)), ops: []Operation{rl},
+		fwd: mk(nil, ex2Sys, fwd), fwdBPs: mark2at1h, facts: EntryFacts{TTL: time.Hour, Lifetime: LifetimeExact}, usage: Usage{CacheWrite: 40000, CacheWrite1h: 40000}}
+	q.run(ts)
+	q.at, q.ops = t0.Add(10*time.Second), nil
+	r := q.begin(ts)
+	r.LowerTTL(5 * time.Minute)
+	res := r.Compute(Usage{CacheWrite: 40000})
+	noChecks(t, res)
+	if got := activeIDs(ts); !slices.Equal(got, []string{"ch:rl"}) {
+		t.Fatalf("after LowerTTL: Active = %v, want ch:rl", got)
+	}
+}
+
+// A pure insertion puts an item at the slot of a client item. A relabel on the inserted item has the same
+// client slot as the shifted client item, so the mapped position may be the wrong item: the size rules decide.
+func TestRelabelTTLOnAnInsertedItem(t *testing.T) {
+	ins := Operation{ID: "ins", Kind: KindRewrite, Operator: "ins", ChangeID: "ch:ins", At: msg(2), SizeAfter: Size{Bytes: 400},
+		MessageSplice: &MessageSplice{At: 2, Removed: 0, Inserted: 1}}
+	rl := relabel1h("rl", 400, 411) // on the inserted item, at forwarded message 2
+	ts := NewTrackers()
+	client := with(msgs(9, 3000), b("m9", 3000))
+	fwd := slices.Insert(slices.Clone(client), 2, b("ins0", 411))
+	var res []Result
+	for i, ops := range [][]Operation{{ins, rl}, nil, nil} {
+		res = append(res, req{at: t0.Add(time.Duration(i) * 10 * time.Second), client: mk(nil, ex2Sys, client),
+			clientBPs: bps5(sys(0), msg(9)), ops: ops, fwd: mk(nil, ex2Sys, fwd),
+			fwdBPs: []Breakpoint{{Pos: msg(2), TTL: "1h"}, {Pos: msg(10), TTL: "5m"}},
+			facts:  EntryFacts{TTL: time.Hour, Lifetime: LifetimeExact}, usage: Usage{CacheWrite: 40000, CacheWrite1h: 40000}}.run(ts))
+	}
+	noChecks(t, res[2])
+	if got := activeIDs(ts); len(got) != 2 {
+		t.Fatalf("Active = %v, want the insertion and the relabel", got)
+	}
 }
 
 // ---- step 1b: a change of the cache mark names the TTL it sets (Operation.SetsTTL)

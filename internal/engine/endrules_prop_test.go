@@ -134,7 +134,10 @@ type propFailure struct {
 	// AutoStopped says that the simulator stopped a splice by itself: its target was gone, or the summary
 	// no longer shrank what it covered. The host stopped it, as if the script had said so.
 	AutoStopped bool
-	Trace       []string
+	// AutoAtInsert says that, in fingerprint mode, the simulator stopped a relabel by itself (the client's
+	// mark left its item) and that item is the anchor of a pure insertion: accountant#198.
+	AutoAtInsert bool
+	Trace        []string
 }
 
 // sig is the failure the shrinker keeps: the property, its section and the direction.
@@ -187,12 +190,14 @@ func (s propScript) play() *propFailure {
 	var trace []string
 	removed := map[string]bool{} // the keys that a summary removed, in any request
 	autoStopped := false
+	markedInserted := map[string]bool{}
 	var autoRelabel []string // fingerprint mode: the items of the relabels that the host stopped
 	clock := t0
 	var prevWork []propItem
 	prevBP := -1
 	facts := EntryFacts{TTL: time.Hour, Lifetime: LifetimeExact}
 	for ri, st := range s.Steps {
+		autoRelabel = autoRelabel[:0] // for this request only: the #205 skip must not widen over requests
 		for _, n := range st.Append {
 			k := "m" + itoa(len(client))
 			client = append(client, propItem{key: k, hash: k, size: n})
@@ -215,7 +220,8 @@ func (s propScript) play() *propFailure {
 			op Operation
 		}
 		var ops []applied
-		for _, l := range live {
+		for li := 0; li < len(live); li++ {
+			l := live[li]
 			if l.stopped {
 				continue
 			}
@@ -225,7 +231,7 @@ func (s propScript) play() *propFailure {
 			switch c.Kind {
 			case "shrink", "relabel":
 				i := propIndex(work, c.Target)
-				if i < 0 || (s.FP && c.Kind == "relabel" && c.Target != lastKey) {
+				if i < 0 || (s.FP && c.Kind == "relabel" && c.Target != lastKey && !strings.HasPrefix(c.Target, "i")) {
 					// In fingerprint mode the host stops a relabel when the client's mark leaves its item.
 					if i >= 0 {
 						autoRelabel = append(autoRelabel, c.Target) // a stop under a summary is accountant#205
@@ -264,6 +270,13 @@ func (s propScript) play() *propFailure {
 				work = slices.Insert(work, i, ins...)
 				op.At, op.SizeBefore, op.SizeAfter = msg(i), Size{}, Size{Bytes: c.N * c.Size}
 				op.MessageSplice = &MessageSplice{At: i, Removed: 0, Inserted: c.N}
+				if s.FP && !markedInserted[c.ID] && !slices.ContainsFunc(client, func(it propItem) bool { return it.size == c.Size }) {
+					// The host also marks the first item that it inserted, with a relabel after the insertion
+					// in the pipeline (accountant#196 shape: the relabel sits at the slot of a client item). Not when
+					// its size equals a client size: the size test cannot tell them apart (a known limit).
+					markedInserted[c.ID] = true
+					live = append(live, &propLive{spec: propChange{ID: "rl-i" + c.ID, Kind: "relabel", Op: "headttl", Target: "i" + c.ID + ".0"}})
+				}
 				ok = true
 			case "summary", "remove":
 				i := propIndex(work, c.Target)
@@ -316,6 +329,10 @@ func (s propScript) play() *propFailure {
 			for _, a := range ops {
 				if a.l.spec.Kind == "relabel" && a.l.spec.Target == lastKey {
 					fbp[0].TTL = "1h"
+				} else if a.l.spec.Kind == "relabel" {
+					if j := propIndex(work, a.l.spec.Target); j >= 0 && j != fi {
+						fbp = append(fbp, Breakpoint{Pos: msg(j), TTL: "1h"}) // the host marks the inserted item
+					}
 				}
 			}
 		}
@@ -396,15 +413,19 @@ func (s propScript) play() *propFailure {
 			dir = map[[2]bool]string{{true, false}: "extra", {false, true}: "missing", {true, true}: "both"}[[2]bool{extra, missing}]
 		}
 		under := false
+		atInsert := false
 		for _, k := range autoRelabel {
 			under = under || removed[k]
+			for _, o := range s.info().by {
+				atInsert = atInsert || (o.Kind == "insert" && o.Target == k)
+			}
 		}
 		for _, x := range s.info().stopped {
 			under = under || (x.Kind != "insert" && x.Kind != "summary" && x.Kind != "remove" && removed[x.Target])
 		}
 		for _, c := range res.Checks {
 			if c.Check == CheckSum || c.Check == CheckConservation {
-				return &propFailure{Req: ri, Prop: string(c.Check), Detail: c.Detail, Section: string(c.Section), Dir: dir, UnderSummary: under, AutoStopped: autoStopped, Trace: trace}
+				return &propFailure{Req: ri, Prop: string(c.Check), Detail: c.Detail, Section: string(c.Section), Dir: dir, UnderSummary: under, AutoStopped: autoStopped, AutoAtInsert: atInsert, Trace: trace}
 			}
 		}
 		if dir != "same" {
@@ -680,7 +701,10 @@ var propShapes = []propShape{
 		// The host stops an in-place change on an item that an insertion added, or on the item at the
 		// insertion's slot (the anchor).
 		Name: "no rule ends a stopped change at a pure insertion", Issue: "accountant#198",
-		Match: func(s propScript, _ *propFailure) bool {
+		Match: func(s propScript, f *propFailure) bool {
+			if f != nil && f.AutoAtInsert {
+				return true
+			}
 			in := s.info()
 			for _, x := range in.stopped {
 				if x.Kind != "shrink" && x.Kind != "relabel" {
@@ -848,6 +872,7 @@ func TestEndRulesKnownShapesFingerprints(t *testing.T) {
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer slog.SetDefault(prev)
+	fixed := map[string]bool{"accountant#198": true, "accountant#206": true, "accountant#207": true}
 	for _, k := range propShapes {
 		r := k.Repro
 		r.FP = true
@@ -855,6 +880,9 @@ func TestEndRulesKnownShapesFingerprints(t *testing.T) {
 		t.Logf("%s: default fails=%v, fingerprints fail=%v", k.Issue, base != nil, f != nil)
 		if f != nil && base == nil {
 			t.Errorf("%s: passes by default and fails with fingerprints: %s", k.Issue, f.Detail)
+		}
+		if fixed[k.Issue] && f != nil {
+			t.Errorf("%s: fingerprints must fix this shape, and it fails: %s", k.Issue, f.Detail)
 		}
 	}
 }

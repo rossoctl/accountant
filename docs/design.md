@@ -2434,8 +2434,9 @@ Where a question has test cases, a host that compares them with its own code mar
     - **The change applies** when the forwarded item at its mapped position has its `AfterHash`. When the mapped
       position does not have it, the library looks in the whole section: a 64-bit hash found elsewhere is better
       proof than a position that goes through splices.
-    - **A chain applies** when a later change, active or reported, has a `BeforeHash` equal to the `AfterHash` of
-      this change. The chain goes on from the `AfterHash` of that change. The change still applies when any hash of
+    - **A chain applies** when any change in the list (active, reported or ended, also one earlier in pipeline
+      order: with equal hashes the order cannot be told, and it does not matter) has a `BeforeHash` equal to the
+      `AfterHash` of this change. The chain goes on from the `AfterHash` of that change. The change still applies when any hash of
       the chain is in the forwarded body, so the first change stays when a later operator rewrote its output.
     - **Else it ends.** This covers the restore (the item has its `BeforeHash`, the client's own bytes) and a take-over
       by another operator, also when that operator leaves the same size (the size rule cannot see this: it keeps
@@ -2454,8 +2455,13 @@ Where a question has test cases, a host that compares them with its own code mar
     - **It applies** while a forwarded breakpoint with that TTL sits at the item's mapped position.
     - **Else it ends.** This covers a mark that moved to a newer message (accountant#194, #199) and a mark that has
       another TTL. The item keeps its size when the mark moves, so the size rules keep the change. The TTL rule ends it.
-    - **Exception:** when an applied splice that removes items covers the item, the mark proves nothing, and the
-      size rules decide. A pure insertion does not read the item, so it is no exception.
+    - **Exceptions, where the size rules decide:** an applied splice that removes items covers the item, so the mark
+      proves nothing; or the item may be one that a pure insertion added (`onInsertedSlot`, accountant#196), because
+      such an item has the client slot of the client item that it shifted, and the mapped position may be the
+      wrong item.
+    - **A downgrade does not change the mark.** When the provider bills a 1h ask as 5m, the library lowers every
+      breakpoint for pricing (`downgraded`, `LowerTTL`). The TTL rule reads the breakpoints as the host gave them to
+      `EndRequest`, so a live 1h relabel stays.
     - **The client sends the same TTL itself.** The change stays while that mark is at the item. The library cannot
       tell the client's mark from the relabel's, and a host does not report a relabel that is a no-op.
     - **Without `SetsTTL`** the size rules decide, as before. They are exact for a relabel only when the size

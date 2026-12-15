@@ -176,8 +176,12 @@ type Request struct {
 	thread      Thread
 	forwarded   Body
 	breakpoints []Breakpoint
-	facts       EntryFacts
-	start       ThreadState // the thread's state when EndRequest ran; start.Version is the lock
+	// hostBreakpoints are the forwarded breakpoints as the host gave them to EndRequest. A downgrade lowers
+	// breakpoints (LowerTTL, downgraded) for pricing; the TTL rule reads these, because the host's mark is a
+	// fact about the body, and the downgrade is a fact about the bill.
+	hostBreakpoints []Breakpoint
+	facts           EntryFacts
+	start           ThreadState // the thread's state when EndRequest ran; start.Version is the lock
 	// observed holds the ChangeID of each change that was active in observe mode (DryRun) and that a report of this
 	// request replaced: EndRequest stores the report over it, so only this record shows that the earlier request
 	// did not apply the change. Set by EndRequest.
@@ -210,6 +214,7 @@ func (r *Request) EndRequest(thread Thread, forwarded Body, breakpoints []Breakp
 	r.thread = thread
 	r.forwarded = forwarded
 	r.breakpoints = breakpoints
+	r.hostBreakpoints = breakpoints
 	r.facts = facts
 	r.ended = true
 	t := r.trackers.tracker(ThreadKey(r.meta.Session, thread), r.meta.At)
