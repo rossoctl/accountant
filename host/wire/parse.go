@@ -10,6 +10,15 @@
 // cache_control is not a mark; and an escaped cache_control key ("cache_control") is still
 // caught, because gjson decodes it the same as the literal key.
 //
+// Bedrock Converse marks a breakpoint with a cachePoint object ({"cachePoint":{"type":"default",
+// "ttl":"1h"}}) where Anthropic writes cache_control. It is a mark only as an object, with the same
+// TTL rule (1h, else 5m). It sits on a tool or system entry (a standalone entry, or a key on a
+// content entry) or on a content block of any entry; a message itself holds cache_control only. A
+// cachePoint leaves the hash like cache_control and is counted by AllMarksAsk1h. A standalone entry
+// of tools or system is not a position: it leaves the body, and its mark protects the last position
+// before it (nothing, when none comes before). A content block that is only a cachePoint leaves the
+// message's hashed content. The size keeps the bytes of a mark on a position that stays.
+//
 // Format and FormatOf stay with each host: Parse does not need Format to pick which top-level
 // fields it reads (it detects the body's own shape), and a host's own endpoint-to-dialect mapping
 // is a host concept, not a generic one (accountant#157).
@@ -84,17 +93,25 @@ func ParseCounted(raw []byte, count accountant.OpaqueCount) (accountant.Body, []
 	}
 	var tools, system, msgs [][]byte
 	var sizes []int // the wire size of each position, in hash order
-	add := func(dst *[][]byte, v gjson.Result) {
-		*dst = append(*dst, WithoutCacheMarks(raw, v))
+	add := func(dst *[][]byte, v gjson.Result, isMsg bool) {
+		*dst = append(*dst, withoutCacheMarks(raw, v, isMsg))
 		sizes = append(sizes, len(v.Raw))
 	}
-	sec.tools.ForEach(func(_, v gjson.Result) bool { add(&tools, v); return true })
-	if sec.system.IsArray() {
-		sec.system.ForEach(func(_, v gjson.Result) bool { add(&system, v); return true })
-	} else if sec.system.Exists() {
-		add(&system, sec.system)
+	// A standalone cachePoint entry of tools or system is a mark, not content: it is not a position
+	// (see isStandaloneCachePoint).
+	addKept := func(dst *[][]byte, v gjson.Result) bool {
+		if !isStandaloneCachePoint(v) {
+			add(dst, v, false)
+		}
+		return true
 	}
-	sec.messages.ForEach(func(_, v gjson.Result) bool { add(&msgs, v); return true })
+	sec.tools.ForEach(func(_, v gjson.Result) bool { return addKept(&tools, v) })
+	if sec.system.IsArray() {
+		sec.system.ForEach(func(_, v gjson.Result) bool { return addKept(&system, v) })
+	} else if sec.system.Exists() {
+		add(&system, sec.system, false)
+	}
+	sec.messages.ForEach(func(_, v gjson.Result) bool { add(&msgs, v, true); return true })
 
 	built := accountant.NewBodyCounted(tools, system, msgs, count)
 	for i := range built.Pos {
@@ -173,9 +190,11 @@ func (sec sections) responsesSections() sections {
 // lone 5m mark even when it shares a position with a 1h one and the merged Breakpoint says "1h".
 //
 // A mark is what eachMark finds: a cache_control object on a tool, system block or message, or on
-// a content block at any depth (a block inside a tool_result's content), so that this agrees with
-// breakpointsOf and with the marks WithoutCacheMarks strips from the hash. A null cache_control is
-// not a mark.
+// a content block at any depth (a block inside a tool_result's content). It is also what
+// eachCachePoint finds: a Bedrock cachePoint object on a tool or system entry, or on a direct
+// content block of any entry (never on a message itself), with the same 1h rule. This agrees with
+// breakpointsOf and with the marks WithoutCacheMarks strips from the hash. A null cache_control or
+// cachePoint is not a mark.
 //
 // The top-level cache_control (automatic caching) is one more mark: a body whose only mark is a
 // top-level 1h one asks for 1h, and a top-level 5m mark next to 1h block marks makes this false.
@@ -184,7 +203,7 @@ func (sec sections) responsesSections() sections {
 // Completions content blocks for a Claude model behind them. A Chat or Responses body shaped that
 // way still raises marks here, even when a host's own provider classification gives it OpenAI
 // cache facts regardless. No Format parameter is needed to gate this function; it only reads
-// cache_control, whichever wire format carries it.
+// cache_control or cachePoint, whichever wire format carries it.
 func AllMarksAsk1h(raw []byte) bool {
 	if !json.Valid(raw) {
 		return false
@@ -204,9 +223,14 @@ func AllMarksAsk1h(raw []byte) bool {
 	if sec.auto.IsObject() {
 		count(sec.auto)
 	}
-	for _, arr := range []gjson.Result{sec.tools, sec.system, sec.messages} {
+	for i, arr := range []gjson.Result{sec.tools, sec.system, sec.messages} {
 		if arr.IsArray() {
-			arr.ForEach(func(_, el gjson.Result) bool { eachMark(el, count); return true })
+			isMsg := i == 2
+			arr.ForEach(func(_, el gjson.Result) bool {
+				eachMark(el, count)
+				eachCachePoint(el, isMsg, count)
+				return true
+			})
 		}
 	}
 	return total > 0 && total == extended
@@ -223,8 +247,9 @@ func AllMarksAsk1h(raw []byte) bool {
 const maxContentDepth = 8
 
 // mayMarkCacheControl is a cheap, conservative check for whether raw could hold a cache_control
-// key: it is used to skip the ForEach walk in eachMark and FindCacheMark entirely for a value
-// that plainly cannot contain one. It cannot rule a value out from the literal text alone,
+// or a cachePoint key (the walks in eachMark, eachCachePoint, isStandaloneCachePoint and
+// FindCacheMark all gate on it; the \u case covers an escaped spelling of either). It skips the
+// ForEach walk entirely for a value that plainly cannot contain one. It cannot rule a value out from the literal text alone,
 // because gjson decodes JSON escapes when it reads a key (so "cache_control" is still the
 // key "cache_control" to ForEach). Only a \u escape can hide it, though: every other JSON escape
 // (\", \\, \/, \b, \f, \n, \r, \t) decodes to a character that cache_control does not contain, so
@@ -235,10 +260,10 @@ const maxContentDepth = 8
 // holds \n or \" with no mark at all; treating every backslash as suspect would send almost all
 // of it down the slow path.
 func mayMarkCacheControl(raw string) bool {
-	return strings.Contains(raw, "cache_control") || strings.Contains(raw, `\u`)
+	return strings.Contains(raw, "cache_control") || strings.Contains(raw, "cachePoint") || strings.Contains(raw, `\u`)
 }
 
-// eachMark calls fn once for each cache_control mark under v: a cache_control object on v
+// eachMark calls fn once for each cache_control mark under v (cachePoint marks are eachCachePoint's): a cache_control object on v
 // itself, or on a block of a content array at any depth of content nesting (a text block inside
 // a tool_result block's own content), down to maxContentDepth. It walks the same keys
 // FindCacheMark walks, so every mark here also leaves the hash -- but not the reverse: a
@@ -280,7 +305,11 @@ func eachMarkDepth(v gjson.Result, fn func(cc gjson.Result), depth int) {
 
 // WithoutCacheMarks is one position's JSON without its cache_control marks: its own, the ones on
 // its content blocks, and ones nested deeper (a mark inside a tool_result block's own content
-// array). A key named cache_control anywhere else is data, not a mark, and stays (see
+// array). It also removes Bedrock cachePoint marks, but only where eachCachePoint counts one: a
+// cachePoint key on the position itself (not for a message, which Parse passes as such), a
+// cachePoint key on a direct content block, and a content block that is only a cachePoint, which
+// is deleted whole. A cachePoint key elsewhere is data and stays. This exported form treats the
+// position as a tool or system entry. A key named cache_control anywhere else is data, not a mark, and stays (see
 // FindCacheMark). A position with none is returned as it is, byte for byte, so the common case
 // costs no allocation. The fast path's check is mayMarkCacheControl, not a plain literal-text
 // search: a block holding "cache_control":{"ttl":"1h"} has no literal "cache_control"
@@ -288,6 +317,12 @@ func eachMarkDepth(v gjson.Result, fn func(cc gjson.Result), depth int) {
 // a mark. Leaving a block like that in the hash would make adding or moving that metadata look
 // like a prefix change.
 func WithoutCacheMarks(body []byte, v gjson.Result) []byte {
+	return withoutCacheMarks(body, v, false)
+}
+
+// withoutCacheMarks is WithoutCacheMarks for a position of a known kind: isMessage says the
+// position is a message, which holds cache_control only, so a cachePoint key on it is data.
+func withoutCacheMarks(body []byte, v gjson.Result, isMessage bool) []byte {
 	raw := v.Raw
 	zeroCopy := func() []byte {
 		if i := v.Index; i > 0 && i+len(raw) <= len(body) && string(body[i:i+len(raw)]) == raw {
@@ -300,7 +335,7 @@ func WithoutCacheMarks(body []byte, v gjson.Result) []byte {
 	}
 	out := raw
 	for n := 0; n < 64; n++ { // a position has at most a few marks on the wire
-		path := FindCacheMark(gjson.Parse(out), "")
+		path := findCacheMarkDepth(gjson.Parse(out), "", 0, isMessage)
 		if path == "" {
 			break
 		}
@@ -319,17 +354,17 @@ func WithoutCacheMarks(body []byte, v gjson.Result) []byte {
 	return []byte(out)
 }
 
-// FindCacheMark returns the gjson path of the first cache-control mark under v, or "" when there
-// is none. A mark is a cache_control key on v itself or on a block of a content array, at any
+// FindCacheMark returns the gjson path of the first cache-control mark under v (a cachePoint
+// counts where WithoutCacheMarks says it does), or "" when there is none. A mark is a cache_control key on v itself or on a block of a content array, at any
 // depth of content nesting (a tool_result block's own content), down to maxContentDepth. It
 // descends only through "content" arrays, so a cache_control key anywhere else stays in the
 // hash: a tool's input_schema.properties.cache_control parameter, or a tool_use block's input
 // value, is part of what the provider caches, and a change to it must change the hash.
 func FindCacheMark(v gjson.Result, prefix string) string {
-	return findCacheMarkDepth(v, prefix, 0)
+	return findCacheMarkDepth(v, prefix, 0, false)
 }
 
-func findCacheMarkDepth(v gjson.Result, prefix string, depth int) string {
+func findCacheMarkDepth(v gjson.Result, prefix string, depth int, isMessage bool) string {
 	if depth > maxContentDepth || !v.IsObject() || !mayMarkCacheControl(v.Raw) {
 		return ""
 	}
@@ -339,18 +374,27 @@ func findCacheMarkDepth(v gjson.Result, prefix string, depth int) string {
 		}
 		return prefix + "." + k
 	}
+	if depth == 1 && isStandaloneCachePoint(v) {
+		return prefix // a content block that is only a cachePoint: the block leaves the hash
+	}
 	var found string
 	v.ForEach(func(k, c gjson.Result) bool {
 		switch k.String() {
 		case "cache_control":
 			found = join("cache_control")
+		case "cachePoint":
+			// Only where eachCachePoint counts one: on a tool or system entry itself, or on a
+			// direct content block of any entry. Elsewhere the key is data and stays.
+			if c.IsObject() && ((depth == 0 && !isMessage) || depth == 1) {
+				found = join("cachePoint")
+			}
 		case "content":
 			if !c.IsArray() {
 				return true
 			}
 			i := 0
 			c.ForEach(func(_, blk gjson.Result) bool {
-				found = findCacheMarkDepth(blk, join("content."+strconv.Itoa(i)), depth+1)
+				found = findCacheMarkDepth(blk, join("content."+strconv.Itoa(i)), depth+1, isMessage)
 				i++
 				return found == ""
 			})
@@ -360,7 +404,7 @@ func findCacheMarkDepth(v gjson.Result, prefix string, depth int) string {
 	return found
 }
 
-// breakpointsOf lists the cache_control marks of sec, one per position, in the same space as
+// breakpointsOf lists the cache_control and Bedrock cachePoint marks of sec, one per position, in the same space as
 // Parse's Body. A mark on the position itself and a mark on one of its content blocks can both
 // name one position; it is listed once, with the longer TTL (1h over 5m), because the provider
 // keeps the entry for the longest TTL asked for at it. ttl defaults to "5m". A mark on a block
@@ -394,12 +438,25 @@ func breakpointsOf(sec sections) []accountant.Breakpoint {
 		return "5m"
 	}
 	scanSection := func(s accountant.Section, arr gjson.Result) {
-		i := 0
+		k := 0 // the index of the next kept position: a standalone cachePoint entry is not one
 		arr.ForEach(func(_, el gjson.Result) bool {
+			if s != accountant.SectionMessages && isStandaloneCachePoint(el) {
+				// The mark closes the prefix before it: it protects the last kept position. A
+				// mark with nothing before it protects nothing.
+				if k > 0 {
+					eachCachePoint(el, false, func(cp gjson.Result) {
+						add(accountant.Position{Section: s, Index: k - 1}, ttl(cp))
+					})
+				}
+				return true
+			}
 			eachMark(el, func(cc gjson.Result) {
-				add(accountant.Position{Section: s, Index: i}, ttl(cc))
+				add(accountant.Position{Section: s, Index: k}, ttl(cc))
 			})
-			i++
+			eachCachePoint(el, s == accountant.SectionMessages, func(cp gjson.Result) {
+				add(accountant.Position{Section: s, Index: k}, ttl(cp))
+			})
+			k++
 			return true
 		})
 	}
@@ -416,16 +473,73 @@ func breakpointsOf(sec sections) []accountant.Breakpoint {
 	return out
 }
 
+// cachePointOf returns the Bedrock Converse cachePoint object of el ({"cachePoint":{"type":
+// "default","ttl":"1h"}}), or a missing result when el has none or its value is not an object.
+// Like cache_control it is a mark only as an object; "1h" is the only ttl that is not 5m.
+func cachePointOf(el gjson.Result) gjson.Result {
+	if !el.IsObject() || !mayMarkCacheControl(el.Raw) {
+		return gjson.Result{}
+	}
+	if cp := el.Get("cachePoint"); cp.IsObject() {
+		return cp
+	}
+	return gjson.Result{}
+}
+
+// isStandaloneCachePoint reports whether el is an entry of tools or system, or a content block,
+// that holds nothing but a cachePoint object: {"cachePoint":{"type":"default"}}. Such an entry is a
+// mark, not content, so it is not a position and it leaves the hash. It is only a mark when its
+// value is an object, as for cache_control.
+func isStandaloneCachePoint(el gjson.Result) bool {
+	if !el.IsObject() || !cachePointOf(el).Exists() {
+		return false
+	}
+	only := true
+	el.ForEach(func(k, _ gjson.Result) bool {
+		only = k.String() == "cachePoint"
+		return only
+	})
+	return only
+}
+
+// eachCachePoint calls fn once for each Bedrock cachePoint mark that belongs to el: the cachePoint
+// object on el itself (not on a message, which holds cache_control only), and the one on each
+// direct block of el's content array. It is the one walk breakpointsOf and AllMarksAsk1h share.
+func eachCachePoint(el gjson.Result, isMessage bool, fn func(cp gjson.Result)) {
+	if !el.IsObject() || !mayMarkCacheControl(el.Raw) {
+		return
+	}
+	if !isMessage {
+		if cp := cachePointOf(el); cp.Exists() {
+			fn(cp)
+		}
+	}
+	if content := el.Get("content"); content.IsArray() {
+		content.ForEach(func(_, blk gjson.Result) bool {
+			if cp := cachePointOf(blk); cp.Exists() {
+				fn(cp)
+			}
+			return true
+		})
+	}
+}
+
 // lastPosition is the last position of the body Parse builds from sec: the last message, else
 // the last system position, else the last tool. ok is false when the body has no positions.
 func lastPosition(sec sections) (accountant.Position, bool) {
 	count := func(v gjson.Result) int {
+		n := 0
 		if v.IsArray() {
-			return len(v.Array())
+			v.ForEach(func(_, el gjson.Result) bool {
+				if !isStandaloneCachePoint(el) {
+					n++
+				}
+				return true
+			})
 		}
-		return 0
+		return n
 	}
-	if n := count(sec.messages); n > 0 {
+	if n := len(sec.messages.Array()); sec.messages.IsArray() && n > 0 {
 		return accountant.Position{Section: accountant.SectionMessages, Index: n - 1}, true
 	}
 	n := count(sec.system)

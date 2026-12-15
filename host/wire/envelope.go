@@ -20,6 +20,10 @@ import (
 // went upstream. A reporter that diffs the bodies cannot miss a rewrite that forgot to report
 // itself, which is why it is one function here and not a report at each change site.
 //
+// A cachePoint (Bedrock) key on a tool or system entry is relabelled and booked like cache_control.
+// A standalone cachePoint entry is no position, so its relabel books nothing: the 1h premium for
+// that relabel is not booked (a known limit).
+//
 // The forms are the shared cases' (accountant test/cases):
 //   - a declaration the forwarded body added is a rewrite at its forwarded index, SizeBefore 0;
 //   - declarations it removed are one rewrite with a span for each, at the client indexes,
@@ -69,7 +73,7 @@ func EnvelopeOps(client, forwarded []byte, operatorPrefix, changeNS string, owne
 		return nil
 	}
 	n := naming{operatorPrefix: operatorPrefix, changeNS: changeNS, owner: owner}
-	ops := n.toolsOps(secCl.tools.Array(), secFw.tools.Array())
+	ops := n.toolsOps(keptEntries(secCl.tools), keptEntries(secFw.tools))
 	ops = append(ops, n.systemOps(systemBlocks(secCl), systemBlocks(secFw))...)
 	return append(ops, n.rootTTLOps(secCl, client, forwarded)...)
 }
@@ -101,11 +105,12 @@ func (n naming) rootTTLOps(sec sections, client, forwarded []byte) []accountant.
 	}
 	var at accountant.Position
 	var raw string
+	tools := keptEntries(sec.tools)
 	switch sys := systemBlocks(sec); {
 	case len(sys) > 0:
 		at, raw = accountant.Position{Section: accountant.SectionSystem}, sys[0]
-	case len(sec.tools.Array()) > 0:
-		at, raw = accountant.Position{Section: accountant.SectionTools}, sec.tools.Array()[0].Raw
+	case len(tools) > 0:
+		at, raw = accountant.Position{Section: accountant.SectionTools}, tools[0].Raw
 	case len(sec.messages.Array()) > 0:
 		at, raw = accountant.Position{Section: accountant.SectionMessages}, sec.messages.Array()[0].Raw
 	default:
@@ -208,7 +213,7 @@ func (n naming) systemOps(cl, fw []string) []accountant.Operation {
 		pos := accountant.Position{Section: accountant.SectionSystem, Index: i}
 		switch {
 		case cl[i] == fw[i]:
-		case headTTLRelabelled(cl[i], fw[i]):
+		case relabelKey(cl[i], fw[i]) != "":
 			// The engine finds the head by the prefix "headttl:" (design §4.4); the block index goes
 			// right after it, so two blocks with the same text keep two ChangeIDs. The system block
 			// count never changes (see the func comment), so the index is stable across requests.
@@ -223,14 +228,29 @@ func (n naming) systemOps(cl, fw []string) []accountant.Operation {
 	return ops
 }
 
+// keptEntries is the elements of a tools or system array that Parse keeps as positions: it skips a
+// standalone cachePoint entry (isStandaloneCachePoint), which is a mark and not content.
+func keptEntries(arr gjson.Result) []gjson.Result {
+	var out []gjson.Result
+	arr.ForEach(func(_, v gjson.Result) bool {
+		if !isStandaloneCachePoint(v) {
+			out = append(out, v)
+		}
+		return true
+	})
+	return out
+}
+
 // systemBlocks is the system section as accountant.NewBody hashes it: a string system prompt is one
-// block. On the Responses wire instructions stand in for system, as scan already folds them.
+// block, and a standalone cachePoint entry of an array is no block (Parse drops it). On the Responses wire instructions stand in for system, as scan already folds them.
 func systemBlocks(sec sections) []string {
 	s := sec.system
 	switch {
 	case s.IsArray():
 		var out []string
-		s.ForEach(func(_, v gjson.Result) bool { out = append(out, v.Raw); return true })
+		for _, v := range keptEntries(s) {
+			out = append(out, v.Raw)
+		}
 		return out
 	case s.Exists():
 		return []string{s.Raw}
@@ -268,10 +288,11 @@ func toolDeclName(t gjson.Result) string {
 // a mark where the client had none, headTTLRelabelled is false for it, the relabel is absorbed into
 // the split or the rewrite, and the engine never books the 1h premium. Change both together.
 func withHeadTTL(client, forwarded string) string {
-	if !headTTLRelabelled(client, forwarded) {
+	if relabelKey(client, forwarded) == "" {
 		return client
 	}
-	out, err := sjson.Set(client, "cache_control.ttl", "1h")
+	key := relabelKey(client, forwarded)
+	out, err := sjson.Set(client, key+".ttl", "1h")
 	if err != nil {
 		return client
 	}
@@ -283,20 +304,41 @@ func withHeadTTL(client, forwarded string) string {
 // when the forwarded declaration carries no relabel. When relabelling the client's declaration
 // gives the forwarded one exactly, mid is the client's, and the change is the relabel alone.
 func withoutHeadTTL(client, forwarded string) (mid string, ok bool) {
-	if !headTTLRelabelled(client, forwarded) {
+	key := relabelKey(client, forwarded)
+	if key == "" {
 		return "", false
 	}
 	if withHeadTTL(client, forwarded) == forwarded {
 		return client, true
 	}
-	mid, err := sjson.Delete(forwarded, "cache_control.ttl")
+	mid, err := sjson.Delete(forwarded, key+".ttl")
 	if err != nil {
 		return "", false
 	}
 	return mid, true
 }
 
-// headTTLRelabelled is true when the forwarded mark asks for 1h and the client's did not.
+// relabelKey names the key of an element's own mark that a host relabelled to 1h: "cache_control",
+// or Bedrock's "cachePoint" in its key form (a key on the tool or system entry itself). It is ""
+// when the element has no relabel. The client's mark must be an object that did not ask for 1h,
+// and the forwarded one must ask for 1h at the same key.
+//
+// Known limit: a STANDALONE cachePoint entry ({"cachePoint":{...}} alone in tools or system) is no
+// position (Parse drops it), so its bytes belong to no position and a relabel of it books no
+// operation. The 1h premium for such a relabel is not booked.
+func relabelKey(client, forwarded string) string {
+	if headTTLRelabelled(client, forwarded) {
+		return "cache_control"
+	}
+	cp := gjson.Get(client, "cachePoint")
+	if cp.IsObject() && cp.Get("ttl").String() != "1h" && gjson.Get(forwarded, "cachePoint.ttl").String() == "1h" {
+		return "cachePoint"
+	}
+	return ""
+}
+
+// headTTLRelabelled is true when the forwarded cache_control asks for 1h and the client's did not.
+// It is the check for the top-level mark (rootTTLOps); an element also goes through relabelKey.
 func headTTLRelabelled(client, forwarded string) bool {
 	cc := gjson.Get(client, "cache_control")
 	return cc.IsObject() && cc.Get("ttl").String() != "1h" && gjson.Get(forwarded, "cache_control.ttl").String() == "1h"
