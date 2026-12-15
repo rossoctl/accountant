@@ -311,10 +311,8 @@ func (s propScript) play() *propFailure {
 						break
 					}
 				}
-				if c.Kind == "summary" {
-					for _, it := range work[i : i+c.N] {
-						removed[it.key] = true
-					}
+				for _, it := range work[i : i+c.N] {
+					removed[it.key] = true // a removal reads its range too (accountant#205, accountant#149 once hid this)
 				}
 				if s.FPSplice {
 					op.RemovedHashes, op.InsertedHashes = propHashes(work[i:i+c.N]), propHashes(ins)
@@ -750,13 +748,14 @@ var propShapes = []propShape{
 		}},
 	},
 	{
-		// A summary that starts at the insertion's anchor, or at an item the insertion added.
+		// A summary or a removal that starts at the anchor of an insertion or a removal, or at an item the insertion added.
 		Name: "a summary right after a pure insertion ends the insertion", Issue: "accountant#204", AnyDir: true,
 		Match: func(s propScript, _ *propFailure) bool {
 			in := s.info()
 			for _, a := range in.by {
 				for _, b := range in.by {
-					if a.Kind == "insert" && b.Kind == "summary" && (a.Target == b.Target || strings.HasPrefix(b.Target, "i"+a.ID+".")) {
+					if (a.Kind == "insert" || a.Kind == "remove") && (b.Kind == "summary" || b.Kind == "remove") && a.ID != b.ID &&
+						(a.Target == b.Target || strings.HasPrefix(b.Target, "i"+a.ID+".") || a.Kind == "remove") {
 						return true
 					}
 				}
