@@ -2,7 +2,7 @@
  "change-on-inserted-item": {
   "Results": [
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "o-c1",
@@ -43,7 +43,7 @@
     "MessageTokens": 3000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "o-c1",
@@ -116,7 +116,7 @@
     "MessageTokens": 3000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "active:c1",
@@ -189,7 +189,7 @@
     "MessageTokens": 3000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "active:c1",
@@ -311,7 +311,7 @@
  "insertion-carried-then-stopped": {
   "Results": [
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "o-c1",
@@ -352,7 +352,7 @@
     "MessageTokens": 3000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "active:c1",
@@ -408,7 +408,7 @@
     "MessageTokens": 3000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": null,
     "CacheEffects": [
      {
@@ -450,7 +450,7 @@
  "insertion-then-summary": {
   "Results": [
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "o-c1",
@@ -491,7 +491,7 @@
     "MessageTokens": 3000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "o-c2",
@@ -587,7 +587,7 @@
     "MessageTokens": 3000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "active:c2",
@@ -691,7 +691,7 @@
  "relabel-stopped-in-summary": {
   "Results": [
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "o-rl1",
@@ -732,7 +732,7 @@
     "MessageTokens": 4000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "o-c2",
@@ -788,7 +788,7 @@
     "MessageTokens": 4000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "active:c2",
@@ -851,7 +851,7 @@
  "removal-middle-carried": {
   "Results": [
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "o-c1",
@@ -892,7 +892,7 @@
     "MessageTokens": 4000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "active:c1",
@@ -948,7 +948,7 @@
     "MessageTokens": 4000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "active:c1",
@@ -1052,7 +1052,7 @@
  "shrink-then-summary": {
   "Results": [
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "o-c1",
@@ -1093,7 +1093,7 @@
     "MessageTokens": 4000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "o-c1",
@@ -1166,7 +1166,7 @@
     "MessageTokens": 4000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "active:c1",
@@ -1247,7 +1247,7 @@
  "summary-carried-then-stopped": {
   "Results": [
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "o-c1",
@@ -1288,7 +1288,7 @@
     "MessageTokens": 4000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "active:c1",
@@ -1344,7 +1344,7 @@
     "MessageTokens": 4000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "active:c1",
@@ -1448,7 +1448,7 @@
  "summary-of-summary": {
   "Results": [
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "o-ca",
@@ -1489,7 +1489,7 @@
     "MessageTokens": 4000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "o-cb",
@@ -1562,7 +1562,7 @@
     "MessageTokens": 4000
    },
    {
-    "Version": 2,
+    "Version": 3,
     "Ops": [
      {
       "OpID": "active:ca",
