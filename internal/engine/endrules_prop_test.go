@@ -187,6 +187,7 @@ func (s propScript) play() *propFailure {
 	var trace []string
 	removed := map[string]bool{} // the keys that a summary removed, in any request
 	autoStopped := false
+	var autoRelabel []string // fingerprint mode: the items of the relabels that the host stopped
 	clock := t0
 	var prevWork []propItem
 	prevBP := -1
@@ -206,6 +207,7 @@ func (s propScript) play() *propFailure {
 		for _, c := range st.Add {
 			live = append(live, &propLive{spec: c})
 		}
+		lastKey := client[len(client)-1].key
 		// the pipeline
 		work := slices.Clone(client)
 		type applied struct {
@@ -223,7 +225,11 @@ func (s propScript) play() *propFailure {
 			switch c.Kind {
 			case "shrink", "relabel":
 				i := propIndex(work, c.Target)
-				if i < 0 {
+				if i < 0 || (s.FP && c.Kind == "relabel" && c.Target != lastKey) {
+					// In fingerprint mode the host stops a relabel when the client's mark leaves its item.
+					if i >= 0 {
+						autoRelabel = append(autoRelabel, c.Target) // a stop under a summary is accountant#205
+					}
 					break
 				}
 				before := work[i].size
@@ -240,6 +246,9 @@ func (s propScript) play() *propFailure {
 				op.At, op.SizeBefore, op.SizeAfter = msg(i), Size{Bytes: before}, Size{Bytes: after}
 				if s.FP {
 					op.BeforeHash, op.AfterHash = hashBefore, ItemHash([]byte(work[i].hash)) // a relabel: equal hashes
+					if c.Kind == "relabel" {
+						op.SetsTTL = "1h"
+					}
 				}
 				ok = true
 			case "insert":
@@ -291,15 +300,25 @@ func (s propScript) play() *propFailure {
 			ops = append(ops, applied{l, op})
 		}
 		// the client body and the request
-		lastKey := client[len(client)-1].key
 		cbody := propWired(client)
 		cbp := []Breakpoint{{Pos: msg(len(client) - 1), TTL: "1h"}}
+		if s.FP {
+			cbp[0].TTL = "5m" // the relabel is what sets the 1-hour mark
+		}
 		fbody := propWired(work)
 		fi := propIndex(work, lastKey)
 		if fi < 0 {
 			fi = len(work) - 1
 		}
 		fbp := []Breakpoint{{Pos: msg(fi), TTL: "1h"}}
+		if s.FP {
+			fbp[0].TTL = "5m"
+			for _, a := range ops {
+				if a.l.spec.Kind == "relabel" && a.l.spec.Target == lastKey {
+					fbp[0].TTL = "1h"
+				}
+			}
+		}
 		if st.Hot {
 			clock = clock.Add(30 * time.Second)
 		} else {
@@ -377,6 +396,9 @@ func (s propScript) play() *propFailure {
 			dir = map[[2]bool]string{{true, false}: "extra", {false, true}: "missing", {true, true}: "both"}[[2]bool{extra, missing}]
 		}
 		under := false
+		for _, k := range autoRelabel {
+			under = under || removed[k]
+		}
 		for _, x := range s.info().stopped {
 			under = under || (x.Kind != "insert" && x.Kind != "summary" && x.Kind != "remove" && removed[x.Target])
 		}

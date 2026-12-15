@@ -776,6 +776,17 @@ func (c *calcState) endSpans(k int, it *item, added bool) {
 		if i, ok := c.client.flat(c.clientSide(k, sp.from)); !ok || c.clientEdited(i) {
 			it.ended = true // the client edited at or before it, or compacted (§4.3)
 		}
+		if c.markFingerprinted(it) && !c.inRemovedRange(sp.from) {
+			// Decided by the forwarded mark. When a splice may have read the item (inRemovedRange), the
+			// mark proves nothing and the size rules decide, as for the hash rule. A pure insertion
+			// does not read the item, so it is no reason to keep the size rules.
+			if fp, ok := c.fwdSide(k, sp.from); ok && c.markHasTTL(fp, it.op.SetsTTL) {
+				it.fpApplied = true
+			} else {
+				it.ended = true // the mark moved, or its TTL is not the one the change sets
+			}
+			continue
+		}
 		if c.fingerprinted(it) {
 			if c.fingerprintApplies(k, it, sp) {
 				it.fpApplied = true // proof that it applies: no size rule ends it
@@ -809,6 +820,45 @@ func (c *calcState) fingerprinted(it *item) bool {
 	return c.fwdItems && it.active && op.Kind == KindRewrite && !op.DryRun && op.MessageSplice == nil && len(op.Spans) == 0 &&
 		op.BeforeHash != 0 && op.AfterHash != 0 && op.BeforeHash != op.AfterHash &&
 		len(it.spans) == 1 && it.spans[0].before.Bytes > 0
+}
+
+// markFingerprinted says whether the TTL rule decides item it: a change of the cache mark only (no spans, no
+// splice, not a DryRun, hashes equal or not set) that names the TTL it sets (Operation.SetsTTL).
+func (c *calcState) markFingerprinted(it *item) bool {
+	op := it.op
+	return it.active && op.Kind == KindRewrite && !op.DryRun && op.MessageSplice == nil && len(op.Spans) == 0 &&
+		op.SetsTTL != "" && op.BeforeHash == op.AfterHash && len(it.spans) == 1
+}
+
+// inRemovedRange says whether an applied splice removed the client position p (a summary or a removal): the
+// item is then inside what the splice read, and a change of its mark is inside the splice's output.
+func (c *calcState) inRemovedRange(p Position) bool {
+	for _, j := range c.splicers {
+		it := c.items[j]
+		if it.ended || it.bad != "" || it.op.DryRun {
+			continue
+		}
+		var ok bool
+		if p, ok = apply(p, it.op.MessageSplice, false); !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// markHasTTL says whether a forwarded breakpoint with TTL ttl sits at position p. A client that sends the
+// same TTL on its own keeps the change: the library cannot tell the two apart.
+func (c *calcState) markHasTTL(p Position, ttl string) bool {
+	fi, ok := c.fwd.flat(p)
+	if !ok {
+		return false
+	}
+	for _, b := range c.fwdBPs {
+		if b.at == fi && b.ttl == ttl {
+			return true
+		}
+	}
+	return false
 }
 
 // fingerprintApplies says whether the forwarded body still holds the output of the in-place change k. The

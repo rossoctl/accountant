@@ -141,6 +141,13 @@ type Operation struct {
 	// cache mark only): those keep the size rules.
 	BeforeHash uint64 `json:"beforeHash,omitempty"`
 	AfterHash  uint64 `json:"afterHash,omitempty"`
+
+	// SetsTTL is the optional cache TTL ("5m" or "1h", as Breakpoint.TTL) that the change sets on the
+	// breakpoint of its item. It is for a change of the cache mark only (a relabel): the hashes are equal
+	// or not set. With it, the change applies while a forwarded breakpoint with this TTL sits at the item's
+	// mapped position, and it ends otherwise (design Q12, "The fingerprint rule"). Without it, the size
+	// rules decide.
+	SetsTTL string `json:"setsTTL,omitempty"`
 }
 
 // Position is a place in the prompt. The provider hashes tools, then system, then messages.

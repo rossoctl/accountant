@@ -161,6 +161,8 @@ type Operation struct {
     // optional fingerprint of an in-place change of one whole item (Q12, "The fingerprint rule"):
     // ItemHash of the item before the change and after it. Both or neither. 0 = not set.
     BeforeHash, AfterHash uint64
+    // the cache TTL ("5m" | "1h") that a change of the cache mark sets on its item's breakpoint. "" = not set.
+    SetsTTL string
 }
 
 type Position struct {
@@ -2444,14 +2446,22 @@ Where a question has test cases, a host that compares them with its own code mar
       proves nothing, and the size rules above decide, as before. A pure insertion alone consumes nothing, so a
       change next to it ends by its hash.
 
-    **A change of the cache mark only keeps the size rules.** A relabel (for example a mark moved to 1 hour) edits no
-    bytes that the hash covers, so its `BeforeHash` equals its `AfterHash`. The hash is the same before and after,
-    and "the `AfterHash` is in the forwarded body" is true when the host stopped the relabel too. A rule that
-    reads it as applied would never end. The rule does not run for such a change (equal hashes). The other choice,
-    to read the forwarded breakpoints, was not taken: the operation does not say which TTL it set, so the
-    library cannot tell the relabel from a mark that the client or another operator put there. The size rule is
-    exact for a relabel: the mark's bytes are in the item size (`Parse` keeps them in the size and leaves them out
-    of the hash), and the relabel has one size after. A later step can add a `TTL` to the operation.
+    **A change of the cache mark only: the TTL rule (step 1b).** A relabel (for example a mark moved to 1 hour)
+    edits no bytes that the hash covers, so its `BeforeHash` equals its `AfterHash` (or both are unset). The hash is
+    the same before and after, and "the `AfterHash` is in the forwarded body" is true when the host stopped the
+    relabel too. So the hash rule does not run for it. The host names the TTL that the change sets in
+    `Operation.SetsTTL` (a `Breakpoint.TTL` value, "5m" or "1h"). Then:
+    - **It applies** while a forwarded breakpoint with that TTL sits at the item's mapped position.
+    - **Else it ends.** This covers a mark that moved to a newer message (accountant#194, #199) and a mark that has
+      another TTL. The item keeps its size when the mark moves, so the size rules keep the change. The TTL rule ends it.
+    - **Exception:** when an applied splice that removes items covers the item, the mark proves nothing, and the
+      size rules decide. A pure insertion does not read the item, so it is no exception.
+    - **The client sends the same TTL itself.** The change stays while that mark is at the item. The library cannot
+      tell the client's mark from the relabel's, and a host does not report a relabel that is a no-op.
+    - **Without `SetsTTL`** the size rules decide, as before. They are exact for a relabel only when the size
+      changes: `Parse` keeps the mark bytes in the size and leaves them out of the hash.
+    - A relabel next to a hash chain on the same item: the two rules do not meet. The relabel's hashes are equal, so it is
+      no link of the chain, and each change ends by its own proof.
 
     **A splice change keeps the size rules (step 2).** A summary, a removal or an insertion changes a run of items,
     so there is no one item to hash. A fingerprint of the run (the hashes of the inserted items, in order) is a

@@ -23,6 +23,11 @@ func fpOp(id string, from, to blk) Operation {
 type fpStep struct {
 	ops []Operation
 	m2  blk
+	bps []Breakpoint // the forwarded breakpoints: nil keeps the client's
+	cli []Breakpoint // the client's breakpoints: nil is bps5(sys(0), msg(9))
+	// unmarked is the block of message 2 without its cache mark. The test blocks have the mark in their size,
+	// and a real host hashes the item without it, so this sets the item hash from the block that has no mark.
+	unmarked *blk
 }
 
 // fpSession plays the steps over a client body whose message 2 is the block c2 (5302 bytes). With
@@ -37,13 +42,20 @@ func fpSession(t *testing.T, noItems bool, steps ...fpStep) (*Trackers, []Result
 		fwd := slices.Clone(client)
 		fwd[2] = st.m2
 		fb := mk(nil, ex2Sys, fwd)
+		if st.unmarked != nil {
+			fb.Pos[fb.Start[2]+2].Item = fpHash(*st.unmarked)
+		}
 		if noItems {
 			for j := range fb.Pos {
 				fb.Pos[j].Item = 0
 			}
 		}
+		cbps := st.cli
+		if cbps == nil {
+			cbps = bps5(sys(0), msg(9))
+		}
 		out = append(out, req{at: t0.Add(time.Duration(i) * 10 * time.Second), client: mk(nil, ex2Sys, client),
-			clientBPs: bps5(sys(0), msg(9)), ops: st.ops, fwd: fb, facts: exact5m, usage: Usage{CacheWrite: 40000}}.run(ts))
+			clientBPs: cbps, ops: st.ops, fwd: fb, fwdBPs: st.bps, facts: EntryFacts{TTL: time.Hour, Lifetime: LifetimeExact}, usage: Usage{CacheWrite: 40000, CacheWrite1h: 40000}}.run(ts))
 	}
 	return ts, out
 }
@@ -65,7 +77,7 @@ func TestItemHashIsTheHashOfTheItemAlone(t *testing.T) {
 // A carried change stays while the forwarded item has its AfterHash.
 func TestFingerprintStillApplied(t *testing.T) {
 	x := fpOp("x", b("c2", 5302), b("f2x", 5148))
-	ts, res := fpSession(t, false, fpStep{[]Operation{x}, b("f2x", 5148)}, fpStep{nil, b("f2x", 5148)}, fpStep{nil, b("f2x", 5148)})
+	ts, res := fpSession(t, false, fpStep{ops: []Operation{x}, m2: b("f2x", 5148)}, fpStep{ops: nil, m2: b("f2x", 5148)}, fpStep{ops: nil, m2: b("f2x", 5148)})
 	noChecks(t, res[2])
 	if got := activeIDs(ts); !slices.Equal(got, []string{"ch:x"}) {
 		t.Fatalf("Active = %v, want ch:x", got)
@@ -75,7 +87,7 @@ func TestFingerprintStillApplied(t *testing.T) {
 // The client's own item is back: the host stopped the change.
 func TestFingerprintRestoreEnds(t *testing.T) {
 	x := fpOp("x", b("c2", 5302), b("f2x", 5148))
-	ts, res := fpSession(t, false, fpStep{[]Operation{x}, b("f2x", 5148)}, fpStep{nil, b("c2", 5302)})
+	ts, res := fpSession(t, false, fpStep{ops: []Operation{x}, m2: b("f2x", 5148)}, fpStep{ops: nil, m2: b("c2", 5302)})
 	noChecks(t, res[1])
 	if got := activeIDs(ts); len(got) != 0 {
 		t.Fatalf("Active = %v, want none", got)
@@ -88,7 +100,7 @@ func TestFingerprintRestoreEnds(t *testing.T) {
 func TestFingerprintEndsOnASizeCoincidence(t *testing.T) {
 	x := fpOp("x", b("c2", 5302), b("f2x", 5148))
 	z := rewrite("z", "op.z", "ch:z", msg(2), 5302, 5148) // another operator, the same size
-	steps := []fpStep{{[]Operation{x}, b("f2x", 5148)}, {[]Operation{z}, b("zzz", 5148)}}
+	steps := []fpStep{{ops: []Operation{x}, m2: b("f2x", 5148)}, {ops: []Operation{z}, m2: b("zzz", 5148)}}
 	ts, res := fpSession(t, false, steps...)
 	noChecks(t, res[1])
 	if got := activeIDs(ts); !slices.Equal(got, []string{"ch:z"}) {
@@ -107,19 +119,19 @@ func TestFingerprintEndsOnASizeCoincidence(t *testing.T) {
 func TestFingerprintChain(t *testing.T) {
 	x := fpOp("x", b("c2", 5302), b("f2x", 5148))
 	y := fpOp("y", b("f2x", 5148), b("f2y", 299))
-	ts, res := fpSession(t, false, fpStep{[]Operation{x}, b("f2x", 5148)}, fpStep{[]Operation{y}, b("f2y", 299)}, fpStep{nil, b("f2y", 299)})
+	ts, res := fpSession(t, false, fpStep{ops: []Operation{x}, m2: b("f2x", 5148)}, fpStep{ops: []Operation{y}, m2: b("f2y", 299)}, fpStep{ops: nil, m2: b("f2y", 299)})
 	noChecks(t, res[2])
 	if got := activeIDs(ts); len(got) != 2 {
 		t.Fatalf("chain forwarded: Active = %v, want x and y", got)
 	}
 	// The host stops y: the item is x's output again. x stays, y ends.
-	ts, res = fpSession(t, false, fpStep{[]Operation{x}, b("f2x", 5148)}, fpStep{[]Operation{y}, b("f2y", 299)}, fpStep{nil, b("f2x", 5148)})
+	ts, res = fpSession(t, false, fpStep{ops: []Operation{x}, m2: b("f2x", 5148)}, fpStep{ops: []Operation{y}, m2: b("f2y", 299)}, fpStep{ops: nil, m2: b("f2x", 5148)})
 	noChecks(t, res[2])
 	if got := activeIDs(ts); !slices.Equal(got, []string{"ch:x"}) {
 		t.Fatalf("y stopped: Active = %v, want only ch:x", got)
 	}
 	// The host stops both: the client's item is back.
-	ts, _ = fpSession(t, false, fpStep{[]Operation{x}, b("f2x", 5148)}, fpStep{[]Operation{y}, b("f2y", 299)}, fpStep{nil, b("c2", 5302)})
+	ts, _ = fpSession(t, false, fpStep{ops: []Operation{x}, m2: b("f2x", 5148)}, fpStep{ops: []Operation{y}, m2: b("f2y", 299)}, fpStep{ops: nil, m2: b("c2", 5302)})
 	if got := activeIDs(ts); len(got) != 0 {
 		t.Fatalf("both stopped: Active = %v, want none", got)
 	}
@@ -141,7 +153,7 @@ func TestFingerprintRelabelKeepsTheSizeRules(t *testing.T) {
 
 func activeAfter(t *testing.T, op Operation, first, second blk) []string {
 	t.Helper()
-	ts, _ := fpSession(t, false, fpStep{[]Operation{op}, first}, fpStep{nil, second})
+	ts, _ := fpSession(t, false, fpStep{ops: []Operation{op}, m2: first}, fpStep{m2: second})
 	return activeIDs(ts)
 }
 
@@ -150,13 +162,13 @@ func TestFingerprintOffKeepsTheSizeRules(t *testing.T) {
 	x := fpOp("x", b("c2", 5302), b("f2x", 5148))
 	// A forwarded body with no Item: the coincidence is not seen, the change stays.
 	z := rewrite("z", "op.z", "ch:z", msg(2), 5302, 5148)
-	ts, _ := fpSession(t, true, fpStep{[]Operation{x}, b("f2x", 5148)}, fpStep{[]Operation{z}, b("zzz", 5148)})
+	ts, _ := fpSession(t, true, fpStep{ops: []Operation{x}, m2: b("f2x", 5148)}, fpStep{ops: []Operation{z}, m2: b("zzz", 5148)})
 	if got := activeIDs(ts); !slices.Contains(got, "ch:x") {
 		t.Fatalf("no Item on the forwarded body: Active = %v, want ch:x kept", got)
 	}
 	// One hash only: not a fingerprint.
 	x.BeforeHash = 0
-	ts, _ = fpSession(t, false, fpStep{[]Operation{x}, b("f2x", 5148)}, fpStep{[]Operation{z}, b("zzz", 5148)})
+	ts, _ = fpSession(t, false, fpStep{ops: []Operation{x}, m2: b("f2x", 5148)}, fpStep{ops: []Operation{z}, m2: b("zzz", 5148)})
 	if got := activeIDs(ts); !slices.Contains(got, "ch:x") {
 		t.Fatalf("one hash only: Active = %v, want ch:x kept", got)
 	}
@@ -165,7 +177,7 @@ func TestFingerprintOffKeepsTheSizeRules(t *testing.T) {
 // A snapshot keeps the fingerprint of an active change and the Item of the saved bodies.
 func TestFingerprintSurvivesASnapshot(t *testing.T) {
 	x := fpOp("x", b("c2", 5302), b("f2x", 5148))
-	ts, _ := fpSession(t, false, fpStep{[]Operation{x}, b("f2x", 5148)})
+	ts, _ := fpSession(t, false, fpStep{ops: []Operation{x}, m2: b("f2x", 5148)})
 	data, err := ts.Snapshot()
 	if err != nil {
 		t.Fatal(err)
@@ -177,5 +189,99 @@ func TestFingerprintSurvivesASnapshot(t *testing.T) {
 	act := back.tracker(ThreadKey("s1", Thread{ID: "main"}), time.Time{}).snapshot().Active
 	if len(act) != 1 || act[0].BeforeHash != x.BeforeHash || act[0].AfterHash != x.AfterHash {
 		t.Fatalf("restored Active = %+v, want the fingerprint of x", act)
+	}
+}
+
+// ---- step 1b: a change of the cache mark names the TTL it sets (Operation.SetsTTL)
+
+func relabel1h(id string, from, to int) Operation {
+	op := rewrite(id, "headttl", "ch:"+id, msg(2), from, to)
+	op.SetsTTL = "1h"
+	return op
+}
+
+var (
+	mark2at1h = []Breakpoint{{Pos: msg(2), TTL: "1h"}, {Pos: msg(9), TTL: "5m"}}
+	mark9at1h = []Breakpoint{{Pos: msg(2), TTL: "5m"}, {Pos: msg(9), TTL: "1h"}}
+)
+
+// An active relabel stays while the forwarded mark at its item has the TTL.
+func TestRelabelTTLStillApplied(t *testing.T) {
+	rl := relabel1h("rl", 5302, 5313)
+	ts, _ := fpSession(t, false,
+		fpStep{ops: []Operation{rl}, m2: b("c2", 5313), bps: mark2at1h},
+		fpStep{m2: b("c2", 5313), bps: mark2at1h},
+		fpStep{m2: b("c2", 5313), bps: mark2at1h})
+	if got := activeIDs(ts); !slices.Equal(got, []string{"ch:rl"}) {
+		t.Fatalf("Active = %v, want ch:rl", got)
+	}
+}
+
+// The mark moves to a newer message (the live shape of accountant#194 and #199). The item keeps the size of
+// the relabel, so the size rules keep the change. The TTL rule ends it.
+func TestRelabelTTLEndsWhenTheMarkMoves(t *testing.T) {
+	rl := relabel1h("rl", 5302, 5313)
+	steps := []fpStep{{ops: []Operation{rl}, m2: b("c2", 5313), bps: mark2at1h}, {m2: b("c2", 5313), bps: mark9at1h}}
+	ts, _ := fpSession(t, false, steps...)
+	if got := activeIDs(ts); len(got) != 0 {
+		t.Fatalf("with SetsTTL: Active = %v, want none", got)
+	}
+	rl.SetsTTL = ""
+	steps[0].ops = []Operation{rl}
+	ts, _ = fpSession(t, false, steps...)
+	if got := activeIDs(ts); !slices.Equal(got, []string{"ch:rl"}) {
+		t.Fatalf("without SetsTTL the size rule keeps the change (old behaviour): Active = %v", got)
+	}
+}
+
+// A mark at the item with another TTL does not keep the change.
+func TestRelabelTTLEndsOnAnotherTTL(t *testing.T) {
+	rl := relabel1h("rl", 5302, 5313)
+	ts, _ := fpSession(t, false,
+		fpStep{ops: []Operation{rl}, m2: b("c2", 5313), bps: mark2at1h},
+		fpStep{m2: b("c2", 5302), bps: bps5(msg(2), msg(9))}) // the host stopped it: the mark is 5m again
+	if got := activeIDs(ts); len(got) != 0 {
+		t.Fatalf("Active = %v, want none", got)
+	}
+}
+
+// The client sends the same TTL on its own mark. The relabel stays while that mark is at the item: the
+// library cannot tell the client's mark from the relabel's, and the host would not report a no-op.
+func TestRelabelTTLWhenTheClientSendsTheSameTTL(t *testing.T) {
+	rl := relabel1h("rl", 5302, 5313)
+	ts, res := fpSession(t, false,
+		fpStep{ops: []Operation{rl}, m2: b("c2", 5313), bps: mark2at1h, cli: mark2at1h},
+		fpStep{m2: b("c2", 5313), bps: mark2at1h, cli: mark2at1h})
+	noChecks(t, res[1])
+	if got := activeIDs(ts); !slices.Equal(got, []string{"ch:rl"}) {
+		t.Fatalf("Active = %v, want ch:rl", got)
+	}
+}
+
+// A relabel on an item that an in-place change with a fingerprint also rewrote. The hash of the item does not
+// change with the mark, so the two rules do not meet: each change is decided on its own proof.
+func TestRelabelTTLNextToAChain(t *testing.T) {
+	x := fpOp("x", b("c2", 5302), b("f2x", 5148))
+	y := fpOp("y", b("f2x", 5148), b("f2y", 299))
+	rl := relabel1h("rl", 299, 310)
+	rl.BeforeHash, rl.AfterHash = fpHash(b("f2y", 299)), fpHash(b("f2y", 299))
+	f2y := b("f2y", 299)
+	ts, res := fpSession(t, false,
+		fpStep{ops: []Operation{x}, m2: b("f2x", 5148), bps: mark9at1h},
+		fpStep{ops: []Operation{y, rl}, m2: b("f2y", 310), bps: mark2at1h, unmarked: &f2y},
+		fpStep{m2: b("f2y", 310), bps: mark2at1h, unmarked: &f2y})
+	noChecks(t, res[1])
+	noChecks(t, res[2])
+	if got := activeIDs(ts); len(got) != 3 {
+		t.Fatalf("all applied: Active = %v, want x, y, rl", got)
+	}
+	// The host stops the relabel only: the mark leaves the item, the chain stays.
+	ts, res = fpSession(t, false,
+		fpStep{ops: []Operation{x}, m2: b("f2x", 5148), bps: mark9at1h},
+		fpStep{ops: []Operation{y, rl}, m2: b("f2y", 310), bps: mark2at1h, unmarked: &f2y},
+		fpStep{m2: b("f2y", 299), bps: mark9at1h})
+	noChecks(t, res[2])
+	if got := activeIDs(ts); !slices.Equal(got, []string{"ch:x", "ch:y"}) {
+		t.Fatalf("relabel stopped: Active = %v, want x and y", got)
 	}
 }
