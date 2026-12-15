@@ -74,6 +74,9 @@ type propScript struct {
 	// FPSplice makes every splice carry its fingerprint (Operation.InsertedHashes, RemovedHashes,
 	// RemovedSizes). It is for use with FP. The default mode sends none, so the size and position rules decide.
 	FPSplice bool
+	// Dup makes the first inserted item of an insertion, and the item of a summary, carry the text (so the hash) of
+	// the last client message that the script starts with: a duplicate hash. ACCT_PROPTEST_DUP=1.
+	Dup bool
 }
 
 // shape names the kinds of change in a script, and the kinds that the host stops.
@@ -278,7 +281,11 @@ func (s propScript) play() *propFailure {
 				var ins []propItem
 				for j := 0; j < c.N; j++ {
 					k := "i" + c.ID + "." + itoa(j)
-					ins = append(ins, propItem{key: k, hash: k, size: c.Size})
+					h := k
+					if s.Dup && j == 0 {
+						h = "m" + itoa(len(s.Init)-1)
+					}
+					ins = append(ins, propItem{key: k, hash: h, size: c.Size})
 				}
 				work = slices.Insert(work, i, ins...)
 				op.At, op.SizeBefore, op.SizeAfter = msg(i), Size{}, Size{Bytes: c.N * c.Size}
@@ -306,7 +313,11 @@ func (s propScript) play() *propFailure {
 				ins, after := []propItem(nil), 0
 				if c.Kind == "summary" {
 					k := "s" + c.ID
-					ins, after = []propItem{{key: k, hash: k, size: c.Size}}, c.Size
+					h := k
+					if s.Dup {
+						h = "m" + itoa(len(s.Init)-1)
+					}
+					ins, after = []propItem{{key: k, hash: h, size: c.Size}}, c.Size
 					if sum <= c.Size {
 						break
 					}
@@ -553,7 +564,7 @@ func (s propScript) shrink(sig string) propScript {
 			}
 		}
 		cp := func() propScript {
-			c := propScript{Init: slices.Clone(s.Init), Raw: s.Raw, FP: s.FP, FPSplice: s.FPSplice}
+			c := propScript{Init: slices.Clone(s.Init), Raw: s.Raw, FP: s.FP, FPSplice: s.FPSplice, Dup: s.Dup}
 			for _, st := range s.Steps {
 				c.Steps = append(c.Steps, propStep{Append: slices.Clone(st.Append), Stop: slices.Clone(st.Stop),
 					Add: slices.Clone(st.Add), Rereport: slices.Clone(st.Rereport), Hot: st.Hot})
@@ -1054,12 +1065,14 @@ func runEndRulesProperty(t *testing.T, fp, splice bool) {
 	hot := os.Getenv("ACCT_PROPTEST_HOT") != ""
 	noSkip := os.Getenv("ACCT_PROPTEST_NOSKIP") != ""     // list the known shapes too
 	removals := os.Getenv("ACCT_PROPTEST_REMOVALS") != "" // pure removals fail by accountant#149 on replay
+	dup := os.Getenv("ACCT_PROPTEST_DUP") != ""           // an inserted or summary item reuses a client message's text
+	regress, regressed := 0, propScript{}
 	shapes := map[string]int{}
 	var firstOfShape = map[string]propScript{}
 	known := map[string]int{}
 	for seed := first; seed < first+n; seed++ {
 		s := genScript(rand.New(rand.NewSource(int64(seed))), removals, hot)
-		s.FP, s.FPSplice = fp, splice
+		s.FP, s.FPSplice, s.Dup = fp, splice, dup
 		f := s.play()
 		if f == nil {
 			continue
@@ -1073,6 +1086,14 @@ func runEndRulesProperty(t *testing.T, fp, splice bool) {
 			}
 			continue
 		}
+		if splice { // the lists must never make a passing sequence fail
+			if c := s; func() bool { c.FPSplice = false; return c.play() == nil }() {
+				regress++
+				if regress == 1 {
+					regressed = small
+				}
+			}
+		}
 		key := sf.sig() + " " + small.shape()
 		if shapes[key]++; shapes[key] == 1 {
 			firstOfShape[key] = small
@@ -1083,6 +1104,9 @@ func runEndRulesProperty(t *testing.T, fp, splice bool) {
 	}
 	for iss, c := range known {
 		t.Logf("known failure %s: %d sequences skipped", iss, c)
+	}
+	if regress > 0 {
+		t.Errorf("%d sequences fail with the splice fingerprints and pass without them. The first, shrunk:\n%s", regress, regressed)
 	}
 	if len(shapes) > 0 {
 		var keys []string

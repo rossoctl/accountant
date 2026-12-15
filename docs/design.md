@@ -2508,7 +2508,9 @@ Where a question has test cases, a host that compares them with its own code mar
       messages, **it applies**. A removal that removes only items of an ended splice ends too: it has nothing to remove.
     - **A hash that is also in the client's own messages is no proof.** A duplicate item, or a copy of a client item,
       is the same hash. The splice keeps the old rules then. A removed hash counts only when the client has it at most
-      as often as the run does.
+      as often as the run does. An inserted or summary item that has the hash of a client message gives no proof to any rule that reads a hash
+      (the verdict of a splice, the end of a removal, the reading of a change, the place of a relabel): the old rules decide.
+      A later splice proves what it read only when it is reported in this request or has the verdict "applies".
     - **A splice that ended is not counted** when the reported changes are placed in client space, so a change that the
       host adds in the request where it stops a splice is placed as the host ran it.
     - **A relabel is placed by the hash of its item.** A change of the cache mark only (`BeforeHash` equals `AfterHash`,

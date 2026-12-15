@@ -156,7 +156,7 @@ func (c *calcState) spliceVerdicts() {
 	for _, h := range cli {
 		count[h]++
 	}
-	alive := map[int]bool{} // the splices that apply, among those after the one decided
+	proven := map[int]bool{} // the splices after the one decided that are reported in this request or have the verdict "applies"
 	verdict := map[int]spliceVerdict{}
 	for n := len(c.splicers) - 1; n >= 0; n-- {
 		k := c.splicers[n]
@@ -166,10 +166,10 @@ func (c *calcState) spliceVerdicts() {
 		}
 		v := spUnknown
 		if it.active {
-			v = c.spliceVerdict(k, it.op, fwd, count, alive)
+			v = c.spliceVerdict(k, it.op, fwd, count, proven)
 			verdict[k] = v
 		}
-		alive[k] = v != spRunBack && v != spAbsent
+		proven[k] = !it.active || v == spApplied
 	}
 	ended := false
 	for k, v := range verdict {
@@ -230,8 +230,9 @@ func (c *calcState) slotSets(ins []uint64) [][]uint64 {
 }
 
 // spliceVerdict reads one splice's hashes against the forwarded messages fwd. count is the number of times
-// each hash is in the client's messages. alive is the later splices that apply.
-func (c *calcState) spliceVerdict(k int, op Operation, fwd []uint64, count map[uint64]int, alive map[int]bool) spliceVerdict {
+// each hash is in the client's messages. proven is the later splices that prove what they read (reported in this
+// request, or the verdict "applies").
+func (c *calcState) spliceVerdict(k int, op Operation, fwd []uint64, count map[uint64]int, proven map[int]bool) spliceVerdict {
 	ins, rem := op.insertedHashes(), op.removedHashes()
 	if ins == nil && rem == nil {
 		return spUnknown
@@ -246,15 +247,16 @@ func (c *calcState) spliceVerdict(k int, op Operation, fwd []uint64, count map[u
 		for _, h := range rem {
 			in[h]++
 		}
+		made := c.insertedHashSet()
 		for h, n := range in {
-			if count[h] > n {
-				remStrong = false
+			if count[h] > n || made[h] && count[h] > 0 {
+				remStrong = false // a copy in the client body, or another splice made an item with the hash of a client message
 			} else if slices.Contains(fwd, h) {
 				runBack = true
 			}
 		}
 	}
-	if remStrong && c.removedItemReadLater(k, rem, alive) {
+	if remStrong && c.removedItemReadLater(k, rem) {
 		return spRunBack // a later change took one of its removed items as input, so the splice did not remove it
 	}
 	if ins != nil {
@@ -266,7 +268,7 @@ func (c *calcState) spliceVerdict(k int, op Operation, fwd []uint64, count map[u
 					return spUnknown // a copy of a client item: the hash cannot tell the two apart
 				}
 			}
-			if !c.readByLater(k, s, alive) {
+			if !c.readByLater(k, s, proven) {
 				rest = append(rest, s)
 			}
 		}
@@ -295,13 +297,32 @@ func (c *calcState) spliceVerdict(k int, op Operation, fwd []uint64, count map[u
 	return spUnknown
 }
 
+// insertedHashSet is the hash of every item that a splice of the request inserted, and the hashes that later changes
+// gave it.
+func (c *calcState) insertedHashSet() map[uint64]bool {
+	out := map[uint64]bool{}
+	for _, j := range c.splicers {
+		o := c.items[j]
+		if o.bad != "" || o.op.DryRun {
+			continue
+		}
+		for _, h := range o.op.insertedHashes() {
+			for _, l := range c.chainFrom(h) {
+				out[l] = true
+			}
+		}
+	}
+	return out
+}
+
 // removedItemReadLater says whether a change after k in the pipeline took, as its input, an item that splice k
-// removed: a later splice that applies has the hash in its RemovedHashes, or a later in-place change has it as its
+// removed. The later change need not apply now: its first report saw the item, so k had not removed it then. Only an
+// ended splice is left out: a later splice that applies has the hash in its RemovedHashes, or a later in-place change has it as its
 // BeforeHash. The later change ran on an item that k would have removed first, so k did not apply.
-func (c *calcState) removedItemReadLater(k int, rem []uint64, alive map[int]bool) bool {
+func (c *calcState) removedItemReadLater(k int, rem []uint64) bool {
 	for j := k + 1; j < len(c.items); j++ {
 		o := c.items[j]
-		if o.ended || o.bad != "" || o.op.DryRun || (o.op.MessageSplice != nil && !alive[j]) {
+		if o.ended || o.bad != "" || o.op.DryRun {
 			continue
 		}
 		if slices.Contains(rem, o.op.BeforeHash) && o.op.Kind == KindRewrite && o.op.MessageSplice == nil {
@@ -316,10 +337,10 @@ func (c *calcState) removedItemReadLater(k int, rem []uint64, alive map[int]bool
 	return false
 }
 
-// readByLater says whether a splice after k that applies read the slot s (a hash of it is in its RemovedHashes).
-func (c *calcState) readByLater(k int, s []uint64, alive map[int]bool) bool {
+// readByLater says whether a splice after k that is a proven reader read the slot s (a hash of it is in its RemovedHashes).
+func (c *calcState) readByLater(k int, s []uint64, proven map[int]bool) bool {
 	for _, j := range c.splicers {
-		if j <= k || !alive[j] {
+		if j <= k || !proven[j] {
 			continue
 		}
 		for _, h := range c.items[j].op.removedHashes() {
@@ -492,7 +513,11 @@ func (c *calcState) readByHash(k int, it *item) readState {
 		lineage = append(lineage, c.chainFrom(h)...) // a change that replaced a stopped one starts from the same item
 	}
 	cli, fwd := messageItems(c.client), messageItems(c.fwd)
+	made := c.insertedHashSet()
 	for _, h := range lineage {
+		if made[h] && slices.Contains(cli, h) {
+			return readUnknown // a splice made an item with the hash of a client message
+		}
 		if n := countOf(cli, h); n > 1 || (n == 1 && !slices.Contains(back, h)) {
 			return readUnknown // a copy of a client item
 		}
@@ -557,7 +582,8 @@ func (c *calcState) onClientItem(it *item) bool {
 // and no other change may have given the item another state in between (the hash would differ then).
 func (c *calcState) readByMarkHash(k int, it *item) readState {
 	sp := it.spans[0]
-	if !c.clientItems || sp.before.Bytes == sp.after.Bytes || countOf(messageItems(c.client), it.op.BeforeHash) > 1 {
+	if !c.clientItems || sp.before.Bytes == sp.after.Bytes || countOf(messageItems(c.client), it.op.BeforeHash) > 1 ||
+		(c.insertedHashSet()[it.op.BeforeHash] && countOf(messageItems(c.client), it.op.BeforeHash) > 0) {
 		return readUnknown
 	}
 	for _, j := range c.splicers {
@@ -630,6 +656,7 @@ func (c *calcState) mayBeConsumedByLists(k int, it *item, sp span) bool {
 		return c.mayBeConsumed(k, sp)
 	}
 	lineage := append(c.chainBack(it.op.BeforeHash), c.chainFrom(it.op.AfterHash)...)
+	made := c.insertedHashSet()
 	for _, j := range c.splicers {
 		o := c.items[j]
 		if o.ended || o.bad != "" || o.op.DryRun || o.op.MessageSplice.Removed == 0 {
@@ -640,6 +667,9 @@ func (c *calcState) mayBeConsumedByLists(k int, it *item, sp span) bool {
 			return c.mayBeConsumed(k, sp)
 		}
 		for _, h := range rh {
+			if made[h] && slices.Contains(messageItems(c.client), h) {
+				return c.mayBeConsumed(k, sp) // an inserted item with the hash of a client message: no proof
+			}
 			if slices.Contains(lineage, h) {
 				return true
 			}
@@ -663,13 +693,15 @@ func (c *calcState) markByHash(k int, it *item) (applied, known bool) {
 	// client message at the mapped position of the change. A relabel on an inserted copy of a client item has the
 	// client's hash, and the position holds the anchor, another item.
 	cli := messageItems(c.client)
-	for _, h := range hs {
-		if slices.Contains(cli, h) {
-			ci, ok := c.client.flat(c.clientSide(k, it.spans[0].from))
-			if !ok || c.onInsertedSlot(k, it.spans[0]) || !slices.Contains(hs, c.client.Pos[ci].Item) || countOf(cli, c.client.Pos[ci].Item) != 1 {
-				return false, false
-			}
-			break
+	own := uint64(0)
+	if ci, ok := c.client.flat(c.clientSide(k, it.spans[0].from)); ok && !c.onInsertedSlot(k, it.spans[0]) {
+		own = c.client.Pos[ci].Item
+	}
+	made := c.insertedHashSet()
+	for _, h := range hs { // every hash of the chain
+		inClient := slices.Contains(cli, h)
+		if inClient && (made[h] || h != own || countOf(cli, h) != 1) {
+			return false, false // a copy in the client body, or a splice made an item with the client's hash
 		}
 	}
 	si := sectionIndex(SectionMessages)

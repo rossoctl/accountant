@@ -664,3 +664,63 @@ func TestARelabelOnAnInsertedCopyOfAClientItemGetsNoHashVerdict(t *testing.T) {
 		spStep{client: client, fwd: []spItem{client[0], client[1], sum, client[2]}})
 	wantActive(t, ts, "c1", "rl", "c2")
 }
+
+// round2 of accountant#218: a splice with no verdict is not a proven reader of an insertion's slots. The summary's
+// output has the text of client message 3 (a duplicate hash), so its verdict is unknown. The host stops both. The
+// insertion must end, as its run is not in the forwarded body.
+func TestAnUnprovenSummaryDoesNotKeepTheInsertionItRead(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 4, 1000)
+	x := spItem{"x0", 600}
+	s := spItem{"m3", 150} // the same text as client message 3
+	f1 := []spItem{client[0], x, client[1], client[2], client[3]}
+	f2 := []spItem{client[0], s, client[1], client[2], client[3]}
+	ts, res := spSession(
+		spStep{client: client, fwd: f1, ops: []Operation{spIns("c1", 1, []spItem{x}, true)}},
+		spStep{client: client, fwd: f2, ops: []Operation{spSum("c2", 1, []spItem{x}, s, true)}},
+		spStep{client: client, fwd: client})
+	noChecks(t, res[0])
+	if got := spSort(activeIDs(ts)); slices.Contains(got, "c1") {
+		t.Fatalf("Active = %v: the insertion c1 must end (its run is not in the forwarded body)", got)
+	}
+}
+
+// round2: every hash of the chain is checked against the client body, not only the first. The relabel sits on an item
+// that a shrink rewrote into a copy of client message 2. A summary without lists read that item. The only forwarded
+// item with the hash is the client's own message 2, and it has no mark: that is no proof about the relabel.
+func TestARelabelWhoseItemBecameACopyOfAClientItemGetsNoHashVerdict(t *testing.T) {
+	quiet(t)
+	c := spItems("m", 3, 1000)
+	y := spInPlace("y", 1, c[1], spItem{"m2", 800}, "")
+	rl := spInPlace("rl", 1, spItem{"m2", 800}, spItem{"m2", 811}, "1h")
+	rl.AfterHash = rl.BeforeHash
+	x := spItem{"x", 100}
+	sum := spItem{"s", 100}
+	ts, _ := spSession(
+		spStep{client: c, fwd: []spItem{c[0], {"m2", 811}, c[2]}, ops: []Operation{y, rl, spIns("c9", 3, []spItem{x}, true)}},
+		spStep{client: c, fwd: []spItem{c[0], sum, c[2], x}, ops: []Operation{spSum("c2", 1, []spItem{{"m2", 811}}, sum, false)}},
+		spStep{client: c, fwd: []spItem{c[0], sum, c[2], x}})
+	wantActive(t, ts, "y", "rl", "c9", "c2")
+}
+
+// round2: a summary read an inserted copy of a client message, with the size that the relabel had before. The relabel is
+// on the client's own message, which is still forwarded with its mark. A hash that an inserted item shares with a client
+// message gives no verdict on the relabel.
+func TestASummaryThatReadACopyDoesNotEndTheRelabelOfTheClientItem(t *testing.T) {
+	quiet(t)
+	c := spItems("m", 3, 1000)
+	c[0] = spItem{"m0", 1200} // not the size of the copy
+	m1r := spItem{"m1", 1011}
+	rl := spInPlace("rl", 2, c[1], m1r, "1h")
+	rl.AfterHash = rl.BeforeHash
+	cp := spItem{"m1", 1000} // an inserted copy of client message 1
+	sum := spItem{"s", 100}
+	ts, _ := spSession(
+		spStep{client: c, fwd: []spItem{cp, c[0], m1r, c[2]}, ops: []Operation{spIns("c1", 0, []spItem{cp}, true), rl}, fbp: []Breakpoint{{Pos: msg(2), TTL: "1h"}}},
+		spStep{client: c, fwd: []spItem{sum, c[0], m1r, c[2]}, ops: []Operation{spSum("c2", 0, []spItem{cp}, sum, true)}, fbp: []Breakpoint{{Pos: msg(2), TTL: "1h"}}},
+		spStep{client: c, fwd: []spItem{sum, c[0], m1r, c[2]}, fbp: []Breakpoint{{Pos: msg(2), TTL: "1h"}}})
+	got := spSort(activeIDs(ts))
+	if !slices.Contains(got, "rl") {
+		t.Fatalf("Active = %v: the relabel of the client's own message must stay", got)
+	}
+}

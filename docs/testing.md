@@ -207,7 +207,8 @@ reason.
    and that the active changes equal the changes the host still applies. A failure matches a known issue
    or fails the test. The client never edits or compacts in it. Long run: `ACCT_PROPTEST_N`,
    `ACCT_PROPTEST_SEED`, `ACCT_PROPTEST_HOT`, `ACCT_PROPTEST_REMOVALS`. `ACCT_PROPTEST_NOSKIP=1` lists the
-   known shapes as failures. It runs in 3 modes: by default (no hashes), with the in-place fingerprints (`FP`),
+   known shapes as failures. `ACCT_PROPTEST_DUP=1` makes an inserted or summary item reuse a client message's text
+   (a duplicate hash). It runs in 3 modes: by default (no hashes), with the in-place fingerprints (`FP`),
    and with the splice fingerprints too (`FPSplice`). The shapes that a step fixes must pass in its mode
    (`TestEndRulesKnownShapesFingerprints`). See accountant#200.
    `splice_fp_prop_test.go` holds the named scripts of the splice rules, and `splice_golden_test.go` shows that a

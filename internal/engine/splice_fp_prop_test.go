@@ -13,6 +13,31 @@ var spliceFPScripts = []struct {
 	Name   string
 	Script propScript
 }{
+	// Duplicate hashes (Dup): an item that a splice inserts has the text of a client message.
+	{"dup: a summary whose output has the hash of an item it removed is not its own proof of an ended run",
+		propScript{Dup: true, Init: []int{3920, 3099, 1370}, Steps: []propStep{
+			{Append: []int{2201}, Add: []propChange{{ID: "c3", Kind: "summary", Op: "B", Target: "m1", N: 2, Size: 119}}},
+			{Append: []int{2268}, Add: []propChange{{ID: "c6", Kind: "insert", Op: "C", Target: "m4", N: 1, Size: 366}}},
+		}}},
+	{"dup: a relabel inside a summary whose output has the hash of the relabel's item",
+		propScript{Dup: true, Init: []int{2493, 1736}, Steps: []propStep{
+			{Add: []propChange{{ID: "rl-m1", Kind: "relabel", Op: "headttl", Target: "m1"}}},
+			{Add: []propChange{{ID: "c1", Kind: "summary", Op: "C", Target: "m0", N: 2, Size: 158}}},
+			{},
+		}}},
+	{"dup: a shrink next to a summary of a summary whose output has the hash of the shrink's client item",
+		propScript{Dup: true, Init: []int{2063, 2490, 348}, Steps: []propStep{
+			{Add: []propChange{{ID: "c1", Kind: "shrink", Op: "C", Target: "m2", Frac: 37}, {ID: "c2", Kind: "summary", Op: "A", Target: "m2", N: 1, Size: 120}}},
+			{Add: []propChange{{ID: "c7", Kind: "summary", Op: "A", Target: "m1", N: 2, Size: 128}}},
+			{},
+		}}},
+	{"dup: a stopped shrink, and a summary that removes an inserted item with the hash of the shrink's client item",
+		propScript{Dup: true, Init: []int{2381, 1362, 2291}, Steps: []propStep{
+			{Add: []propChange{{ID: "c2", Kind: "shrink", Op: "A", Target: "m2", Frac: 44}}},
+			{Add: []propChange{{ID: "c3", Kind: "shrink", Op: "A", Target: "m2", Frac: 51}, {ID: "c4", Kind: "insert", Op: "A", Target: "m2", N: 3, Size: 713}}},
+			{Stop: []string{"c2"}, Add: []propChange{{ID: "c5", Kind: "summary", Op: "C", Target: "ic4.0", N: 1, Size: 141}}},
+			{},
+		}}},
 	{"a stopped relabel under a summary, after a shrink and an insertion (a change on a client item at the slot of an insertion)",
 		propScript{Init: []int{345, 1023, 1096}, Steps: []propStep{
 			{Add: []propChange{{ID: "rl-m2", Kind: "relabel", Op: "headttl", Target: "m2"}, {ID: "c1", Kind: "shrink", Op: "C", Target: "m2", Frac: 37}}},
