@@ -31,9 +31,9 @@ func pos(s accountant.Section, i int) accountant.Position {
 	return accountant.Position{Section: s, Index: i}
 }
 
-// The expected values are hard-coded from context-guru's accwire rule (accwire/body.go
-// breakpointsOf with schema.EachMark): a mark on a tool or system entry sits at its own index, a
-// content-block mark at its message, ttl "1h" else "5m". They were not produced by this parser.
+// The expected values are hard-coded from the rule of an earlier host-side parser, not produced by
+// this one: a mark on a tool or system entry sits at its own index, a content-block mark at its
+// message, ttl "1h" else "5m".
 func TestParse_BedrockCachePoint(t *testing.T) {
 	cases := []struct {
 		name string
