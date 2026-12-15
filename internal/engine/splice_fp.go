@@ -74,23 +74,8 @@ func (c *calcState) chainBack(h uint64) []uint64 {
 	return out
 }
 
-// runAt says whether the items at fwd[w:] match the slots in order. A slot matches any of its hashes.
-func runAt(fwd []uint64, w int, slots [][]uint64) bool {
-	if w < 0 || w+len(slots) > len(fwd) {
-		return false
-	}
-	for i, s := range slots {
-		if !slices.Contains(s, fwd[w+i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func runFound(fwd []uint64, slots [][]uint64) bool { return runFoundGaps(fwd, slots, nil) }
-
-// runFoundGaps is runFound, except that an item for which gap is true may sit between two slots: another
-// splice inserted it inside the run.
+// runFoundGaps says whether the slots are in fwd in order. An item for which gap is true may sit between two
+// slots: another splice inserted it inside the run. A slot matches any of its hashes.
 func runFoundGaps(fwd []uint64, slots [][]uint64, gap func(uint64) bool) bool {
 	for w := 0; w < len(fwd); w++ {
 		pos, slot := w, 0
@@ -138,8 +123,8 @@ func (c *calcState) spliceProofs() {
 			c.spliceLists = true
 		}
 	}
-	if !c.spliceLists {
-		return
+	if !c.spliceLists || !c.clientItems || !c.fwdItems {
+		return // no list, or a body without PosHash.Item: the old rules decide
 	}
 	c.spliceVerdicts()
 	c.readByApplied()
@@ -166,9 +151,6 @@ func (c *calcState) spliceProofs() {
 // A later splice (higher item index) reads the output of an earlier one, never the reverse, so the splices are
 // decided from the last to the first, and an ended splice reads nothing.
 func (c *calcState) spliceVerdicts() {
-	if !c.fwdItems || !c.clientItems {
-		return
-	}
 	fwd, cli := messageItems(c.fwd), messageItems(c.client)
 	count := map[uint64]int{}
 	for _, h := range cli {
@@ -399,6 +381,13 @@ func (c *calcState) wholeItemChange(it *item) bool {
 		len(it.spans) == 1 && it.spans[0].before.Bytes > 0 && it.spans[0].from.Section == SectionMessages
 }
 
+// provenReader says whether splice j proves what it read: it is reported in this request, or the forwarded body
+// proved that it applies. A splice with no verdict leaves the change to the old rules.
+func (c *calcState) provenReader(j int) bool {
+	it := c.items[j]
+	return !it.active || it.fpApplied
+}
+
 // readerOf finds the splice that read the item at the client position cp for the change at item index k: the
 // first applied splice after k in the pipeline whose range covers the position, and the index of the item in
 // its removed run. A splice before k only moves the position. ok is false when the position cannot be placed.
@@ -411,7 +400,7 @@ func (c *calcState) readerOf(k int, sp span) (j, i int, ok bool) {
 		}
 		s := o.op.MessageSplice
 		if jj > k && p.Index >= s.At && p.Index < s.At+s.Removed {
-			return jj, p.Index - s.At, true
+			return jj, p.Index - s.At, c.provenReader(jj)
 		}
 		var applied bool
 		if p, applied = apply(p, s, false); !applied {
@@ -458,6 +447,9 @@ func (c *calcState) readOf(k int, it *item, state map[int]readState) readState {
 	want := int(rs[i]) - int(c.client.Pos[ci].Bytes)
 	certain := 0
 	for o, other := range c.items {
+		if o != k && o < j && !other.ended && c.spanChangeOn(other, sp.from) {
+			return readUnknown // a change of a part of the same item moves the size: the sum is not known
+		}
 		if o == k || o >= j || other.ended || !c.wholeItemChange(other) || c.clientSide(o, other.spans[0].from) != sp.from ||
 			(c.onInsertedSlot(o, other.spans[0]) && !c.onClientItem(other)) || c.otherItemByHash(it, other) {
 			continue
@@ -512,7 +504,7 @@ func (c *calcState) readByHash(k int, it *item) readState {
 	}
 	for _, j := range c.splicers {
 		o := c.items[j]
-		if j <= k || o.ended || o.bad != "" || o.op.DryRun {
+		if j <= k || o.ended || o.bad != "" || o.op.DryRun || !c.provenReader(j) {
 			continue
 		}
 		for _, h := range o.op.removedHashes() {
@@ -570,7 +562,7 @@ func (c *calcState) readByMarkHash(k int, it *item) readState {
 	}
 	for _, j := range c.splicers {
 		o := c.items[j]
-		if j <= k || o.ended || o.bad != "" || o.op.DryRun {
+		if j <= k || o.ended || o.bad != "" || o.op.DryRun || !c.provenReader(j) {
 			continue
 		}
 		rh, rs := o.op.removedHashes(), o.op.removedSizes()
@@ -611,22 +603,17 @@ func countOf(xs []uint64, h uint64) int {
 
 // sawOriginalByLists says whether the splice read the client's own items f..t (flat, messages), by its lists:
 // each removed item has the hash of the client's item, and the size of it. A change of the cache mark only
-// leaves the hash and changes the size, so both lists must agree. ok is false when the splice has no list for
-// it, or the range is not as long as the removed run: the size guess of sawOriginal decides then.
+// leaves the hash and changes the size, so both lists must be there and agree. ok is false when one list is
+// missing or not well-formed, or the range is not as long as the removed run: the size guess of sawOriginal
+// decides then.
 func (c *calcState) sawOriginalByLists(op Operation, f, t int) (saw, ok bool) {
 	n := t - f + 1
 	rh, rs := op.removedHashes(), op.removedSizes()
-	if len(rh) != n || !c.clientItems {
-		rh = nil
-	}
-	if len(rs) != n {
-		rs = nil
-	}
-	if rh == nil && rs == nil {
+	if len(rh) != n || len(rs) != n || !c.clientItems {
 		return false, false
 	}
 	for i := 0; i < n; i++ {
-		if (rh != nil && c.client.Pos[f+i].Item != rh[i]) || (rs != nil && int(c.client.Pos[f+i].Bytes) != int(rs[i])) {
+		if c.client.Pos[f+i].Item != rh[i] || int(c.client.Pos[f+i].Bytes) != int(rs[i]) {
 			return false, true
 		}
 	}
@@ -667,11 +654,24 @@ func (c *calcState) mayBeConsumedByLists(k int, it *item, sp span) bool {
 // otherwise. It needs a splice list in the request (a host that sends none keeps the position rule), item hashes
 // in the forwarded body, and exactly one such item: no copy of the hash, and the item not read by a splice.
 // known is false when it cannot tell.
-func (c *calcState) markByHash(it *item) (applied, known bool) {
-	if !c.spliceLists || !c.fwdItems || it.op.BeforeHash == 0 || it.op.BeforeHash != it.op.AfterHash {
+func (c *calcState) markByHash(k int, it *item) (applied, known bool) {
+	if !c.spliceLists || !c.fwdItems || !c.clientItems || it.op.BeforeHash == 0 || it.op.BeforeHash != it.op.AfterHash {
 		return false, false
 	}
 	hs := c.chainFrom(it.op.BeforeHash)
+	// A hash that is also in the client's own messages is no proof, except for the item of the change itself: the
+	// client message at the mapped position of the change. A relabel on an inserted copy of a client item has the
+	// client's hash, and the position holds the anchor, another item.
+	cli := messageItems(c.client)
+	for _, h := range hs {
+		if slices.Contains(cli, h) {
+			ci, ok := c.client.flat(c.clientSide(k, it.spans[0].from))
+			if !ok || c.onInsertedSlot(k, it.spans[0]) || !slices.Contains(hs, c.client.Pos[ci].Item) || countOf(cli, c.client.Pos[ci].Item) != 1 {
+				return false, false
+			}
+			break
+		}
+	}
 	si := sectionIndex(SectionMessages)
 	at := -1
 	for j := c.fwd.Start[si]; j < c.fwd.sectionEnd(si); j++ {
@@ -718,4 +718,20 @@ func (c *calcState) itemGone(hs []uint64) bool {
 		}
 	}
 	return true
+}
+
+// spanChangeOn says whether the change edits a part of the item at client position p (it has Spans over it) with a
+// size delta.
+func (c *calcState) spanChangeOn(it *item, p Position) bool {
+	op := it.op
+	if it.bad != "" || op.Kind != KindRewrite || op.DryRun || op.MessageSplice != nil {
+		return false
+	}
+	for _, sp := range it.spans {
+		if len(op.Spans) > 0 && sp.from.Section == p.Section && sp.from.Index <= p.Index && p.Index <= sp.to.Index &&
+			sp.after.Bytes != sp.before.Bytes {
+			return true
+		}
+	}
+	return false
 }

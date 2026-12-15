@@ -2511,8 +2511,20 @@ Where a question has test cases, a host that compares them with its own code mar
       as often as the run does.
     - **A splice that ended is not counted** when the reported changes are placed in client space, so a change that the
       host adds in the request where it stops a splice is placed as the host ran it.
+    - **A relabel is placed by the hash of its item.** A change of the cache mark only (`BeforeHash` equals `AfterHash`,
+      `SetsTTL` set) is placed with no position. It needs a splice list in the request, and item hashes in the client
+      body and in the forwarded body. The item is the one forwarded message with the hash before the change, or a hash
+      that a later change gave it. The change applies while the forwarded mark at that item has the TTL it sets, and
+      it ended otherwise. When no forwarded message has the hash, the change ended only if the item is certainly gone:
+      no client message has the hash, and every applied splice that removes items has its `RemovedHashes` with none
+      of the item's hashes. With 2 or more forwarded messages with the hash, there is no verdict. A hash that is also in
+      the client's messages is no verdict either, except for the item of the change itself (the client message at its
+      mapped position): a relabel on an inserted copy of a client message gets no verdict. This rule runs before the
+      position rule of the TTL rule and its exceptions (a change in a removed range, a change at the slot of an
+      insertion), and a verdict ends the check of that change. Without a list in the request, or without item hashes, the
+      TTL rule of step 1b decides as before.
     - **Who read whom (replaces the size guess `sawOriginal`).** A splice read the client's own items when each hash in
-      its `RemovedHashes` and each size in its `RemovedSizes` is the client's. It read the output of another
+      its `RemovedHashes` and each size in its `RemovedSizes` is the client's, and both lists are there. It read the output of another
       operator otherwise. The size guess compared only the total.
     - **A change inside a summarized range (accountant#205).** An applied summary or removal replaced the item of an
       in-place change, so the forwarded body has no item of the change and the hash and mark rules prove nothing there.
@@ -2528,6 +2540,15 @@ Where a question has test cases, a host that compares them with its own code mar
       - `SetsTTL` is not needed here. The size is exact and needs no breakpoint of the splice's input.
     - **An in-place change that an applied splice that removes may have read** (the exception of the fingerprint rule
       above) is decided by the same lists: it was read only when a removed hash is a hash of its lineage.
+
+    A reader proves only when it is reported in this request, or the forwarded body proved that it applies. A splice
+    with no verdict leaves the changes in its range to the old rules. Every rule above needs item hashes in the client
+    body and in the forwarded body.
+
+    **Migration from version 2.** A snapshot of `RulesVersion` 2 can hold a pure removal that was stored one message past
+    its range. After the upgrade the stored place may be outside the body, and that change ends once on the next
+    request. Its saving stops for that thread. A pure removal reported after the upgrade is stored at the start of its
+    range.
 
     A splice that has no list keeps every old rule. A pure removal is stored at the start of its range, so that a
     removal at the tail of the message list stays in the body (accountant#149). That fix does not need the lists.

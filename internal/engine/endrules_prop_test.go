@@ -620,6 +620,11 @@ func (s propScript) kinds() (all, stopped map[string]bool) {
 	return
 }
 
+func (s propScript) hasKind(k string) bool {
+	all, _ := s.kinds()
+	return all[k]
+}
+
 func (s propScript) hasSplice() bool {
 	all, _ := s.kinds()
 	return all["insert"] || all["summary"] || all["remove"]
@@ -662,6 +667,56 @@ func (s propScript) info() propInfo {
 		}
 	}
 	return in
+}
+
+// splicePlaces replays the keys of the items of the script and says, for each insertion and removal, where a later
+// splice may start to take its place: for an insertion its anchor and the items it inserted, for a removal the
+// item that follows its range. The stops of the script are not replayed.
+func (s propScript) splicePlaces() map[string][]string {
+	var keys []string
+	for i := range s.Init {
+		keys = append(keys, "m"+itoa(i))
+	}
+	n := len(keys) // the client's messages so far: an appended message is named by this number
+	out := map[string][]string{}
+	for _, st := range s.Steps {
+		for range st.Append {
+			keys = append(keys, "m"+itoa(n))
+			n++
+		}
+		for _, c := range st.Add {
+			i := slices.Index(keys, c.Target)
+			if c.Kind == "insert" {
+				ins := []string{c.Target}
+				var add []string
+				for j := 0; j < c.N; j++ {
+					k := "i" + c.ID + "." + itoa(j)
+					ins, add = append(ins, k), append(add, k)
+				}
+				out[c.ID] = ins
+				if i >= 0 {
+					keys = slices.Insert(keys, i, add...)
+				}
+				continue
+			}
+			if i < 0 || i+c.N > len(keys) || (c.Kind != "summary" && c.Kind != "remove") {
+				continue
+			}
+			if c.Kind == "remove" {
+				if i+c.N < len(keys) {
+					out[c.ID] = []string{keys[i+c.N]}
+				} else {
+					out[c.ID] = []string{"m" + itoa(n)} // at the tail: the next message that the client appends
+				}
+			}
+			var add []string
+			if c.Kind == "summary" {
+				add = []string{"s" + c.ID}
+			}
+			keys = slices.Replace(keys, i, i+c.N, add...)
+		}
+	}
+	return out
 }
 
 func propSplice(c propChange) bool {
@@ -751,11 +806,15 @@ var propShapes = []propShape{
 		// A summary or a removal that starts at the anchor of an insertion or a removal, or at an item the insertion added.
 		Name: "a summary right after a pure insertion ends the insertion", Issue: "accountant#204", AnyDir: true,
 		Match: func(s propScript, _ *propFailure) bool {
+			if s.FPSplice {
+				return false // step 2 fixes this shape: a failure in that mode is new
+			}
 			in := s.info()
+			starts := s.splicePlaces()
 			for _, a := range in.by {
 				for _, b := range in.by {
 					if (a.Kind == "insert" || a.Kind == "remove") && (b.Kind == "summary" || b.Kind == "remove") && a.ID != b.ID &&
-						(a.Target == b.Target || strings.HasPrefix(b.Target, "i"+a.ID+".") || a.Kind == "remove") {
+						slices.Contains(starts[a.ID], b.Target) {
 						return true
 					}
 				}
@@ -818,8 +877,17 @@ var propShapes = []propShape{
 		// later shrink rewrote ends by position.
 		Name: "a relabel at an insertion slot inside a summary ends after a shrink rewrote its item", Issue: "accountant#219", AnyDir: true,
 		Match: func(s propScript, _ *propFailure) bool {
-			all, _ := s.kinds()
-			return s.FPSplice && all["insert"] && all["shrink"] && all["summary"]
+			if !s.FPSplice {
+				return false
+			}
+			for _, a := range s.info().by {
+				for _, x := range s.info().by {
+					if a.Kind == "insert" && x.Kind == "shrink" && strings.HasPrefix(x.Target, "i"+a.ID+".") && s.hasKind("summary") {
+						return true
+					}
+				}
+			}
+			return false
 		},
 		Repro: propScript{FP: true, FPSplice: true, Init: []int{1956, 3815, 3167, 1328}, Steps: []propStep{
 			{Add: []propChange{{ID: "c2", Kind: "insert", Op: "B", Target: "m3", N: 2, Size: 973}}},
@@ -832,8 +900,17 @@ var propShapes = []propShape{
 		// Only with the splice fingerprints on: an insertion that a later removal removes whole leaves no trace.
 		Name: "an insertion that a later removal removes whole stays when the host stops both", Issue: "accountant#220", AnyDir: true,
 		Match: func(s propScript, _ *propFailure) bool {
-			all, _ := s.kinds()
-			return s.FPSplice && all["insert"] && all["remove"]
+			if !s.FPSplice {
+				return false
+			}
+			for _, a := range s.info().by {
+				for _, x := range s.info().by {
+					if a.Kind == "insert" && x.Kind == "remove" && strings.HasPrefix(x.Target, "i"+a.ID+".") {
+						return true
+					}
+				}
+			}
+			return false
 		},
 		Repro: propScript{FP: true, FPSplice: true, Init: []int{4215, 1243, 2667, 333, 3640}, Steps: []propStep{
 			{Add: []propChange{{ID: "c1", Kind: "insert", Op: "B", Target: "m2", N: 2, Size: 587}, {ID: "c2", Kind: "remove", Op: "B", Target: "ic1.0", N: 2}}},
@@ -862,6 +939,9 @@ func propIssue(s propScript, f *propFailure) string {
 	var issues []string
 	dirs := map[string]bool{}
 	for _, k := range propShapes {
+		if s.FPSplice && propFixedByFPSplice[k.Issue] {
+			continue // step 2 fixes this shape: a failure in that mode is new, and no known name may hide it
+		}
 		if !k.Match(s, f) {
 			continue
 		}

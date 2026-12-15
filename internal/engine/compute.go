@@ -800,7 +800,7 @@ func (c *calcState) endSpans(k int, it *item, added bool) {
 			continue // the splice fingerprint found its output, or a splice read it: the position rules have nothing to add
 		}
 		if c.markFingerprinted(it) {
-			if applied, known := c.markByHash(it); known {
+			if applied, known := c.markByHash(k, it); known {
 				if applied {
 					it.fpApplied = true
 				} else {

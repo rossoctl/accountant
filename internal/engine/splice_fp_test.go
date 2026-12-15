@@ -518,3 +518,149 @@ func TestARelabelIsNotPlacedByHashWithoutASpliceList(t *testing.T) {
 		spStep{client: client, fwd: f2, cbp: bps5(msg(2)), fbp: bps5(msg(2))})
 	wantActive(t, ts, "c1", "rl")
 }
+
+// stripLists returns a copy of op without the three lists.
+func stripLists(op Operation) Operation {
+	op.InsertedHashes, op.RemovedHashes, op.RemovedSizes = nil, nil, nil
+	return op
+}
+
+// round1 of accountant#218, finding 1: a host that sends the lists but no item hashes in the bodies keeps the old
+// rules. The shrink inside the summary was kept by the size route of readOf, and both stopped.
+func TestListsWithoutBodyItemHashesKeepTheOldRulesForAChangeInsideARange(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	small := spItem{"m1", 400}
+	sum := spItem{"s", 100}
+	shrink := Operation{ID: "o-c1", Kind: KindRewrite, Operator: "op.c1", ChangeID: "c1", At: msg(1), SizeBefore: Size{Bytes: 1000}, SizeAfter: Size{Bytes: 400}}
+	run := func(strip bool) (string, []string) {
+		sm := spSum("c2", 0, []spItem{client[0], small}, sum, true)
+		if strip {
+			sm = stripLists(sm)
+		}
+		ts, res := spSession(
+			spStep{client: client, fwd: []spItem{client[0], small, client[2]}, ops: []Operation{shrink}, noClientItems: true, noFwdItems: true},
+			spStep{client: client, fwd: []spItem{sum, client[2]}, ops: []Operation{sm}, noClientItems: true, noFwdItems: true},
+			spStep{client: client, fwd: client, noClientItems: true, noFwdItems: true})
+		return resultsJSON(t, res), spSort(activeIDs(ts))
+	}
+	gotR, gotA := run(false)
+	wantR, wantA := run(true)
+	if gotR != wantR || !slices.Equal(gotA, wantA) {
+		t.Fatalf("with no item hashes in the bodies the lists must change nothing: Active %v, want %v", gotA, wantA)
+	}
+}
+
+// round1, finding 2: a reader that is not proven applied does not prove that a change inside its range was read.
+// The summary's output has the hash of a client message (a duplicate), so its verdict is unknown. The host stops the
+// summary and the shrink inside its range. The old rules decide.
+func TestAnUnprovenReaderLeavesAChangeToTheOldRules(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 4, 1000)
+	small := spItem{"m1/c1", 400}
+	sum := spItem{"m3", 150} // the same text as client message 3: a duplicate hash
+	shrink := spInPlace("c1", 1, client[1], small, "")
+	run := func(strip bool) (string, []string) {
+		sm := spSum("c2", 0, []spItem{client[0], small}, sum, true)
+		if strip {
+			sm = stripLists(sm)
+		}
+		ts, res := spSession(
+			spStep{client: client, fwd: []spItem{client[0], small, client[2], client[3]}, ops: []Operation{shrink}},
+			spStep{client: client, fwd: []spItem{sum, client[2], client[3]}, ops: []Operation{sm}},
+			spStep{client: client, fwd: client})
+		return resultsJSON(t, res), spSort(activeIDs(ts))
+	}
+	gotR, gotA := run(false)
+	wantR, wantA := run(true)
+	if gotR != wantR || !slices.Equal(gotA, wantA) {
+		t.Fatalf("an unproven reader changed the result: Active %v, want %v", gotA, wantA)
+	}
+}
+
+// round1, finding 3: the lists decide who read whom only when both are there. With hashes alone, a relabel inside the
+// range of the summary (same hash, 11 more bytes) must not read as "the summary saw the client's own items".
+func TestHashesAloneDoNotSayThatASummarySawTheClientItems(t *testing.T) {
+	quiet(t)
+	m1, m1r := spItem{"m1", 1000}, spItem{"m1", 1011}
+	c := []spItem{{"m0", 1000}, m1, {"m2", 1000}}
+	rl := spInPlace("rl", 1, m1, m1r, "1h")
+	rl.AfterHash = rl.BeforeHash
+	sum := spItem{"s", 100}
+	sm := spSum("c2", 0, []spItem{c[0], m1r}, sum, true)
+	sm.RemovedSizes = nil // hashes only
+	ts, res := spSession(
+		spStep{client: c, fwd: []spItem{c[0], m1r, c[2]}, ops: []Operation{rl}},
+		spStep{client: c, fwd: []spItem{sum, c[2]}, ops: []Operation{sm}},
+		spStep{client: c, fwd: []spItem{sum, c[2]}})
+	for _, r := range res {
+		noChecks(t, r)
+	}
+	wantActive(t, ts, "rl", "c2")
+}
+
+// round2, finding 1: a client body without item hashes keeps the old rules for a relabel at an insertion slot, also
+// when a splice carries its list.
+func TestARelabelAtAnInsertionSlotKeepsTheOldRulesWithoutClientItemHashes(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	x, xr := spItem{"x0", 500}, spItem{"x0", 511}
+	rl := spInPlace("rl", 2, x, xr, "1h")
+	rl.AfterHash = rl.BeforeHash
+	f1 := []spItem{client[0], client[1], xr, client[2]}
+	f2 := []spItem{client[0], client[1], x, client[2]}
+	run := func(strip bool) (string, []string) {
+		ins := spIns("c1", 2, []spItem{x}, true)
+		if strip {
+			ins = stripLists(ins)
+		}
+		ts, res := spSession(
+			spStep{client: client, fwd: f1, ops: []Operation{ins, rl}, noClientItems: true, cbp: bps5(msg(2)), fbp: []Breakpoint{{Pos: msg(2), TTL: "1h"}}},
+			spStep{client: client, fwd: f2, noClientItems: true, cbp: bps5(msg(2)), fbp: bps5(msg(2))})
+		return resultsJSON(t, res), spSort(activeIDs(ts))
+	}
+	gotR, gotA := run(false)
+	wantR, wantA := run(true)
+	if gotR != wantR || !slices.Equal(gotA, wantA) {
+		t.Fatalf("a client body without item hashes must keep the old rules: Active %v, want %v", gotA, wantA)
+	}
+}
+
+// A change of a part of the same item (Spans) moves the size, so the sum of the changes that a summary read is
+// unknown, and the size route must not decide a relabel on it. Here the host applied a span change (-11) and a
+// relabel (+11) on one item. The summary read the item at its client size. The relabel was read.
+func TestASpanChangeOnTheSameItemMakesTheSizeSumUnknown(t *testing.T) {
+	quiet(t)
+	c := spItems("m", 3, 1000)
+	z := spInPlace("z", 0, c[0], spItem{"m0", 800}, "")
+	z.BeforeHash, z.AfterHash = 0, 0
+	y := Operation{ID: "o-y", Kind: KindRewrite, Operator: "op.y", ChangeID: "y", At: msg(1), SizeBefore: Size{Bytes: 1000}, SizeAfter: Size{Bytes: 989},
+		Spans: []Span{{Section: SectionMessages, From: 1, To: 1, SizeBefore: Size{Bytes: 1000}, SizeAfter: Size{Bytes: 989}}}}
+	rl := spInPlace("rl", 1, spItem{"m1", 989}, spItem{"m1", 1000}, "1h")
+	rl.BeforeHash, rl.AfterHash = 0, 0
+	sum := spItem{"s", 100}
+	sm := spSum("c3", 0, []spItem{{"m0", 800}, {"m1", 1000}}, sum, true)
+	sm.RemovedHashes = nil // sizes only: the size route decides
+	ts, _ := spSession(
+		spStep{client: c, fwd: []spItem{{"m0", 800}, {"m1", 1000}, c[2]}, ops: []Operation{z, y, rl}},
+		spStep{client: c, fwd: []spItem{sum, c[2]}, ops: []Operation{sm}},
+		spStep{client: c, fwd: []spItem{sum, c[2]}})
+	wantActive(t, ts, "z", "y", "rl", "c3")
+}
+
+// round2, finding 1: a relabel on an inserted copy of a client message has the client's hash, and the mapped position
+// holds the anchor, the client's own message. The hash gives no verdict then. A summary without lists read the copy with the
+// relabel, so the relabel stays, although the forwarded body holds no mark at the client's message.
+func TestARelabelOnAnInsertedCopyOfAClientItemGetsNoHashVerdict(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	copyItem, copyR := spItem{"m2", 500}, spItem{"m2", 511}
+	rl := spInPlace("rl", 2, copyItem, copyR, "1h")
+	rl.AfterHash = rl.BeforeHash
+	sum := spItem{"s", 100}
+	ts, _ := spSession(
+		spStep{client: client, fwd: []spItem{client[0], client[1], copyR, client[2]}, ops: []Operation{spIns("c1", 2, []spItem{copyItem}, true), rl}},
+		spStep{client: client, fwd: []spItem{client[0], client[1], sum, client[2]}, ops: []Operation{spSum("c2", 2, []spItem{copyR}, sum, false)}},
+		spStep{client: client, fwd: []spItem{client[0], client[1], sum, client[2]}})
+	wantActive(t, ts, "c1", "rl", "c2")
+}

@@ -126,3 +126,28 @@ func TestSpliceFingerprintScripts(t *testing.T) {
 		})
 	}
 }
+
+// round2, finding 2: the Match of #204 tests the anchor relation. A summary that starts elsewhere than at the item
+// after a removal does not match, and nothing matches in the splice mode, where the shape is fixed.
+func TestTheMatchOfShape204TestsTheAnchor(t *testing.T) {
+	var match func(propScript, *propFailure) bool
+	for _, k := range propShapes {
+		if k.Issue == "accountant#204" {
+			match = k.Match
+		}
+	}
+	far := propScript{Init: []int{1000, 1000, 1000, 1000, 1000, 1000}, Steps: []propStep{
+		{Add: []propChange{{ID: "c1", Kind: "remove", Op: "A", Target: "m0", N: 1}, {ID: "c2", Kind: "summary", Op: "B", Target: "m5", N: 1, Size: 50}}}}}
+	near := far
+	near.Steps = []propStep{{Add: []propChange{{ID: "c1", Kind: "remove", Op: "A", Target: "m0", N: 1}, {ID: "c2", Kind: "summary", Op: "B", Target: "m1", N: 1, Size: 50}}}}
+	if match(far, nil) {
+		t.Error("a summary far from the removal must not match")
+	}
+	if !match(near, nil) {
+		t.Error("a summary at the item after the removal must match")
+	}
+	near.FPSplice = true
+	if match(near, nil) {
+		t.Error("nothing may match in the splice mode")
+	}
+}

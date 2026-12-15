@@ -8,9 +8,10 @@ import (
 
 // The golden test of backward compatibility (accountant#200, Option B, step 2): a splice that carries none of the
 // new lists gives exactly the result that the library gave before the fields existed. The scenarios use only
-// the old fields. The golden file was made from the code of origin/main, before the splice fingerprint and
-// before the fix of accountant#149 (the scenarios hold no pure removal at the tail of the body). Make it again
-// only when the rules change on purpose: ACCT_UPDATE_GOLDEN=1.
+// the old fields. The golden file was first made from the code of origin/main, before the splice fingerprint and
+// before the fix of accountant#149 (the scenarios hold no pure removal at the tail of the body). It was then
+// regenerated at RulesVersion 3: only the Version lines moved, no figure. Make it again only when the rules
+// change on purpose: ACCT_UPDATE_GOLDEN=1, and read the diff.
 
 type goldenRun struct {
 	Results []Result
