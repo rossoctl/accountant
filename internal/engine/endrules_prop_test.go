@@ -658,18 +658,6 @@ func clientIndex(key string) int {
 
 var propShapes = []propShape{
 	{
-		// A pure removal that the host does not stop, and that the engine then ends (direction "missing").
-		Name: "a pure removal is stored past its range", Issue: "accountant#149", AnyDir: true,
-		Match: func(s propScript, _ *propFailure) bool {
-			all, st := s.kinds()
-			return all["remove"] && !st["remove"]
-		},
-		Repro: propScript{Init: []int{1000, 1000, 1000}, Steps: []propStep{
-			{Add: []propChange{{ID: "c1", Kind: "remove", Op: "A", Target: "m1", N: 2}}},
-			{},
-		}},
-	},
-	{
 		// No splice in the script, and the host stops a change (the script says so) whose item has 2 other
 		// in-place changes. A re-report or a stop by the simulator does not count.
 		Name: "a stale change stays when a chain guard sees a partner that did not use its output", Issue: "accountant#199",

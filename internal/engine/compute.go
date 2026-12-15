@@ -390,6 +390,12 @@ func (r *Request) items(s ThreadState) []*item {
 				if j < k && (items[j].op.DryRun || items[j].bad != "") {
 					continue // it changed nothing upstream
 				}
+				if j == k && pureRemoval(it.op.MessageSplice) {
+					// A pure removal reports the item that follows the range, in its own output. The change
+					// sits at the start of the range, so keep At: undo gives the first item past the range,
+					// which is outside the body at the tail (accountant#149).
+					continue
+				}
 				it.spans[i].from = undo(it.spans[i].from, items[j].op.MessageSplice)
 				it.spans[i].to = undo(it.spans[i].to, items[j].op.MessageSplice)
 			}
@@ -416,6 +422,9 @@ func negative(op Operation) bool {
 	}
 	return false
 }
+
+// pureRemoval says whether s removes items and inserts none.
+func pureRemoval(s *MessageSplice) bool { return s != nil && s.Removed > 0 && s.Inserted == 0 }
 
 // undo maps a position in the output of a splice back to its input.
 func undo(p Position, s *MessageSplice) Position {
