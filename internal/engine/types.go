@@ -132,6 +132,15 @@ type Operation struct {
 
 	// a change to the message list, for mapping positions
 	MessageSplice *MessageSplice `json:"messageSplice,omitempty"`
+
+	// BeforeHash and AfterHash are the optional fingerprint of an in-place change of one whole item: the
+	// ItemHash of the item before the change and after it. The host sets both or neither, on the first
+	// report only. With them, a carried change ends by what the forwarded body holds, not by a guess from
+	// sizes and positions (design Q12, "The fingerprint rule"). 0 means not set. Not read for a change
+	// with Spans or a MessageSplice, for a DryRun, or when BeforeHash equals AfterHash (a change of a
+	// cache mark only): those keep the size rules.
+	BeforeHash uint64 `json:"beforeHash,omitempty"`
+	AfterHash  uint64 `json:"afterHash,omitempty"`
 }
 
 // Position is a place in the prompt. The provider hashes tools, then system, then messages.

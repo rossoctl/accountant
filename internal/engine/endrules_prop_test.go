@@ -66,6 +66,10 @@ type propScript struct {
 	// Raw turns off the rule that a change reported again makes every later change report again. The
 	// generator never sets it. A named case sets it to show that rule is needed.
 	Raw bool
+	// FP makes every in-place change carry its fingerprint (Operation.BeforeHash, AfterHash). The default
+	// mode sends none, so it tests the size rules as before. The generator never sets it: the test sets
+	// it on each script it runs in fingerprint mode, and the named cases show both modes.
+	FP bool
 }
 
 // shape names the kinds of change in a script, and the kinds that the host stops.
@@ -223,6 +227,7 @@ func (s propScript) play() *propFailure {
 					break
 				}
 				before := work[i].size
+				hashBefore := ItemHash([]byte(work[i].hash))
 				after := before + propRelabel
 				if c.Kind == "shrink" {
 					if before < 40 {
@@ -233,6 +238,9 @@ func (s propScript) play() *propFailure {
 				}
 				work[i].size = after
 				op.At, op.SizeBefore, op.SizeAfter = msg(i), Size{Bytes: before}, Size{Bytes: after}
+				if s.FP {
+					op.BeforeHash, op.AfterHash = hashBefore, ItemHash([]byte(work[i].hash)) // a relabel: equal hashes
+				}
 				ok = true
 			case "insert":
 				i := propIndex(work, c.Target)
@@ -482,7 +490,7 @@ func (s propScript) shrink(sig string) propScript {
 			}
 		}
 		cp := func() propScript {
-			c := propScript{Init: slices.Clone(s.Init), Raw: s.Raw}
+			c := propScript{Init: slices.Clone(s.Init), Raw: s.Raw, FP: s.FP}
 			for _, st := range s.Steps {
 				c.Steps = append(c.Steps, propStep{Append: slices.Clone(st.Append), Stop: slices.Clone(st.Stop),
 					Add: slices.Clone(st.Add), Rereport: slices.Clone(st.Rereport), Hot: st.Hot})
@@ -812,7 +820,29 @@ func TestEndRulesKnownShapes(t *testing.T) {
 	}
 }
 
-func TestEndRulesProperty(t *testing.T) {
+// With fingerprints on, a shape that sits on in-place changes must not fail. The shapes that need a splice
+// rule keep their failure: step 1 leaves splices on the size rules. The table says which.
+func TestEndRulesKnownShapesFingerprints(t *testing.T) {
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer slog.SetDefault(prev)
+	for _, k := range propShapes {
+		r := k.Repro
+		r.FP = true
+		f, base := r.play(), k.Repro.play()
+		t.Logf("%s: default fails=%v, fingerprints fail=%v", k.Issue, base != nil, f != nil)
+		if f != nil && base == nil {
+			t.Errorf("%s: passes by default and fails with fingerprints: %s", k.Issue, f.Detail)
+		}
+	}
+}
+
+func TestEndRulesProperty(t *testing.T) { runEndRulesProperty(t, false) }
+
+// The same scripts, with the fingerprint of every in-place change sent (accountant#200, Option B).
+func TestEndRulesPropertyFingerprints(t *testing.T) { runEndRulesProperty(t, true) }
+
+func runEndRulesProperty(t *testing.T, fp bool) {
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer slog.SetDefault(prev)
@@ -826,6 +856,7 @@ func TestEndRulesProperty(t *testing.T) {
 	known := map[string]int{}
 	for seed := first; seed < first+n; seed++ {
 		s := genScript(rand.New(rand.NewSource(int64(seed))), removals, hot)
+		s.FP = fp
 		f := s.play()
 		if f == nil {
 			continue

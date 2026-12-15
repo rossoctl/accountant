@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"time"
 )
@@ -278,6 +279,8 @@ type item struct {
 	spans  []span // in client space
 	ended  bool   // a later splice removed it, or a client edit took its position away (§4.5)
 	bad    string // the Unpriced reason when the operation cannot be priced
+	// fpApplied says the fingerprint rule found the output of the change in the forwarded body (fingerprinted).
+	fpApplied bool
 }
 
 type span struct {
@@ -649,6 +652,8 @@ type calcState struct {
 	countedBreak  *CacheEffect // the break that is part of the bill difference, found on the scratch pass
 	baselineBreak bool         // a break in the baseline covers the positions after the read: the client body lost them too
 
+	fwdItems bool // every position of the forwarded body has PosHash.Item: the fingerprint rule can run
+
 	derivedPingRead *Position // pingRead's cache; derivedPingOK is false when the ping read nothing
 	derivedPingOK   bool
 }
@@ -680,6 +685,13 @@ func (r *Request) newCalc(s ThreadState, items []*item, usage Usage) *calcState 
 		c.prevFwdBPs = c.fwd.breakpoints(p.ForwardedBreakpoints)
 		c.fwdFD = firstDiff(p.Forwarded, c.fwd)
 		c.clientFD = firstDiff(p.Client, c.client)
+	}
+	c.fwdItems = len(c.fwd.Pos) > 0
+	for _, p := range c.fwd.Pos {
+		if p.Item == 0 {
+			c.fwdItems = false
+			break
+		}
 	}
 	c.forwardPositions()
 	return c
@@ -725,7 +737,7 @@ func (c *calcState) forwardPositions() {
 	for ended := true; ended; {
 		ended = false
 		for k, it := range c.items {
-			if it.active && !it.ended && (c.takenOver(k, it) || c.deleted(k, it)) {
+			if it.active && !it.ended && !it.fpApplied && (c.takenOver(k, it) || c.deleted(k, it)) {
 				it.ended, ended = true, true
 			}
 		}
@@ -764,6 +776,19 @@ func (c *calcState) endSpans(k int, it *item, added bool) {
 		if i, ok := c.client.flat(c.clientSide(k, sp.from)); !ok || c.clientEdited(i) {
 			it.ended = true // the client edited at or before it, or compacted (§4.3)
 		}
+		if c.fingerprinted(it) {
+			if c.fingerprintApplies(k, it, sp) {
+				it.fpApplied = true // proof that it applies: no size rule ends it
+				continue
+			}
+			if !c.mayBeConsumed(k, sp) {
+				it.ended = true
+				continue
+			}
+			// An applied splice removed the item's place. Its output can be inside what the splice read, so
+			// the forwarded body has no hash of it and the hash proves nothing. The size rules decide, as
+			// before. A pure insertion removes nothing: the output would still be in the forwarded body.
+		}
 		fp, ok := c.fwdSide(k, sp.from)
 		if !ok {
 			it.ended = true
@@ -771,6 +796,55 @@ func (c *calcState) endSpans(k int, it *item, added bool) {
 			it.ended = true
 		}
 	}
+}
+
+// fingerprinted says whether the fingerprint rule decides item it (design Q12, "The fingerprint rule"): the
+// change edits one whole item in place, the host gave both hashes and they differ, and the forwarded body
+// has an item hash at every position. Any other change keeps the size rules, so a host that sends no
+// hashes sees no difference. A change of the cache mark only has equal hashes, and keeps the size rules
+// on purpose: the hash leaves the mark out, so it cannot tell the relabel from its absence. A splice
+// change has no one item to hash (step 2 of accountant#200).
+func (c *calcState) fingerprinted(it *item) bool {
+	op := it.op
+	return c.fwdItems && it.active && op.Kind == KindRewrite && !op.DryRun && op.MessageSplice == nil && len(op.Spans) == 0 &&
+		op.BeforeHash != 0 && op.AfterHash != 0 && op.BeforeHash != op.AfterHash &&
+		len(it.spans) == 1 && it.spans[0].before.Bytes > 0
+}
+
+// fingerprintApplies says whether the forwarded body still holds the output of the in-place change k. The
+// output is the AfterHash of the change, or the AfterHash at the end of a chain: a later change whose
+// BeforeHash is the AfterHash of the one before it, on the same item. The chain still applies while any
+// link of it is in the forwarded body. The change ends when none is: the host stopped it, or the client's
+// own item is back (BeforeHash), or another operator rewrote the item.
+//
+// The item is looked up at its mapped position first. When it is not there, the whole section is searched:
+// a 64-bit hash found elsewhere is better proof than a position that goes through splices, and a splice
+// the host stopped (not yet ended here) shifts the mapped position.
+func (c *calcState) fingerprintApplies(k int, it *item, sp span) bool {
+	hashes := []uint64{it.op.AfterHash}
+	for i := 0; i < len(hashes) && len(hashes) <= len(c.items); i++ { // a chain is as long as the list of changes
+		for _, o := range c.items {
+			if o.bad == "" && o.op.Kind == KindRewrite && !o.op.DryRun && o.op.BeforeHash == hashes[i] &&
+				o.op.AfterHash != 0 && o.op.AfterHash != o.op.BeforeHash && !slices.Contains(hashes, o.op.AfterHash) {
+				hashes = append(hashes, o.op.AfterHash)
+			}
+		}
+	}
+	if fp, ok := c.fwdSide(k, sp.from); ok {
+		if fi, ok := c.fwd.flat(fp); ok && slices.Contains(hashes, c.fwd.Pos[fi].Item) {
+			return true
+		}
+	}
+	si := sectionIndex(sp.from.Section)
+	if si < 0 {
+		return false
+	}
+	for j := c.fwd.Start[si]; j < c.fwd.sectionEnd(si); j++ {
+		if slices.Contains(hashes, c.fwd.Pos[j].Item) {
+			return true
+		}
+	}
+	return false
 }
 
 // modelSettingEnded says whether this request ends an active model setting (§4.6): the request does
@@ -1041,6 +1115,28 @@ func (c *calcState) deleted(k int, it *item) bool {
 //
 // A position in tools or system is never replaced.
 func (c *calcState) replacedBySplice(k int, sp span) bool { return c.spliceHit(k, sp, false) }
+
+// mayBeConsumed says whether an applied splice may have read the output of the in-place change k, so that
+// the forwarded body has no hash of it and the hash proves nothing. That is so when a splice that removes
+// items (a summary or a removal) covers the position. It is also so when the position is ambiguous (a
+// pure insertion put another item at its slot, see replacedBySplice) and a removing splice is applied
+// anywhere, because the change may then sit in that splice's range. A pure insertion alone consumes
+// nothing: the output would still be in the forwarded body.
+func (c *calcState) mayBeConsumed(k int, sp span) bool {
+	p, removing := sp.from, false
+	for _, j := range c.splicers {
+		it := c.items[j]
+		if it.ended || it.bad != "" || it.op.DryRun {
+			continue
+		}
+		removing = removing || it.op.MessageSplice.Removed > 0
+		var ok bool
+		if p, ok = apply(p, it.op.MessageSplice, false); !ok {
+			return true
+		}
+	}
+	return removing && c.replacedBySplice(k, sp)
+}
 
 // onInsertedSlot says whether span sp may edit an item that a pure insertion added: it sits at the
 // insertion's start and did not measure the client's own bytes there. Such an item has no client position,

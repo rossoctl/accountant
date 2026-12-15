@@ -57,6 +57,8 @@ type wirePos struct {
 	// a removal of a thinking block after a restart still saves its own count.
 	OpaqueCounted int32 `json:"opaqueCounted,omitempty"`
 	OpaqueTokens  int32 `json:"opaqueTokens,omitempty"`
+	// Item is PosHash.Item as a decimal string, "" when unset.
+	Item string `json:"item,omitempty"`
 }
 
 func toWireBody(b Body) wireBody {
@@ -64,6 +66,9 @@ func toWireBody(b Body) wireBody {
 	for i, p := range b.Pos {
 		w.Pos[i] = wirePos{Hash: strconv.FormatUint(p.Hash, 10), Bytes: p.Bytes, Media: p.Media, Opaque: p.Opaque,
 			OpaqueCounted: p.OpaqueCounted, OpaqueTokens: p.OpaqueTokens}
+		if p.Item != 0 {
+			w.Pos[i].Item = strconv.FormatUint(p.Item, 10)
+		}
 	}
 	return w
 }
@@ -79,6 +84,11 @@ func fromWireBody(w wireBody) (Body, error) {
 			return Body{}, err
 		}
 		b.Pos[i] = PosHash{Hash: h, Bytes: p.Bytes, Media: p.Media, Opaque: p.Opaque, OpaqueCounted: p.OpaqueCounted, OpaqueTokens: p.OpaqueTokens}
+		if p.Item != "" {
+			if b.Pos[i].Item, err = strconv.ParseUint(p.Item, 10, 64); err != nil {
+				return Body{}, err
+			}
+		}
 	}
 	b.buildPrefix()
 	return b, nil

@@ -212,6 +212,10 @@ func Figure(in FigureInput, p SizedPricer) USDFigure { return engine.Figure(in, 
 // The Ratio API did not change it: the Ratio path is opt-in, and a nil Ratio changes no figure.
 const RulesVersion = engine.RulesVersion
 
+// ItemHash is the hash of one position's bytes, as NewBody keeps it in PosHash.Item. A host sets
+// Operation.BeforeHash and AfterHash with it. See docs/design.md, Q12.
+func ItemHash(p []byte) uint64 { return engine.ItemHash(p) }
+
 // HeadTier is the tier the head of a request's prefix was billed at, from its usage.
 func HeadTier(u Usage) Tier { return engine.HeadTier(u) }
 
