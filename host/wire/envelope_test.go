@@ -332,3 +332,45 @@ func TestEnvelopeOpsMatchesConnectorByServer(t *testing.T) {
 		t.Errorf("connector body, added b: %+v", op)
 	}
 }
+
+func TestEnvelopeOpsStandaloneCachePointIsNoSystemBlock(t *testing.T) {
+	msgs := `"messages":[{"role":"user","content":"hi"}]`
+	cp := `{"cachePoint":{"type":"default"}}`
+	// A rewrite of the last system block anchors at its kept index (1), not its wire index (2).
+	cl := `{"system":[{"text":"a"},` + cp + `,{"text":"b one"}],` + msgs + `}`
+	fw := `{"system":[{"text":"a"},` + cp + `,{"text":"b two now"}],` + msgs + `}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	if op.At.Section != accountant.SectionSystem || op.At.Index != 1 {
+		t.Errorf("rewrite anchored at %+v, want system index 1", op.At)
+	}
+	// A moved, added, dropped or relabelled standalone mark books no operation.
+	for _, other := range []string{
+		`{"system":[{"text":"a"},{"text":"b one"},` + cp + `],` + msgs + `}`,
+		`{"system":[{"text":"a"},{"text":"b one"}],` + msgs + `}`,
+		`{"system":[{"text":"a"},{"cachePoint":{"type":"default","ttl":"1h"}},{"text":"b one"}],` + msgs + `}`,
+	} {
+		if ops := EnvelopeOps([]byte(cl), []byte(other), testPrefix, testNS, nil); len(ops) != 0 {
+			t.Errorf("want no op, got %+v for %s", ops, other)
+		}
+	}
+	// The same for tools.
+	tcl := `{"tools":[{"name":"a"},` + cp + `,{"name":"b"}],` + msgs + `}`
+	tfw := `{"tools":[{"name":"a"},{"name":"b"},` + cp + `],` + msgs + `}`
+	if ops := EnvelopeOps([]byte(tcl), []byte(tfw), testPrefix, testNS, nil); len(ops) != 0 {
+		t.Errorf("tools: want no op, got %+v", ops)
+	}
+}
+
+func TestEnvelopeOpsRootRelabelSkipsStandaloneCachePoint(t *testing.T) {
+	msgs := `"messages":[{"role":"user","content":"hi"}]`
+	cp := `{"cachePoint":{"type":"default"}}`
+	cl := `{"cache_control":{"type":"ephemeral"},"system":[` + cp + `,{"text":"a"}],` + msgs + `}`
+	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"system":[` + cp + `,{"text":"a"}],` + msgs + `}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	if op.Operator != testPrefix+OpHeadTTL || op.At.Section != accountant.SectionSystem || op.At.Index != 0 {
+		t.Errorf("root relabel op = %+v", op)
+	}
+	if op.ChangeID != ContentChangeID("headttl:root:", json.RawMessage(`{"text":"a"}`)) {
+		t.Errorf("anchored on the standalone entry: %+v", op)
+	}
+}

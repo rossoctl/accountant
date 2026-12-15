@@ -166,3 +166,39 @@ func TestAllMarksAsk1h_CachePoint(t *testing.T) {
 		}
 	}
 }
+
+// The hash walk and the mark walk agree: a cachePoint key leaves the hash exactly where
+// eachCachePoint counts it as a mark, and stays as data elsewhere.
+func TestCachePoint_HashAndMarkWalkAgree(t *testing.T) {
+	hashOf := func(body string) []string { return hashes(t, body) }
+	// (a) A cachePoint key on a message itself is data: it stays in the hash, and is no breakpoint.
+	withKey := `{"messages":[{"role":"user","cachePoint":{"type":"default"},"content":"x"}]}`
+	without := `{"messages":[{"role":"user","content":"x"}]}`
+	if hashOf(withKey)[0] == hashOf(without)[0] {
+		t.Error("a cachePoint key on a message left the hash")
+	}
+	eqBps(t, bps(t, withKey), nil)
+	// (b) An escaped key is treated like the literal one: it leaves the hash and is a breakpoint,
+	// and an escaped standalone entry is no position.
+	esc := `{"system":[{"text":"a","cachePoint":{"type":"default","ttl":"1h"}}],"messages":[{"role":"user","content":"x"}]}`
+	plain := `{"system":[{"text":"a"}],"messages":[{"role":"user","content":"x"}]}`
+	sameHashes(t, esc, plain)
+	eqBps(t, bps(t, esc), []accountant.Breakpoint{{Pos: pos(accountant.SectionSystem, 0), TTL: "1h"}})
+	if !AllMarksAsk1h([]byte(esc)) {
+		t.Error("an escaped 1h cachePoint key is not counted by AllMarksAsk1h")
+	}
+	escEntry := `{"system":[{"text":"a"},{"cachePoint":{"type":"default"}}],"messages":[{"role":"user","content":"x"}]}`
+	sameHashes(t, escEntry, plain)
+	eqBps(t, bps(t, escEntry), []accountant.Breakpoint{{Pos: pos(accountant.SectionSystem, 0), TTL: "5m"}})
+	// (c) A cachePoint key on a block inside a tool_result's own content is data: it stays in the
+	// hash, and is no breakpoint.
+	nested := `{"messages":[{"role":"user","content":[{"toolResult":{},"content":[{"text":"r","cachePoint":{"type":"default"}}]}]}]}`
+	nestedPlain := `{"messages":[{"role":"user","content":[{"toolResult":{},"content":[{"text":"r"}]}]}]}`
+	if hashOf(nested)[0] == hashOf(nestedPlain)[0] {
+		t.Error("a nested cachePoint key left the hash")
+	}
+	eqBps(t, bps(t, nested), nil)
+	if AllMarksAsk1h([]byte(nested)) {
+		t.Error("a nested cachePoint was counted")
+	}
+}

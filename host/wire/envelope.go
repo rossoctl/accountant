@@ -69,7 +69,7 @@ func EnvelopeOps(client, forwarded []byte, operatorPrefix, changeNS string, owne
 		return nil
 	}
 	n := naming{operatorPrefix: operatorPrefix, changeNS: changeNS, owner: owner}
-	ops := n.toolsOps(secCl.tools.Array(), secFw.tools.Array())
+	ops := n.toolsOps(keptEntries(secCl.tools), keptEntries(secFw.tools))
 	ops = append(ops, n.systemOps(systemBlocks(secCl), systemBlocks(secFw))...)
 	return append(ops, n.rootTTLOps(secCl, client, forwarded)...)
 }
@@ -104,8 +104,8 @@ func (n naming) rootTTLOps(sec sections, client, forwarded []byte) []accountant.
 	switch sys := systemBlocks(sec); {
 	case len(sys) > 0:
 		at, raw = accountant.Position{Section: accountant.SectionSystem}, sys[0]
-	case len(sec.tools.Array()) > 0:
-		at, raw = accountant.Position{Section: accountant.SectionTools}, sec.tools.Array()[0].Raw
+	case len(keptEntries(sec.tools)) > 0:
+		at, raw = accountant.Position{Section: accountant.SectionTools}, keptEntries(sec.tools)[0].Raw
 	case len(sec.messages.Array()) > 0:
 		at, raw = accountant.Position{Section: accountant.SectionMessages}, sec.messages.Array()[0].Raw
 	default:
@@ -223,14 +223,29 @@ func (n naming) systemOps(cl, fw []string) []accountant.Operation {
 	return ops
 }
 
+// keptEntries is the elements of a tools or system array that Parse keeps as positions: it skips a
+// standalone cachePoint entry (isStandaloneCachePoint), which is a mark and not content.
+func keptEntries(arr gjson.Result) []gjson.Result {
+	var out []gjson.Result
+	arr.ForEach(func(_, v gjson.Result) bool {
+		if !isStandaloneCachePoint(v) {
+			out = append(out, v)
+		}
+		return true
+	})
+	return out
+}
+
 // systemBlocks is the system section as accountant.NewBody hashes it: a string system prompt is one
-// block. On the Responses wire instructions stand in for system, as scan already folds them.
+// block, and a standalone cachePoint entry of an array is no block (Parse drops it). On the Responses wire instructions stand in for system, as scan already folds them.
 func systemBlocks(sec sections) []string {
 	s := sec.system
 	switch {
 	case s.IsArray():
 		var out []string
-		s.ForEach(func(_, v gjson.Result) bool { out = append(out, v.Raw); return true })
+		for _, v := range keptEntries(s) {
+			out = append(out, v.Raw)
+		}
 		return out
 	case s.Exists():
 		return []string{s.Raw}
