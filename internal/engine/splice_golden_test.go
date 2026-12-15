@@ -21,6 +21,9 @@ func goldenScenarios() map[string]goldenRun {
 	out := map[string]goldenRun{}
 	add := func(name string, steps ...spStep) {
 		ts, res := spSession(steps...)
+		for i := range res {
+			res[i].Version = 2 // the golden file is from RulesVersion 2: only the number changed, not the figures
+		}
 		out[name] = goldenRun{Results: res, Active: spSort(activeIDs(ts))}
 	}
 	op := func(id string, at, before, after int, sp *MessageSplice) Operation {

@@ -2028,7 +2028,7 @@ func RemovalSaving(in RemovalInput, p SizedPricer) RemovalFigure
   stay when the two sizes sit on different sides of a price line, as `Figure` does. With rates that rise with
   size, that term is positive, so the figure is a lower bound of the full counterfactual.
 - **Rules version (R46).** `RemovalFigure.Version` is `RulesVersion`, the same number as `Result.Version`. A host
-  that records the figure stores it as `OpsVersion`. A change to the tier rule or the size rule changes it. It is 2 since the cache split effect was removed: a request that carries a `cg:cachesplit:` item prices differently. The `Ratio` API did not change it: that path is opt-in and a nil `Ratio` changes no figure.
+  that records the figure stores it as `OpsVersion`. A change to the tier rule or the size rule changes it. It is 3 since Option B (accountant#200): a carried change can end by item fingerprints, and a pure removal is stored at the start of its range. It was 2 since the cache split effect was removed: a request that carries a `cg:cachesplit:` item prices differently. The `Ratio` API did not change it: that path is opt-in and a nil `Ratio` changes no figure.
 
 ### 6.7 When a host books no saving
 
@@ -2537,7 +2537,7 @@ Where a question has test cases, a host that compares them with its own code mar
     sum check is not affected, because the two claims cancel.
 
     **Compatibility.** A change without the hashes, or a forwarded body without `Item`, runs the rules above, so a
-    host that sends nothing sees no difference and no booked figure changes. `RulesVersion` stays 2 for this reason.
+    host that sends nothing sees no difference and no booked figure changes. `RulesVersion` is 3 for Option B (the rules changed for hosts that send hashes, and for pure removals).
     A snapshot keeps both hashes and `PosHash.Item`.
 
 - <a id="q13"></a>**Q13. How the state recovers.** A context operator reports a change once. If the Tracker loses a
