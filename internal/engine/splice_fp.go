@@ -202,7 +202,11 @@ func (c *calcState) removesOnlyEnded(op Operation) bool {
 	if rem == nil {
 		return false
 	}
+	cli := messageItems(c.client)
 	for _, h := range rem {
+		if slices.Contains(cli, h) {
+			return false // a hash of a client message: the item may be the client's own, not the ended splice's
+		}
 		found := false
 		for _, j := range c.splicers {
 			o := c.items[j]
@@ -475,6 +479,9 @@ func (c *calcState) readOf(k int, it *item, state map[int]readState) readState {
 			(c.onInsertedSlot(o, other.spans[0]) && !c.onClientItem(other)) || c.otherItemByHash(it, other) {
 			continue
 		}
+		if c.dupHash(other) || c.dupHash(it) {
+			return readUnknown // the hash names two items: the other change may be on this item or not
+		}
 		d := other.spans[0].after.Bytes - other.spans[0].before.Bytes
 		switch {
 		case !other.active || state[o] == readYes:
@@ -557,6 +564,21 @@ func (c *calcState) otherItemByHash(a, b *item) bool {
 		}
 	}
 	return true
+}
+
+// dupHash says whether the item of the change has a hash that an inserted item shares with a client message: the
+// hash then names two items, and no rule may use it to tell the change's item from another change's item.
+func (c *calcState) dupHash(it *item) bool {
+	if !c.clientItems || it.op.BeforeHash == 0 {
+		return false
+	}
+	made, cli := c.insertedHashSet(), messageItems(c.client)
+	for _, h := range c.chainBack(it.op.BeforeHash) {
+		if made[h] && slices.Contains(cli, h) {
+			return true
+		}
+	}
+	return false
 }
 
 // onClientItem says whether the change edits an item of the client's own messages, by hash: the hash before the

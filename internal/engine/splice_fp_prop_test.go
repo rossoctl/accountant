@@ -14,6 +14,18 @@ var spliceFPScripts = []struct {
 	Script propScript
 }{
 	// Duplicate hashes (Dup): an item that a splice inserts has the text of a client message.
+	{"dup: a summary of the last client message whose output has its hash, and a stopped summary with the same hash (accountant#218 gap D, case 2)",
+		propScript{Dup: true, Init: []int{3722, 463, 2826, 3895, 3444, 4036}, Steps: []propStep{
+			{Add: []propChange{{ID: "c1", Kind: "summary", Op: "C", Target: "m5", N: 1, Size: 189}, {ID: "c2", Kind: "summary", Op: "C", Target: "m0", N: 2, Size: 107}}},
+			{Stop: []string{"c2"}, Add: []propChange{{ID: "c3", Kind: "remove", Op: "A", Target: "m0", N: 1}}},
+			{},
+		}}},
+	{"dup: a relabel on a client item and a relabel on an inserted copy of it, and a summary that reads both (accountant#218 gap D)",
+		propScript{Dup: true, Init: []int{2020, 3672, 1167, 2007, 1893}, Steps: []propStep{
+			{Add: []propChange{{ID: "rl-m4", Kind: "relabel", Op: "headttl", Target: "m4"}, {ID: "c1", Kind: "shrink", Op: "B", Target: "m1", Frac: 37}, {ID: "c2", Kind: "insert", Op: "C", Target: "m4", N: 1, Size: 565}}},
+			{Rereport: []string{"c1"}, Add: []propChange{{ID: "c3", Kind: "summary", Op: "B", Target: "m3", N: 3, Size: 131}}},
+			{},
+		}}},
 	{"dup: a summary whose output has the hash of an item it removed is not its own proof of an ended run",
 		propScript{Dup: true, Init: []int{3920, 3099, 1370}, Steps: []propStep{
 			{Append: []int{2201}, Add: []propChange{{ID: "c3", Kind: "summary", Op: "B", Target: "m1", N: 2, Size: 119}}},
