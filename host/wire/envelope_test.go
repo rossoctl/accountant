@@ -374,3 +374,51 @@ func TestEnvelopeOpsRootRelabelSkipsStandaloneCachePoint(t *testing.T) {
 		t.Errorf("anchored on the standalone entry: %+v", op)
 	}
 }
+
+func TestEnvelopeOpsCachePointKeyRelabelBooksHeadTTL(t *testing.T) {
+	msgs := `"messages":[{"role":"user","content":"hi"}]`
+	clBlk := `{"text":"sys","cachePoint":{"type":"default"}}`
+	fwBlk := `{"text":"sys","cachePoint":{"type":"default","ttl":"1h"}}`
+	cl := `{"system":[` + clBlk + `],` + msgs + `}`
+	fw := `{"system":[` + fwBlk + `],` + msgs + `}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	if op.Operator != testPrefix+OpHeadTTL || op.At.Section != accountant.SectionSystem || op.At.Index != 0 {
+		t.Errorf("system relabel op = %+v", op)
+	}
+	if op.ChangeID != TextChangeID("headttl:0:", "sys") {
+		t.Errorf("system relabel ChangeID = %q", op.ChangeID)
+	}
+	if op.SizeBefore.Bytes != len(clBlk) || op.SizeAfter.Bytes != len(fwBlk) {
+		t.Errorf("system relabel sizes = %d -> %d", op.SizeBefore.Bytes, op.SizeAfter.Bytes)
+	}
+
+	// A tool: the relabel is booked as headttl with the declaration's name.
+	clTool := `{"name":"a","cachePoint":{"type":"default"}}`
+	fwTool := `{"name":"a","cachePoint":{"type":"default","ttl":"1h"}}`
+	tcl := `{"tools":[` + clTool + `],` + msgs + `}`
+	tfw := `{"tools":[` + fwTool + `],` + msgs + `}`
+	op = one(t, EnvelopeOps([]byte(tcl), []byte(tfw), testPrefix, testNS, nil))
+	if op.Operator != testPrefix+OpHeadTTL || op.At.Section != accountant.SectionTools {
+		t.Errorf("tool relabel op = %+v", op)
+	}
+	if op.ChangeID != TextChangeID("headttl:", "a") {
+		t.Errorf("tool relabel ChangeID = %q", op.ChangeID)
+	}
+	if op.SizeBefore.Bytes != len(clTool) || op.SizeAfter.Bytes != len(fwTool) {
+		t.Errorf("tool relabel sizes = %d -> %d", op.SizeBefore.Bytes, op.SizeAfter.Bytes)
+	}
+
+	// A tool rewritten and relabelled: a rewrite up to the unlabelled bytes, then the headttl op.
+	rwTool := `{"name":"a","description":"d","cachePoint":{"type":"default","ttl":"1h"}}`
+	ops := EnvelopeOps([]byte(tcl), []byte(`{"tools":[`+rwTool+`],`+msgs+`}`), testPrefix, testNS, nil)
+	if len(ops) != 2 || ops[1].Operator != testPrefix+OpHeadTTL {
+		t.Errorf("rewrite+relabel ops = %+v", ops)
+	}
+
+	// A standalone entry relabel books nothing (known limit: its premium is not booked).
+	scl := `{"system":[{"text":"a"},{"cachePoint":{"type":"default"}}],` + msgs + `}`
+	sfw := `{"system":[{"text":"a"},{"cachePoint":{"type":"default","ttl":"1h"}}],` + msgs + `}`
+	if ops := EnvelopeOps([]byte(scl), []byte(sfw), testPrefix, testNS, nil); len(ops) != 0 {
+		t.Errorf("standalone relabel booked %+v", ops)
+	}
+}

@@ -180,14 +180,15 @@ func TestCachePoint_HashAndMarkWalkAgree(t *testing.T) {
 	eqBps(t, bps(t, withKey), nil)
 	// (b) An escaped key is treated like the literal one: it leaves the hash and is a breakpoint,
 	// and an escaped standalone entry is no position.
-	esc := `{"system":[{"text":"a","cachePoint":{"type":"default","ttl":"1h"}}],"messages":[{"role":"user","content":"x"}]}`
+	// The raw strings below hold the JSON escape for P inside the key, so only a gate that decodes escapes finds it.
+	esc := `{"system":[{"text":"a","cache\u0050oint":{"type":"default","ttl":"1h"}}],"messages":[{"role":"user","content":"x"}]}`
 	plain := `{"system":[{"text":"a"}],"messages":[{"role":"user","content":"x"}]}`
 	sameHashes(t, esc, plain)
 	eqBps(t, bps(t, esc), []accountant.Breakpoint{{Pos: pos(accountant.SectionSystem, 0), TTL: "1h"}})
 	if !AllMarksAsk1h([]byte(esc)) {
 		t.Error("an escaped 1h cachePoint key is not counted by AllMarksAsk1h")
 	}
-	escEntry := `{"system":[{"text":"a"},{"cachePoint":{"type":"default"}}],"messages":[{"role":"user","content":"x"}]}`
+	escEntry := `{"system":[{"text":"a"},{"cache\u0050oint":{"type":"default"}}],"messages":[{"role":"user","content":"x"}]}`
 	sameHashes(t, escEntry, plain)
 	eqBps(t, bps(t, escEntry), []accountant.Breakpoint{{Pos: pos(accountant.SectionSystem, 0), TTL: "5m"}})
 	// (c) A cachePoint key on a block inside a tool_result's own content is data: it stays in the
