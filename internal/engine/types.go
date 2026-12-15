@@ -149,6 +149,59 @@ type Operation struct {
 	// mapped position, and it ends otherwise (design Q12, "The fingerprint rule"). Without it, the size
 	// rules decide.
 	SetsTTL string `json:"setsTTL,omitempty"`
+
+	// InsertedHashes, RemovedHashes and RemovedSizes are the optional fingerprint of a MessageSplice (a
+	// summary, a pure insertion or a pure removal), set on the first report only. They describe the splice's
+	// own input and output, so they are exact when an earlier operator changed an item first.
+	//   - InsertedHashes: the ItemHash of each item the splice inserted, in order. Its length must be
+	//     MessageSplice.Inserted.
+	//   - RemovedHashes: the ItemHash of each item the splice read and removed, in order, as it read them.
+	//     Its length must be MessageSplice.Removed.
+	//   - RemovedSizes: the size in bytes of each removed item, as the splice read it, with its cache marks
+	//     (the size that SizeBefore sums). Its length must be MessageSplice.Removed and its sum must be
+	//     SizeBefore.Bytes.
+	// A list with another length, a zero hash, a negative size or a wrong sum is not set: the library does not
+	// guess, and the size rules decide as before. With the lists, a carried splice ends by what the forwarded
+	// body holds, not by item counts and positions (design Q12, "The splice fingerprint"). Not read for a
+	// DryRun or a change without a MessageSplice.
+	InsertedHashes []uint64 `json:"insertedHashes,omitempty"`
+	RemovedHashes  []uint64 `json:"removedHashes,omitempty"`
+	RemovedSizes   []int32  `json:"removedSizes,omitempty"`
+}
+
+// insertedHashes is the splice's InsertedHashes when the list is well-formed, and nil otherwise.
+func (op Operation) insertedHashes() []uint64 {
+	if s := op.MessageSplice; op.DryRun || s == nil || s.Inserted <= 0 || len(op.InsertedHashes) != s.Inserted || slices.Contains(op.InsertedHashes, 0) {
+		return nil
+	}
+	return op.InsertedHashes
+}
+
+// removedHashes is the splice's RemovedHashes when the list is well-formed, and nil otherwise.
+func (op Operation) removedHashes() []uint64 {
+	if s := op.MessageSplice; op.DryRun || s == nil || s.Removed <= 0 || len(op.RemovedHashes) != s.Removed || slices.Contains(op.RemovedHashes, 0) {
+		return nil
+	}
+	return op.RemovedHashes
+}
+
+// removedSizes is the splice's RemovedSizes when the list is well-formed, and nil otherwise.
+func (op Operation) removedSizes() []int32 {
+	s := op.MessageSplice
+	if op.DryRun || s == nil || s.Removed <= 0 || len(op.RemovedSizes) != s.Removed {
+		return nil
+	}
+	sum := 0
+	for _, n := range op.RemovedSizes {
+		if n < 0 {
+			return nil
+		}
+		sum += int(n)
+	}
+	if sum != op.SizeBefore.Bytes {
+		return nil
+	}
+	return op.RemovedSizes
 }
 
 // Position is a place in the prompt. The provider hashes tools, then system, then messages.

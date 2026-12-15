@@ -1,0 +1,128 @@
+package engine
+
+import (
+	"io"
+	"log/slog"
+	"testing"
+)
+
+// Named scripts for the splice fingerprint. Each one is the smallest script that the random run found for a
+// rule of splice_fp.go. With the in-place and splice fingerprints on (FP and FPSplice), each must pass. The
+// log shows the result by default and with in-place fingerprints only.
+var spliceFPScripts = []struct {
+	Name   string
+	Script propScript
+}{
+	{"a stopped relabel under a summary, after a shrink and an insertion (a change on a client item at the slot of an insertion)",
+		propScript{Init: []int{345, 1023, 1096}, Steps: []propStep{
+			{Add: []propChange{{ID: "rl-m2", Kind: "relabel", Op: "headttl", Target: "m2"}, {ID: "c1", Kind: "shrink", Op: "C", Target: "m2", Frac: 37}}},
+			{Add: []propChange{{ID: "c3", Kind: "insert", Op: "B", Target: "m2", N: 2, Size: 807}}},
+			{Append: []int{3205}, Add: []propChange{{ID: "c4", Kind: "shrink", Op: "B", Target: "m2", Frac: 58}, {ID: "c5", Kind: "summary", Op: "A", Target: "m2", N: 1, Size: 138}}},
+			{},
+		}}},
+	{"a stopped shrink on an inserted item, and a summary elsewhere",
+		propScript{Init: []int{1426, 839, 1617, 2434}, Steps: []propStep{
+			{Add: []propChange{{ID: "c1", Kind: "insert", Op: "B", Target: "m3", N: 2, Size: 375}}},
+			{Add: []propChange{{ID: "c2", Kind: "summary", Op: "A", Target: "m2", N: 1, Size: 136}, {ID: "c3", Kind: "shrink", Op: "B", Target: "ic1.1", Frac: 51}}},
+			{Stop: []string{"c3"}},
+		}}},
+	{"an insertion inside the run of another insertion, then a summary of both",
+		propScript{Init: []int{3187, 1046}, Steps: []propStep{
+			{Add: []propChange{{ID: "c1", Kind: "insert", Op: "B", Target: "m1", N: 3, Size: 732}}},
+			{Append: []int{1996, 2784}, Add: []propChange{{ID: "c3", Kind: "insert", Op: "A", Target: "ic1.1", N: 1, Size: 467}}},
+			{Add: []propChange{{ID: "c4", Kind: "summary", Op: "A", Target: "m1", N: 3, Size: 121}}},
+			{},
+		}}},
+	{"a removal of one item of an insertion, then the insertion stops",
+		propScript{Init: []int{1181, 3266, 2572}, Steps: []propStep{
+			{Add: []propChange{{ID: "c3", Kind: "insert", Op: "C", Target: "m2", N: 3, Size: 534}}},
+			{Add: []propChange{{ID: "c5", Kind: "remove", Op: "A", Target: "ic3.1", N: 1}}},
+			{Stop: []string{"c3"}},
+		}}},
+	{"a summary stops and a change is added in the same request",
+		propScript{Init: []int{531, 3575, 3180}, Steps: []propStep{
+			{Add: []propChange{{ID: "c1", Kind: "summary", Op: "A", Target: "m0", N: 2, Size: 155}}},
+			{Append: []int{2675, 2040}, Stop: []string{"c1"}, Add: []propChange{{ID: "rl-m4", Kind: "relabel", Op: "headttl", Target: "m4"}}},
+			{},
+		}}},
+	{"a removal stops and a change takes its item",
+		propScript{Init: []int{3752, 3962}, Steps: []propStep{
+			{Add: []propChange{{ID: "c1", Kind: "remove", Op: "C", Target: "m1", N: 1}}},
+			{Stop: []string{"c1"}, Add: []propChange{{ID: "c2", Kind: "shrink", Op: "A", Target: "m1", Frac: 44}}},
+			{},
+		}}},
+	{"a removal stops and a new removal takes the same item",
+		propScript{Init: []int{3036, 334}, Steps: []propStep{
+			{Append: []int{727, 1589}, Add: []propChange{{ID: "c1", Kind: "remove", Op: "A", Target: "m3", N: 1}}},
+			{Stop: []string{"c1"}, Add: []propChange{{ID: "c2", Kind: "remove", Op: "A", Target: "m3", N: 1}}},
+			{},
+		}}},
+	{"a stopped shrink, and a new shrink of the same item that a summary then reads (2 branches)",
+		propScript{Init: []int{1075, 4220, 2043, 3477, 3199, 1801}, Steps: []propStep{
+			{Add: []propChange{{ID: "c3", Kind: "shrink", Op: "A", Target: "m5", Frac: 51}, {ID: "c4", Kind: "shrink", Op: "B", Target: "m5", Frac: 58}}},
+			{Stop: []string{"c3"}, Add: []propChange{{ID: "c5", Kind: "summary", Op: "C", Target: "m5", N: 1, Size: 171}}},
+			{},
+		}}},
+	{"a summary that starts inside an insertion, then a summary of the item after it",
+		propScript{Init: []int{1160, 3848, 3336, 2806}, Steps: []propStep{
+			{Add: []propChange{{ID: "c1", Kind: "insert", Op: "A", Target: "m2", N: 3, Size: 739}, {ID: "c2", Kind: "summary", Op: "C", Target: "m0", N: 3, Size: 136}}},
+			{Add: []propChange{{ID: "c8", Kind: "summary", Op: "A", Target: "m2", N: 1, Size: 129}}},
+			{},
+		}}},
+	{"a stopped shrink on an inserted item, a new shrink of the item, and a summary that reads it (2 branches at an insertion slot)",
+		propScript{Init: []int{1000, 2000, 3000}, Steps: []propStep{
+			{Add: []propChange{{ID: "c1", Kind: "insert", Op: "B", Target: "m1", N: 2, Size: 500}, {ID: "c2", Kind: "shrink", Op: "A", Target: "ic1.0", Frac: 50}}},
+			{Stop: []string{"c2"}, Add: []propChange{{ID: "c4", Kind: "shrink", Op: "C", Target: "ic1.0", Frac: 70}, {ID: "c5", Kind: "summary", Op: "A", Target: "ic1.0", N: 3, Size: 100}}},
+			{},
+		}}},
+	{"a stopped relabel on a client item at the slot of an insertion, inside a later summary",
+		propScript{Init: []int{1136, 3807, 3566}, Steps: []propStep{
+			{Add: []propChange{{ID: "c1", Kind: "insert", Op: "C", Target: "m2", N: 2, Size: 712}, {ID: "c2", Kind: "shrink", Op: "C", Target: "m2", Frac: 44}}},
+			{Add: []propChange{{ID: "rl-m2", Kind: "relabel", Op: "headttl", Target: "m2"}}},
+			{Append: []int{1222}, Add: []propChange{{ID: "c5", Kind: "summary", Op: "C", Target: "m2", N: 2, Size: 196}}},
+			{},
+		}}},
+	{"a stopped relabel and a stopped shrink of one item, and a summary that reads the item with a new shrink",
+		propScript{Init: []int{2936, 1824}, Steps: []propStep{
+			{Add: []propChange{{ID: "rl-m1", Kind: "relabel", Op: "headttl", Target: "m1"}, {ID: "c1", Kind: "shrink", Op: "B", Target: "m1", Frac: 37}, {ID: "c2", Kind: "shrink", Op: "B", Target: "m1", Frac: 44}}},
+			{Append: []int{2705}, Stop: []string{"c1"}, Add: []propChange{{ID: "c3", Kind: "summary", Op: "B", Target: "m0", N: 2, Size: 180}}},
+			{},
+		}}},
+	{"a stopped relabel at an insertion slot after a shrink of the inserted run, and a summary that reads the item",
+		propScript{Init: []int{1732, 965, 407}, Steps: []propStep{
+			{Add: []propChange{{ID: "rl-m2", Kind: "relabel", Op: "headttl", Target: "m2"}, {ID: "c1", Kind: "insert", Op: "B", Target: "m2", N: 3, Size: 297}}},
+			{Add: []propChange{{ID: "c3", Kind: "shrink", Op: "B", Target: "ic1.1", Frac: 51}}},
+			{Append: []int{2625}, Stop: []string{"c1"}, Add: []propChange{{ID: "rl-m3", Kind: "relabel", Op: "headttl", Target: "m3"}, {ID: "c5", Kind: "summary", Op: "C", Target: "m2", N: 2, Size: 159}}},
+			{},
+		}}},
+	{"a relabel on an inserted item and a relabel on a client item: the stopped insertion takes only its own",
+		propScript{Init: []int{3632, 1160}, Steps: []propStep{
+			{Add: []propChange{{ID: "rl-m1", Kind: "relabel", Op: "headttl", Target: "m1"}, {ID: "c1", Kind: "insert", Op: "C", Target: "m1", N: 1, Size: 528}}},
+			{Append: []int{2420}, Stop: []string{"c1"}, Add: []propChange{{ID: "c2", Kind: "shrink", Op: "A", Target: "m1", Frac: 44}, {ID: "c3", Kind: "summary", Op: "B", Target: "m1", N: 1, Size: 119}}},
+			{},
+		}}},
+	{"an insertion stops after a relabel on its item, and a summary reads the relabeled client item next to it",
+		propScript{Init: []int{1257, 3588}, Steps: []propStep{
+			{Append: []int{822, 1641}, Add: []propChange{{ID: "rl-m3", Kind: "relabel", Op: "headttl", Target: "m3"}, {ID: "c3", Kind: "insert", Op: "A", Target: "m3", N: 2, Size: 257}}},
+			{Stop: []string{"c3"}, Add: []propChange{{ID: "c4", Kind: "summary", Op: "A", Target: "m1", N: 3, Size: 124}}},
+			{},
+		}}},
+}
+
+func TestSpliceFingerprintScripts(t *testing.T) {
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer slog.SetDefault(prev)
+	for _, c := range spliceFPScripts {
+		t.Run(c.Name, func(t *testing.T) {
+			fp, fps := c.Script, c.Script
+			fp.FP = true
+			fps.FP, fps.FPSplice = true, true
+			base, f, f2 := c.Script.play(), fp.play(), fps.play()
+			t.Logf("default fails=%v, FP fails=%v, FP+splices fails=%v", base != nil, f != nil, f2 != nil)
+			if f2 != nil {
+				t.Fatalf("fails with splice fingerprints: %s at request %d: %s", f2.Prop, f2.Req, f2.Detail)
+			}
+		})
+	}
+}

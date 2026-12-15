@@ -163,6 +163,12 @@ type Operation struct {
     BeforeHash, AfterHash uint64
     // the cache TTL ("5m" | "1h") that a change of the cache mark sets on its item's breakpoint. "" = not set.
     SetsTTL string
+
+    // optional fingerprint of a MessageSplice (Q12, "The splice fingerprint"). A list that is not well-formed is
+    // not set.
+    InsertedHashes []uint64 // ItemHash of each inserted item, in order. Length = MessageSplice.Inserted.
+    RemovedHashes  []uint64 // ItemHash of each removed item, as the splice read it. Length = MessageSplice.Removed.
+    RemovedSizes   []int32  // size in bytes of each removed item, as the splice read it. Length = Removed, sum = SizeBefore.Bytes.
 }
 
 type Position struct {
@@ -2469,10 +2475,66 @@ Where a question has test cases, a host that compares them with its own code mar
     - A relabel next to a hash chain on the same item: the two rules do not meet. The relabel's hashes are equal, so it is
       no link of the chain, and each change ends by its own proof.
 
-    **A splice change keeps the size rules (step 2).** A summary, a removal or an insertion changes a run of items,
-    so there is no one item to hash. A fingerprint of the run (the hashes of the inserted items, in order) is a
-    new field and a new rule for the position maps, and step 1 stays small without it. The shapes accountant#203,
-    #204, #205 and #149 are splice shapes and stay open until then.
+    **The splice fingerprint (accountant#200, Option B, step 2).** A summary, a pure insertion or a pure removal
+    changes a run of items, so there is no one item to hash. The host may send the run instead. It sets these on the
+    first report of a splice, with the bytes that the splice saw and made (the same bytes as for `BeforeHash`):
+    - `Operation.InsertedHashes`: the `ItemHash` of each inserted item, in order. Its length must be `MessageSplice.Inserted`.
+    - `Operation.RemovedHashes`: the `ItemHash` of each item the splice read and removed, in order, as it read it.
+      Its length must be `MessageSplice.Removed`.
+    - `Operation.RemovedSizes`: the size in bytes of each removed item, as the splice read it, with its cache marks.
+      Its length must be `MessageSplice.Removed`, and its sum must be `SizeBefore.Bytes`.
+
+    A list with another length, a zero hash, a negative size or a wrong sum is not set. A `DryRun` has none. The
+    library does not guess: the rules above decide, as before. A host that sends none of them sees no difference,
+    and a forwarded body without `PosHash.Item` (or a client body without it) keeps the old rules. A host that
+    cannot hash the removed items sends `InsertedHashes` only: a pure removal then keeps the old rules.
+
+    The lists are in the splice's own input and output, so they are exact when an earlier operator changed an item
+    first. `PosHash.Item` leaves out the cache marks, so a relabel is not in the hashes. It is in the sizes. The
+    rules run once on each request, before the end rules above, and decide only on proof:
+    - **Splice that inserts (a summary, a pure insertion).** Its run is its `InsertedHashes`. A slot also holds the
+      hashes that later changes gave the item (the chain of `BeforeHash` and `AfterHash`). A later splice that applies
+      may have read some slots (its `RemovedHashes` hold a hash of the slot): those slots are not looked for.
+      1. The rest of the run is in the forwarded messages, in order (an item that another splice inserted may sit
+         between two slots), or a later applied splice read every slot: **it applies**. This proof beats the position
+         rule, so no later splice ends it by `toFwd` (accountant#204).
+      2. No slot of the rest is anywhere in the forwarded messages: **it ended**. This is the stop of a summary or an
+         insertion (accountant#203).
+      3. A part of the run is in the forwarded messages: no proof. The old rules decide.
+    - **Splice that removes (a summary, a removal).** One item of its `RemovedHashes` in the forwarded messages ends
+      it: a splice removes its whole run. A later change that took one of the removed items as its input (a later
+      splice with the hash in its `RemovedHashes`, or an in-place change with the hash as its `BeforeHash`) ends it
+      too, because it would have removed the item first. For a pure removal with none of its hashes in the forwarded
+      messages, **it applies**. A removal that removes only items of an ended splice ends too: it has nothing to remove.
+    - **A hash that is also in the client's own messages is no proof.** A duplicate item, or a copy of a client item,
+      is the same hash. The splice keeps the old rules then. A removed hash counts only when the client has it at most
+      as often as the run does.
+    - **A splice that ended is not counted** when the reported changes are placed in client space, so a change that the
+      host adds in the request where it stops a splice is placed as the host ran it.
+    - **Who read whom (replaces the size guess `sawOriginal`).** A splice read the client's own items when each hash in
+      its `RemovedHashes` and each size in its `RemovedSizes` is the client's. It read the output of another
+      operator otherwise. The size guess compared only the total.
+    - **A change inside a summarized range (accountant#205).** An applied summary or removal replaced the item of an
+      in-place change, so the forwarded body has no item of the change and the hash and mark rules prove nothing there.
+      The lists tell what the splice read. The change is stopped when the splice read the item without it, and then
+      it ends. It is kept when the splice read it. Otherwise the old rules decide.
+      - With hashes, by lineage. The splice read the change when the hash is its `AfterHash` or a later link of its
+        chain. It did not when the hash is its `BeforeHash`, an earlier link, or a hash of another branch from the same
+        item (a stopped change and the one that replaced it).
+      - With sizes, for a change of the cache mark only (its hashes are equal). The splice read the item before the
+        change when its size is the change's `SizeBefore`, and after the change when it is the `SizeAfter`. When the
+        position is not clear, the size that the splice read, less the client's size, is the sum of the changes that it
+        read: the ones reported in this request before it, and the carried ones that the hashes prove it read.
+      - `SetsTTL` is not needed here. The size is exact and needs no breakpoint of the splice's input.
+    - **An in-place change that an applied splice that removes may have read** (the exception of the fingerprint rule
+      above) is decided by the same lists: it was read only when a removed hash is a hash of its lineage.
+
+    A splice that has no list keeps every old rule. A pure removal is stored at the start of its range, so that a
+    removal at the tail of the message list stays in the body (accountant#149). That fix does not need the lists.
+
+    What the lists cannot show: an insertion that a later removal removes completely leaves no trace in the forwarded
+    body. The host that stops both gives the same body as the host that applies both. The library keeps both. The
+    sum check is not affected, because the two claims cancel.
 
     **Compatibility.** A change without the hashes, or a forwarded body without `Item`, runs the rules above, so a
     host that sends nothing sees no difference and no booked figure changes. `RulesVersion` stays 2 for this reason.

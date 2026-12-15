@@ -1,0 +1,487 @@
+package engine
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+	"time"
+)
+
+// The splice fingerprint (accountant#200, Option B, step 2): a summary, a pure insertion or a pure removal
+// that carries the hashes of its items ends by what the forwarded body holds. The shapes are the repros of
+// accountant#203, #204 and #205. Each test with hashes has a twin without them that shows the old result.
+
+// wantActive fails when the active changes of the thread are not ids.
+func wantActive(t *testing.T, ts *Trackers, ids ...string) {
+	t.Helper()
+	got := spSort(activeIDs(ts))
+	if !slices.Equal(got, spSort(slices.Clone(ids))) {
+		t.Fatalf("Active = %v, want %v", got, ids)
+	}
+}
+
+// resultsJSON is the results as JSON, to compare two sessions byte by byte.
+func resultsJSON(t *testing.T, res []Result) string {
+	t.Helper()
+	b, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// accountant#203: the host stops a summary. The forwarded body is the client body again.
+func TestAStoppedSummaryEnds(t *testing.T) {
+	quiet(t)
+	client := []spItem{{"m0", 3287}, {"m1", 1968}}
+	sum := spItem{"s1", 150}
+	for _, fp := range []bool{false, true} {
+		ts, res := spSession(
+			spStep{client: client, fwd: []spItem{sum}, ops: []Operation{spSum("c1", 0, client, sum, fp)}},
+			spStep{client: client, fwd: client})
+		if fp {
+			noChecks(t, res[1])
+			wantActive(t, ts)
+		} else if !spHasChecks(res[1]) {
+			t.Fatalf("without hashes the stopped summary used to fail the sum check; Checks = %+v", res[1].Checks)
+		}
+	}
+}
+
+func TestAStoppedInsertionEnds(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	ins := []spItem{{"x0", 600}, {"x1", 700}}
+	fwd := []spItem{client[0], ins[0], ins[1], client[1], client[2]}
+	ts, res := spSession(
+		spStep{client: client, fwd: fwd, ops: []Operation{spIns("c1", 1, ins, true)}},
+		spStep{client: client, fwd: fwd},
+		spStep{client: client, fwd: client})
+	for _, r := range res {
+		noChecks(t, r)
+	}
+	wantActive(t, ts)
+}
+
+func TestAStoppedRemovalEnds(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 4, 1000)
+	fwd := []spItem{client[0], client[3]}
+	ts, res := spSession(
+		spStep{client: client, fwd: fwd, ops: []Operation{spRem("c1", 1, client[1:3], true)}},
+		spStep{client: client, fwd: fwd},
+		spStep{client: client, fwd: client})
+	for _, r := range res {
+		noChecks(t, r)
+	}
+	wantActive(t, ts)
+}
+
+// A removal ends when one of its items is back in the forwarded body, also when the host now removes only
+// another item with a new change.
+func TestAPartlyRestoredRemovalEnds(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 4, 1000)
+	ts, res := spSession(
+		spStep{client: client, fwd: []spItem{client[0], client[3]}, ops: []Operation{spRem("c1", 1, client[1:3], true)}},
+		spStep{client: client, fwd: []spItem{client[0], client[1], client[3]}, ops: []Operation{spRem("c2", 2, client[2:3], true)}},
+		spStep{client: client, fwd: []spItem{client[0], client[1], client[3]}})
+	for _, r := range res {
+		noChecks(t, r)
+	}
+	wantActive(t, ts, "c2")
+}
+
+// A removal still applies while none of its items is in the forwarded body, and a later summary starts at
+// the same index.
+func TestARemovalStaysWhileItsItemsAreGone(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 5, 1000)
+	rm := spRem("c1", 1, client[1:2], true)
+	fwd1 := []spItem{client[0], client[2], client[3], client[4]}
+	sum := spItem{"s2", 100}
+	sm := spSum("c2", 1, client[2:4], sum, true)
+	ts, res := spSession(
+		spStep{client: client, fwd: fwd1, ops: []Operation{rm}},
+		spStep{client: client, fwd: []spItem{client[0], sum, client[4]}, ops: []Operation{sm}},
+		spStep{client: client, fwd: []spItem{client[0], sum, client[4]}})
+	for _, r := range res {
+		noChecks(t, r)
+	}
+	wantActive(t, ts, "c1", "c2")
+}
+
+// accountant#204: a summary that starts at the first item after a pure insertion did not end the insertion.
+func TestASummaryRightAfterAnInsertionKeepsIt(t *testing.T) {
+	quiet(t)
+	client := []spItem{{"m0", 4276}, {"m1", 2750}, {"m2", 1369}}
+	ins := []spItem{{"x0", 922}, {"x1", 922}, {"x2", 922}}
+	sum := spItem{"s2", 158}
+	f1 := []spItem{client[0], client[1], ins[0], ins[1], ins[2], client[2]}
+	f2 := []spItem{client[0], client[1], ins[0], ins[1], ins[2], sum}
+	for _, fp := range []bool{false, true} {
+		ts, res := spSession(
+			spStep{client: client, fwd: f1, ops: []Operation{spIns("c1", 2, ins, fp)}},
+			spStep{client: client, fwd: f2, ops: []Operation{spSum("c2", 5, client[2:], sum, fp)}},
+			spStep{client: client, fwd: f2})
+		if fp {
+			for _, r := range res {
+				noChecks(t, r)
+			}
+			wantActive(t, ts, "c1", "c2")
+		} else if !spHasChecks(res[1]) {
+			t.Fatalf("without hashes the insertion used to end; Checks = %+v", res[1].Checks)
+		}
+	}
+}
+
+// accountant#205: the host stops a 1-hour relabel on an item that a new summary replaces. The summary read the item
+// without the relabel, and its list of sizes shows it. The relabel on the item at the end is new and read.
+func TestAStoppedRelabelInsideASummaryEnds(t *testing.T) {
+	quiet(t)
+	m2, m2r := spItem{"m2", 4295}, spItem{"m2", 4306}
+	c1 := []spItem{{"m0", 1480}, {"m1", 2001}, m2}
+	c2 := append(slices.Clone(c1), spItem{"m3", 2402}, spItem{"m4", 3110})
+	m4r := spItem{"m4", 3121}
+	sum := spItem{"s5", 191}
+	read := []spItem{m2, c2[3], m4r}
+	rl4 := spInPlace("rl-m4", 4, c2[4], m4r, "1h")
+	rl4.BeforeHash = spHash("m4")
+	rl4.AfterHash = rl4.BeforeHash
+	rl2 := spInPlace("rl-m2", 2, m2, m2r, "1h")
+	rl2.AfterHash = rl2.BeforeHash
+	sm := spSum("c5", 2, read, sum, true)
+	bp := bps5(msg(4))
+	_ = bp
+	ts, res := spSession(
+		spStep{client: c1, fwd: []spItem{c1[0], c1[1], m2r}, ops: []Operation{rl2}},
+		spStep{client: c2, fwd: []spItem{c1[0], c1[1], sum}, ops: []Operation{rl4, sm}},
+		spStep{client: c2, fwd: []spItem{c1[0], c1[1], sum}})
+	for _, r := range res {
+		noChecks(t, r)
+	}
+	wantActive(t, ts, "rl-m4", "c5")
+}
+
+// A carried relabel inside a summary stays when the summary read it.
+func TestARelabelThatTheSummaryReadStays(t *testing.T) {
+	quiet(t)
+	m1, m1r := spItem{"m1", 2000}, spItem{"m1", 2011}
+	c := []spItem{{"m0", 1000}, m1, {"m2", 1000}}
+	rl := spInPlace("rl-m1", 1, m1, m1r, "1h")
+	rl.AfterHash = rl.BeforeHash
+	sum := spItem{"s2", 100}
+	sm := spSum("c2", 0, []spItem{c[0], m1r}, sum, true)
+	ts, res := spSession(
+		spStep{client: c, fwd: []spItem{c[0], m1r, c[2]}, ops: []Operation{rl}},
+		spStep{client: c, fwd: []spItem{sum, c[2]}, ops: []Operation{rl, sm}},
+		spStep{client: c, fwd: []spItem{sum, c[2]}})
+	for _, r := range res {
+		noChecks(t, r)
+	}
+	wantActive(t, ts, "rl-m1", "c2")
+}
+
+// A summary of a summary: the second reads the output of the first. The first is not ended when its output is
+// not in the forwarded body, and it ends when the second stops and the output is gone.
+func TestASummaryOfASummaryKeepsTheFirst(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 4, 1000)
+	a := spItem{"sa", 200}
+	b := spItem{"sb", 100}
+	opA := spSum("ca", 0, client[:2], a, true)
+	opB := spSum("cb", 0, []spItem{a, client[2]}, b, true)
+	f1 := []spItem{a, client[2], client[3]}
+	f2 := []spItem{b, client[3]}
+	ts, res := spSession(
+		spStep{client: client, fwd: f1, ops: []Operation{opA}},
+		spStep{client: client, fwd: f2, ops: []Operation{opB}},
+		spStep{client: client, fwd: f2},
+		spStep{client: client, fwd: f1}, // the host stops the second summary: the first applies again
+		spStep{client: client, fwd: client})
+	for i, r := range res[:4] {
+		if spHasChecks(r) {
+			t.Fatalf("request %d: Checks = %+v", i, r.Checks)
+		}
+	}
+	if spHasChecks(res[4]) {
+		t.Fatalf("request 4: Checks = %+v", res[4].Checks)
+	}
+	wantActive(t, ts)
+}
+
+func TestASummaryOfASummaryStaysActiveWhileTheSecondApplies(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 4, 1000)
+	a, b := spItem{"sa", 200}, spItem{"sb", 100}
+	f1 := []spItem{a, client[2], client[3]}
+	f2 := []spItem{b, client[3]}
+	ts, res := spSession(
+		spStep{client: client, fwd: f1, ops: []Operation{spSum("ca", 0, client[:2], a, true)}},
+		spStep{client: client, fwd: f2, ops: []Operation{spSum("cb", 0, []spItem{a, client[2]}, b, true)}},
+		spStep{client: client, fwd: f2},
+		spStep{client: client, fwd: f2})
+	for i, r := range res {
+		if spHasChecks(r) {
+			t.Fatalf("request %d: Checks = %+v", i, r.Checks)
+		}
+	}
+	wantActive(t, ts, "ca", "cb")
+}
+
+// A summary that read a part of an insertion: the insertion keeps the rest of its run.
+func TestAPartlyConsumedInsertionRunStays(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	ins := []spItem{{"x0", 500}, {"x1", 500}, {"x2", 500}}
+	sum := spItem{"s2", 100}
+	f1 := []spItem{client[0], ins[0], ins[1], ins[2], client[1], client[2]}
+	f2 := []spItem{client[0], sum, ins[2], client[1], client[2]}
+	ts, res := spSession(
+		spStep{client: client, fwd: f1, ops: []Operation{spIns("c1", 1, ins, true)}},
+		spStep{client: client, fwd: f2, ops: []Operation{spSum("c2", 1, ins[:2], sum, true)}},
+		spStep{client: client, fwd: f2})
+	for i, r := range res {
+		if spHasChecks(r) {
+			t.Fatalf("request %d: Checks = %+v", i, r.Checks)
+		}
+	}
+	wantActive(t, ts, "c1", "c2")
+}
+
+// A duplicate: the inserted item is a copy of a client item. Presence in the forwarded body proves nothing,
+// so the old rules decide and the result is the one without hashes.
+func TestADuplicateItemKeepsTheOldRules(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	ins := []spItem{client[2]} // the same bytes as m2
+	f1 := []spItem{client[0], client[1], ins[0], client[2]}
+	run := func(fp bool) string {
+		_, res := spSession(
+			spStep{client: client, fwd: f1, ops: []Operation{spIns("c1", 2, ins, fp)}},
+			spStep{client: client, fwd: client}, // stopped: the copy is gone, m2 stays
+			spStep{client: client, fwd: client})
+		return resultsJSON(t, res)
+	}
+	if run(true) != run(false) {
+		t.Fatal("a duplicate item: the result with hashes differs from the result without")
+	}
+}
+
+// A list with the wrong length, a zero hash or a wrong sum is not set. The result is the one with that list
+// left out, and the other lists still work.
+func TestAWrongListIsNotSet(t *testing.T) {
+	quiet(t)
+	client := []spItem{{"m0", 3287}, {"m1", 1968}}
+	sum := spItem{"s1", 150}
+	for _, c := range []struct {
+		name  string
+		bad   func(*Operation)
+		strip func(*Operation)
+	}{
+		{"inserted too long", func(o *Operation) { o.InsertedHashes = append(o.InsertedHashes, 7) }, func(o *Operation) { o.InsertedHashes = nil }},
+		{"inserted zero", func(o *Operation) { o.InsertedHashes = []uint64{0} }, func(o *Operation) { o.InsertedHashes = nil }},
+		{"removed too short", func(o *Operation) { o.RemovedHashes = o.RemovedHashes[:1] }, func(o *Operation) { o.RemovedHashes = nil }},
+		{"removed zero", func(o *Operation) { o.RemovedHashes[1] = 0 }, func(o *Operation) { o.RemovedHashes = nil }},
+		{"sizes too short", func(o *Operation) { o.RemovedSizes = o.RemovedSizes[:1] }, func(o *Operation) { o.RemovedSizes = nil }},
+		{"sizes wrong sum", func(o *Operation) { o.RemovedSizes[0]++ }, func(o *Operation) { o.RemovedSizes = nil }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := func(mut func(*Operation)) string {
+				op := spSum("c1", 0, client, sum, true)
+				mut(&op)
+				_, res := spSession(
+					spStep{client: client, fwd: []spItem{sum}, ops: []Operation{op}},
+					spStep{client: client, fwd: client}) // the host stops the summary
+				return resultsJSON(t, res)
+			}
+			if run(c.bad) != run(c.strip) {
+				t.Fatal("a bad list changed the result: it must act as if it were not set")
+			}
+		})
+	}
+}
+
+// The accessors set a list only when it is well-formed.
+func TestSpliceListAccessors(t *testing.T) {
+	client := []spItem{{"m0", 3287}, {"m1", 1968}}
+	op := spSum("c1", 0, client, spItem{"s1", 150}, true)
+	if op.insertedHashes() == nil || op.removedHashes() == nil || op.removedSizes() == nil {
+		t.Fatal("a well-formed splice must keep its lists")
+	}
+	for name, mut := range map[string]func(*Operation){
+		"inserted length": func(o *Operation) { o.InsertedHashes = append(o.InsertedHashes, 1) },
+		"inserted zero":   func(o *Operation) { o.InsertedHashes[0] = 0 },
+		"removed length":  func(o *Operation) { o.RemovedHashes = o.RemovedHashes[:1] },
+		"removed zero":    func(o *Operation) { o.RemovedHashes[0] = 0 },
+		"sizes length":    func(o *Operation) { o.RemovedSizes = o.RemovedSizes[:1] },
+		"sizes sum":       func(o *Operation) { o.RemovedSizes[0] += 1 },
+		"sizes negative":  func(o *Operation) { o.RemovedSizes[0] = -3287; o.RemovedSizes[1] = 3287 + 1968 },
+		"dry run":         func(o *Operation) { o.DryRun = true },
+		"no splice":       func(o *Operation) { o.MessageSplice = nil },
+	} {
+		o := spSum("c1", 0, client, spItem{"s1", 150}, true)
+		mut(&o)
+		ins, rem, sz := o.insertedHashes(), o.removedHashes(), o.removedSizes()
+		switch {
+		case name == "dry run" || name == "no splice":
+			if ins != nil || rem != nil || sz != nil {
+				t.Errorf("%s: every list must be unset", name)
+			}
+		case name[:3] == "ins":
+			if ins != nil || rem == nil || sz == nil {
+				t.Errorf("%s: only InsertedHashes must be unset", name)
+			}
+		case name[:3] == "rem":
+			if rem != nil || ins == nil {
+				t.Errorf("%s: only RemovedHashes must be unset", name)
+			}
+		default:
+			if sz != nil || ins == nil || rem == nil {
+				t.Errorf("%s: only RemovedSizes must be unset", name)
+			}
+		}
+	}
+}
+
+// The host stops a summary and, in the same request, adds a change on an item after the old range. The change
+// was placed through the summary, one item too far, and ended on the next request. An ended splice is no
+// longer counted when the reported changes are placed.
+func TestAChangeReportedWithAStoppedSummaryIsPlacedWithoutIt(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 4, 1000)
+	sum := spItem{"s1", 150}
+	small := spItem{"m3", 400}
+	ts, res := spSession(
+		spStep{client: client, fwd: []spItem{sum, client[2], client[3]}, ops: []Operation{spSum("c1", 0, client[:2], sum, true)}},
+		spStep{client: client, fwd: []spItem{client[0], client[1], client[2], small}, ops: []Operation{spInPlace("c2", 3, client[3], small, "")}},
+		spStep{client: client, fwd: []spItem{client[0], client[1], client[2], small}})
+	for _, r := range res {
+		noChecks(t, r)
+	}
+	wantActive(t, ts, "c2")
+}
+
+// A later change took an item as its input that a removal removed. The removal did not remove it.
+func TestARemovalEndsWhenALaterChangeTakesItsItem(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	small := spItem{"m1", 300}
+	ts, res := spSession(
+		spStep{client: client, fwd: []spItem{client[0], client[2]}, ops: []Operation{spRem("c1", 1, client[1:2], true)}},
+		spStep{client: client, fwd: []spItem{client[0], small, client[2]}, ops: []Operation{spInPlace("c2", 1, client[1], small, "")}},
+		spStep{client: client, fwd: []spItem{client[0], small, client[2]}})
+	for _, r := range res {
+		noChecks(t, r)
+	}
+	wantActive(t, ts, "c2")
+}
+
+// A change on an inserted item. Its hash is a link of the insertion's slot, so the run holds while the
+// change applies, and the change ends with the insertion.
+func TestAChangeOnAnInsertedItemKeepsTheInsertion(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	ins := []spItem{{"x0", 600}, {"x1", 700}}
+	small := spItem{"x1/c2", 300}
+	f1 := []spItem{client[0], ins[0], ins[1], client[1], client[2]}
+	f2 := []spItem{client[0], ins[0], small, client[1], client[2]}
+	ts, res := spSession(
+		spStep{client: client, fwd: f1, ops: []Operation{spIns("c1", 1, ins, true)}},
+		spStep{client: client, fwd: f2, ops: []Operation{spIns("c1", 1, ins, true), spInPlace("c2", 2, ins[1], small, "")}},
+		spStep{client: client, fwd: f2},
+		spStep{client: client, fwd: client}) // both stop
+	for _, r := range res {
+		noChecks(t, r)
+	}
+	wantActive(t, ts)
+}
+
+// A summary that read the whole run of an insertion keeps the insertion, although none of its items is in the
+// forwarded body.
+func TestAnInsertionReadWholeByASummaryStays(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	ins := []spItem{{"x0", 500}, {"x1", 500}}
+	sum := spItem{"s2", 100}
+	f1 := []spItem{client[0], ins[0], ins[1], client[1], client[2]}
+	f2 := []spItem{client[0], sum, client[1], client[2]}
+	ts, res := spSession(
+		spStep{client: client, fwd: f1, ops: []Operation{spIns("c1", 1, ins, true)}},
+		spStep{client: client, fwd: f2, ops: []Operation{spSum("c2", 1, ins, sum, true)}},
+		spStep{client: client, fwd: f2})
+	for _, r := range res {
+		noChecks(t, r)
+	}
+	wantActive(t, ts, "c1", "c2")
+}
+
+// A forwarded body without PosHash.Item keeps the old rules, also when the lists are set.
+func TestListsAreIgnoredWithoutItemHashesInTheBody(t *testing.T) {
+	quiet(t)
+	client := []spItem{{"m0", 3287}, {"m1", 1968}}
+	sum := spItem{"s1", 150}
+	run := func(items bool) string {
+		ts := NewTrackers()
+		var out []Result
+		for i, st := range []spStep{
+			{client: client, fwd: []spItem{sum}, ops: []Operation{spSum("c1", 0, client, sum, true)}},
+			{client: client, fwd: client}} {
+			r := ts.BeginRequest(RequestMeta{RequestID: "r" + itoa(i), Session: "s1", At: t0.Add(timeStep(i))}, spBody(st.client), nil)
+			for _, op := range st.ops {
+				r.Add(op)
+			}
+			fb := spBody(st.fwd)
+			if !items {
+				for j := range fb.Pos {
+					fb.Pos[j].Item = 0
+				}
+			}
+			r.EndRequest(Thread{ID: "main"}, fb, nil, EntryFacts{TTL: time.Hour, Lifetime: LifetimeExact})
+			out = append(out, r.Compute(Usage{Input: spBytes(st.fwd)}))
+		}
+		return resultsJSON(t, out)
+	}
+	if run(true) == run(false) {
+		t.Fatal("the lists must change the result when the body has item hashes")
+	}
+	var plain []Result
+	_, plain = spSession(
+		spStep{client: client, fwd: []spItem{sum}, ops: []Operation{spSum("c1", 0, client, sum, false)}},
+		spStep{client: client, fwd: client})
+	if run(false) != resultsJSON(t, plain) {
+		t.Fatal("with no item hashes in the body the result must be the one without lists")
+	}
+}
+
+// The lists name what a summary read. Two changes of a part of an item (so no one item to hash) shrink one item and grow another by the same
+// number of bytes, so the summary reads as many bytes as the client sent. The size guess reads that as "the
+// summary saw the client's own items" and ends both changes. The lists show that it saw the changed items.
+func TestTheListsTellWhatASummaryRead(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	small, big := spItem{"m0c1", 700}, spItem{"m1c2", 1300}
+	sum := spItem{"s", 100}
+	span := func(id string, at, before, after int) Operation {
+		return Operation{ID: "o-" + id, Kind: KindRewrite, Operator: "op." + id, ChangeID: id, At: msg(at),
+			SizeBefore: Size{Bytes: before}, SizeAfter: Size{Bytes: after},
+			Spans: []Span{{Section: SectionMessages, From: at, To: at, SizeBefore: Size{Bytes: before}, SizeAfter: Size{Bytes: after}}}}
+	}
+	c1, c2 := span("c1", 0, 1000, 700), span("c2", 1, 1000, 1300)
+	f1 := []spItem{small, big, client[2]}
+	f2 := []spItem{sum, client[2]}
+	for _, fp := range []bool{false, true} {
+		ts, res := spSession(
+			spStep{client: client, fwd: f1, ops: []Operation{c1, c2}},
+			spStep{client: client, fwd: f2, ops: []Operation{spSum("c3", 0, []spItem{small, big}, sum, fp)}},
+			spStep{client: client, fwd: f2})
+		if fp {
+			for _, r := range res {
+				noChecks(t, r)
+			}
+			wantActive(t, ts, "c1", "c2", "c3")
+		} else if got := spSort(activeIDs(ts)); !slices.Equal(got, []string{"c3"}) {
+			t.Fatalf("without lists the size guess used to end both changes: Active = %v, want [c3]", got)
+		}
+	}
+}

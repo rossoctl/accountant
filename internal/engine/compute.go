@@ -378,8 +378,15 @@ func (r *Request) items(s ThreadState) []*item {
 		}
 		items = append(items, it)
 	}
-	// A reported operation's positions are in its own output: undo the splices up to and
-	// including its own to reach client space (§4.3). Active ones are stored in client space.
+	placeReported(items)
+	return items
+}
+
+// placeReported maps the positions of the reported operations into client space. A reported operation's
+// positions are in its own output: undo the splices up to and including its own to reach client space (§4.3).
+// Active ones are stored in client space. A splice that ended does not count: the host did not apply it when
+// it ran the operation (the splice fingerprint ends one, see spliceProofs, and places the operations again).
+func placeReported(items []*item) {
 	for k, it := range items {
 		if it.active {
 			continue
@@ -387,7 +394,7 @@ func (r *Request) items(s ThreadState) []*item {
 		it.spans = opSpans(it.op)
 		for i := range it.spans {
 			for j := k; j >= 0; j-- {
-				if j < k && (items[j].op.DryRun || items[j].bad != "") {
+				if j < k && (items[j].op.DryRun || items[j].bad != "" || items[j].ended) {
 					continue // it changed nothing upstream
 				}
 				if j == k && pureRemoval(it.op.MessageSplice) {
@@ -401,7 +408,6 @@ func (r *Request) items(s ThreadState) []*item {
 			}
 		}
 	}
-	return items
 }
 
 // isChange reports whether op is a change the Tracker keeps and replays: a rewrite or a setting with a
@@ -661,8 +667,10 @@ type calcState struct {
 	countedBreak  *CacheEffect // the break that is part of the bill difference, found on the scratch pass
 	baselineBreak bool         // a break in the baseline covers the positions after the read: the client body lost them too
 
-	fwdMarks []bp // the forwarded breakpoints with the TTL the host sent, before a downgrade (hostBreakpoints)
-	fwdItems bool // every position of the forwarded body has PosHash.Item: the fingerprint rule can run
+	fwdMarks    []bp // the forwarded breakpoints with the TTL the host sent, before a downgrade (hostBreakpoints)
+	fwdItems    bool // every position of the forwarded body has PosHash.Item: the fingerprint rule can run
+	clientItems bool // every position of the client body has PosHash.Item: the splice fingerprint can run
+	spliceLists bool // an applied splice carries a list (InsertedHashes or RemovedHashes): the splice fingerprint is on
 
 	derivedPingRead *Position // pingRead's cache; derivedPingOK is false when the ping read nothing
 	derivedPingOK   bool
@@ -734,6 +742,7 @@ func (c *calcState) forwardPositions() {
 			it.ended = true
 		}
 	}
+	c.spliceProofs()
 	// Added content first. An in-place change after added content in its section has a position that counts
 	// that content, so it needs to know which added content the host still forwards (accountant#94).
 	for _, added := range [2]bool{true, false} {
@@ -779,13 +788,26 @@ func (c *calcState) endSpans(k int, it *item, added bool) {
 			} else if !it.op.DryRun && c.messageInsertionGone(k, it) {
 				it.ended = true
 			}
-			if _, ok := c.toFwd(k, sp.from); !ok {
+			if _, ok := c.toFwd(k, sp.from); !ok && !(it.fpApplied && it.op.MessageSplice != nil) {
 				it.ended = true
 			}
 			continue
 		}
 		if i, ok := c.client.flat(c.clientSide(k, sp.from)); !ok || c.clientEdited(i) {
 			it.ended = true // the client edited at or before it, or compacted (§4.3)
+		}
+		if it.fpApplied {
+			continue // the splice fingerprint found its output, or a splice read it: the position rules have nothing to add
+		}
+		if c.markFingerprinted(it) {
+			if applied, known := c.markByHash(it); known {
+				if applied {
+					it.fpApplied = true
+				} else {
+					it.ended = true // the item is in the forwarded body, and its mark is not the one the change sets
+				}
+				continue
+			}
 		}
 		if c.markFingerprinted(it) && !c.inRemovedRange(sp.from) && !c.onInsertedSlot(k, sp) {
 			// Decided by the forwarded mark. When a splice may have read the item (inRemovedRange), the
@@ -805,7 +827,7 @@ func (c *calcState) endSpans(k int, it *item, added bool) {
 				it.fpApplied = true // proof that it applies: no size rule ends it
 				continue
 			}
-			if !c.mayBeConsumed(k, sp) {
+			if !c.mayBeConsumedByLists(k, it, sp) {
 				it.ended = true
 				continue
 			}
@@ -1365,6 +1387,9 @@ func (c *calcState) sawOriginal(j int) bool {
 	t, ok2 := c.client.flat(to)
 	if !ok1 || !ok2 {
 		return true
+	}
+	if saw, ok := c.sawOriginalByLists(it.op, f, t); ok {
+		return saw // the splice's own lists name what it read (splice fingerprint)
 	}
 	return it.op.SizeBefore.Bytes == c.client.cumBytes(t)-c.client.cumBytes(f-1)
 }

@@ -38,7 +38,8 @@ import (
 // rules that fire on a client edit or a compaction (design §4.3) have no coverage here.
 //
 // Defaults: a fixed seed list, under 10 s. Long run: ACCT_PROPTEST_N=100000 (sequences) and
-// ACCT_PROPTEST_SEED (first seed). Print the shapes: ACCT_PROPTEST_VERBOSE=1.
+// ACCT_PROPTEST_SEED (first seed). Print the shapes: ACCT_PROPTEST_VERBOSE=1. List the known shapes as
+// failures: ACCT_PROPTEST_NOSKIP=1.
 
 const propRelabel = 11
 
@@ -70,6 +71,9 @@ type propScript struct {
 	// mode sends none, so it tests the size rules as before. The generator never sets it: the test sets
 	// it on each script it runs in fingerprint mode, and the named cases show both modes.
 	FP bool
+	// FPSplice makes every splice carry its fingerprint (Operation.InsertedHashes, RemovedHashes,
+	// RemovedSizes). It is for use with FP. The default mode sends none, so the size and position rules decide.
+	FPSplice bool
 }
 
 // shape names the kinds of change in a script, and the kinds that the host stops.
@@ -145,6 +149,15 @@ func (f *propFailure) sig() string { return f.Prop + "/" + f.Section + "/" + f.D
 
 // kind is the failure a known shape must show: the property and the direction.
 func (f *propFailure) kind() string { return f.Prop + "/" + f.Dir }
+
+// propHashes is the ItemHash of each item: the hash of its mark-free bytes, as NewBody keeps it.
+func propHashes(items []propItem) []uint64 {
+	var out []uint64
+	for _, it := range items {
+		out = append(out, ItemHash([]byte(it.hash)))
+	}
+	return out
+}
 
 func propWired(items []propItem) Body {
 	h := make([]string, len(items))
@@ -270,6 +283,9 @@ func (s propScript) play() *propFailure {
 				work = slices.Insert(work, i, ins...)
 				op.At, op.SizeBefore, op.SizeAfter = msg(i), Size{}, Size{Bytes: c.N * c.Size}
 				op.MessageSplice = &MessageSplice{At: i, Removed: 0, Inserted: c.N}
+				if s.FPSplice {
+					op.InsertedHashes = propHashes(ins)
+				}
 				if s.FP && !markedInserted[c.ID] && !slices.ContainsFunc(client, func(it propItem) bool { return it.size == c.Size }) {
 					// The host also marks the first item that it inserted, with a relabel after the insertion
 					// in the pipeline (accountant#196 shape: the relabel sits at the slot of a client item). Not when
@@ -300,6 +316,12 @@ func (s propScript) play() *propFailure {
 						removed[it.key] = true
 					}
 				}
+				if s.FPSplice {
+					op.RemovedHashes, op.InsertedHashes = propHashes(work[i:i+c.N]), propHashes(ins)
+					for _, it := range work[i : i+c.N] {
+						op.RemovedSizes = append(op.RemovedSizes, int32(it.size))
+					}
+				}
 				work = slices.Replace(work, i, i+c.N, ins...)
 				op.At, op.SizeBefore, op.SizeAfter = msg(i), Size{Bytes: sum}, Size{Bytes: after}
 				op.MessageSplice = &MessageSplice{At: i, Removed: c.N, Inserted: len(ins)}
@@ -327,7 +349,7 @@ func (s propScript) play() *propFailure {
 		if s.FP {
 			fbp[0].TTL = "5m"
 			for _, a := range ops {
-				if a.l.spec.Kind == "relabel" && a.l.spec.Target == lastKey {
+				if a.l.spec.Kind == "relabel" && a.l.spec.Target == lastKey && propIndex(work, lastKey) >= 0 { // a removed item has no mark
 					fbp[0].TTL = "1h"
 				} else if a.l.spec.Kind == "relabel" {
 					if j := propIndex(work, a.l.spec.Target); j >= 0 && j != fi {
@@ -533,7 +555,7 @@ func (s propScript) shrink(sig string) propScript {
 			}
 		}
 		cp := func() propScript {
-			c := propScript{Init: slices.Clone(s.Init), Raw: s.Raw, FP: s.FP}
+			c := propScript{Init: slices.Clone(s.Init), Raw: s.Raw, FP: s.FP, FPSplice: s.FPSplice}
 			for _, st := range s.Steps {
 				c.Steps = append(c.Steps, propStep{Append: slices.Clone(st.Append), Stop: slices.Clone(st.Stop),
 					Add: slices.Clone(st.Add), Rereport: slices.Clone(st.Rereport), Hot: st.Hot})
@@ -854,33 +876,47 @@ func TestEndRulesKnownShapes(t *testing.T) {
 	}
 }
 
-// With fingerprints on, a shape that sits on in-place changes must not fail. The shapes that need a splice
-// rule keep their failure: step 1 leaves splices on the size rules. The table says which.
+// propFixedByFPSplice are the shapes that step 2 fixes: their Repro must pass with the splice fingerprints on.
+var propFixedByFPSplice = map[string]bool{"accountant#203": true, "accountant#204": true, "accountant#205": true}
+
+// With fingerprints on, a shape that sits on in-place changes must not fail. The table says, for each shape,
+// whether its Repro fails by default, with in-place fingerprints (FP) and with splice fingerprints too (FP and
+// FPSplice). A shape that step 2 fixes must pass in the last mode and no shape may fail there that passes by default.
 func TestEndRulesKnownShapesFingerprints(t *testing.T) {
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer slog.SetDefault(prev)
 	fixed := map[string]bool{"accountant#198": true, "accountant#206": true, "accountant#207": true}
 	for _, k := range propShapes {
-		r := k.Repro
+		r, rs := k.Repro, k.Repro
 		r.FP = true
-		f, base := r.play(), k.Repro.play()
-		t.Logf("%s: default fails=%v, fingerprints fail=%v", k.Issue, base != nil, f != nil)
+		rs.FP, rs.FPSplice = true, true
+		base, f, fs := k.Repro.play(), r.play(), rs.play()
+		t.Logf("%s: default fails=%v, FP fails=%v, FP+splices fails=%v", k.Issue, base != nil, f != nil, fs != nil)
 		if f != nil && base == nil {
 			t.Errorf("%s: passes by default and fails with fingerprints: %s", k.Issue, f.Detail)
 		}
 		if fixed[k.Issue] && f != nil {
 			t.Errorf("%s: fingerprints must fix this shape, and it fails: %s", k.Issue, f.Detail)
 		}
+		if fs != nil && base == nil {
+			t.Errorf("%s: passes by default and fails with splice fingerprints: %s", k.Issue, fs.Detail)
+		}
+		if fs != nil && propFixedByFPSplice[k.Issue] {
+			t.Errorf("%s: must pass with splice fingerprints: %s", k.Issue, fs.Detail)
+		}
 	}
 }
 
-func TestEndRulesProperty(t *testing.T) { runEndRulesProperty(t, false) }
+func TestEndRulesProperty(t *testing.T) { runEndRulesProperty(t, false, false) }
 
 // The same scripts, with the fingerprint of every in-place change sent (accountant#200, Option B).
-func TestEndRulesPropertyFingerprints(t *testing.T) { runEndRulesProperty(t, true) }
+func TestEndRulesPropertyFingerprints(t *testing.T) { runEndRulesProperty(t, true, false) }
 
-func runEndRulesProperty(t *testing.T, fp bool) {
+// The same scripts, with the fingerprint of every splice sent too (accountant#200, Option B, step 2).
+func TestEndRulesPropertySpliceFingerprints(t *testing.T) { runEndRulesProperty(t, true, true) }
+
+func runEndRulesProperty(t *testing.T, fp, splice bool) {
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer slog.SetDefault(prev)
@@ -888,20 +924,21 @@ func runEndRulesProperty(t *testing.T, fp bool) {
 	first := propEnvInt("ACCT_PROPTEST_SEED", 1)
 	verbose := os.Getenv("ACCT_PROPTEST_VERBOSE") != ""
 	hot := os.Getenv("ACCT_PROPTEST_HOT") != ""
+	noSkip := os.Getenv("ACCT_PROPTEST_NOSKIP") != ""     // list the known shapes too
 	removals := os.Getenv("ACCT_PROPTEST_REMOVALS") != "" // pure removals fail by accountant#149 on replay
 	shapes := map[string]int{}
 	var firstOfShape = map[string]propScript{}
 	known := map[string]int{}
 	for seed := first; seed < first+n; seed++ {
 		s := genScript(rand.New(rand.NewSource(int64(seed))), removals, hot)
-		s.FP = fp
+		s.FP, s.FPSplice = fp, splice
 		f := s.play()
 		if f == nil {
 			continue
 		}
 		small := s.shrink(f.sig())
 		sf := small.play()
-		if iss := propIssue(small, sf); iss != "" {
+		if iss := propIssue(small, sf); iss != "" && !noSkip {
 			known[iss]++
 			if verbose {
 				known[iss+" | "+sf.Prop+" "+small.shape()]++
