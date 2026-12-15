@@ -399,6 +399,24 @@ func breakpointsOf(sec sections) []accountant.Breakpoint {
 			eachMark(el, func(cc gjson.Result) {
 				add(accountant.Position{Section: s, Index: i}, ttl(cc))
 			})
+			if cp := cachePointOf(el); cp.Exists() {
+				// A standalone entry of system or tools (no content of its own) closes the
+				// prefix before it: the mark sits on the previous position.
+				at := i
+				if i > 0 && !el.Get("text").Exists() && s != accountant.SectionMessages {
+					at = i - 1
+				}
+				add(accountant.Position{Section: s, Index: at}, ttl(cp))
+			}
+			if s == accountant.SectionMessages {
+				// Converse: a cachePoint is a content block of its message.
+				el.Get("content").ForEach(func(_, blk gjson.Result) bool {
+					if cp := cachePointOf(blk); cp.Exists() {
+						add(accountant.Position{Section: s, Index: i}, ttl(cp))
+					}
+					return true
+				})
+			}
 			i++
 			return true
 		})
@@ -414,6 +432,19 @@ func breakpointsOf(sec sections) []accountant.Breakpoint {
 		}
 	}
 	return out
+}
+
+// cachePointOf returns the Bedrock Converse cachePoint object of el ({"cachePoint":{"type":
+// "default","ttl":"1h"}}), or a missing result when el has none or its value is not an object.
+// Like cache_control it is a mark only as an object; "1h" is the only ttl that is not 5m.
+func cachePointOf(el gjson.Result) gjson.Result {
+	if !el.IsObject() || !strings.Contains(el.Raw, "cachePoint") {
+		return gjson.Result{}
+	}
+	if cp := el.Get("cachePoint"); cp.IsObject() {
+		return cp
+	}
+	return gjson.Result{}
 }
 
 // lastPosition is the last position of the body Parse builds from sec: the last message, else
