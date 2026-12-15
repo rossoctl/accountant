@@ -399,18 +399,16 @@ func breakpointsOf(sec sections) []accountant.Breakpoint {
 			eachMark(el, func(cc gjson.Result) {
 				add(accountant.Position{Section: s, Index: i}, ttl(cc))
 			})
-			if cp := cachePointOf(el); cp.Exists() {
-				// A standalone entry of system or tools (no content of its own) closes the
-				// prefix before it: the mark sits on the previous position.
-				at := i
-				if i > 0 && !el.Get("text").Exists() && s != accountant.SectionMessages {
-					at = i - 1
+			// Bedrock Converse: a cachePoint object on a tool or a system entry (a standalone
+			// entry marks its own index), never on a message itself, and on a direct content
+			// block of any element, which marks that element's position.
+			if s != accountant.SectionMessages {
+				if cp := cachePointOf(el); cp.Exists() {
+					add(accountant.Position{Section: s, Index: i}, ttl(cp))
 				}
-				add(accountant.Position{Section: s, Index: at}, ttl(cp))
 			}
-			if s == accountant.SectionMessages {
-				// Converse: a cachePoint is a content block of its message.
-				el.Get("content").ForEach(func(_, blk gjson.Result) bool {
+			if content := el.Get("content"); content.IsArray() {
+				content.ForEach(func(_, blk gjson.Result) bool {
 					if cp := cachePointOf(blk); cp.Exists() {
 						add(accountant.Position{Section: s, Index: i}, ttl(cp))
 					}

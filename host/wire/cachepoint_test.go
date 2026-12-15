@@ -31,27 +31,33 @@ func pos(s accountant.Section, i int) accountant.Position {
 	return accountant.Position{Section: s, Index: i}
 }
 
+// The expected values are hard-coded from context-guru's accwire rule (accwire/body.go
+// breakpointsOf with schema.EachMark): a mark on a tool or system entry sits at its own index, a
+// content-block mark at its message, ttl "1h" else "5m". They were not produced by this parser.
 func TestParse_BedrockCachePoint(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
 		want []accountant.Breakpoint
 	}{
-		{"system, standalone entry marks the block before it",
+		{"system, standalone entry marks its own index",
 			`{"system":[{"text":"a"},{"cachePoint":{"type":"default"}}],"messages":[{"role":"user","content":[{"text":"hi"}]}]}`,
-			[]accountant.Breakpoint{{Pos: pos(accountant.SectionSystem, 0), TTL: "5m"}}},
+			[]accountant.Breakpoint{{Pos: pos(accountant.SectionSystem, 1), TTL: "5m"}}},
 		{"messages, content block marks its message, ttl 1h",
 			`{"messages":[{"role":"user","content":[{"text":"hi"},{"cachePoint":{"type":"default","ttl":"1h"}}]}]}`,
 			[]accountant.Breakpoint{{Pos: pos(accountant.SectionMessages, 0), TTL: "1h"}}},
-		{"tools, standalone entry marks the tool before it",
+		{"tools, standalone entry marks its own index",
 			`{"tools":[{"name":"a"},{"name":"b"},{"cachePoint":{"type":"default"}}],"messages":[{"role":"user","content":"x"}]}`,
-			[]accountant.Breakpoint{{Pos: pos(accountant.SectionTools, 1), TTL: "5m"}}},
+			[]accountant.Breakpoint{{Pos: pos(accountant.SectionTools, 2), TTL: "5m"}}},
 		{"two marks, as the Bedrock body of #1742",
 			`{"system":[{"text":"a"},{"cachePoint":{"type":"default"}}],"messages":[{"role":"user","content":[{"text":"hi","cachePoint":{"type":"default","ttl":"5m"}}]}]}`,
-			[]accountant.Breakpoint{{Pos: pos(accountant.SectionSystem, 0), TTL: "5m"}, {Pos: pos(accountant.SectionMessages, 0), TTL: "5m"}}},
+			[]accountant.Breakpoint{{Pos: pos(accountant.SectionSystem, 1), TTL: "5m"}, {Pos: pos(accountant.SectionMessages, 0), TTL: "5m"}}},
 		{"two marks on one position merge, 1h wins",
 			`{"messages":[{"role":"user","content":[{"cachePoint":{"type":"default"}},{"cachePoint":{"type":"default","ttl":"1h"}}]}]}`,
 			[]accountant.Breakpoint{{Pos: pos(accountant.SectionMessages, 0), TTL: "1h"}}},
+		{"a cachePoint on a message itself is not a mark",
+			`{"messages":[{"role":"user","cachePoint":{"type":"default"},"content":"x"}]}`,
+			nil},
 		{"a null or a string cachePoint is not a mark",
 			`{"messages":[{"role":"user","content":[{"cachePoint":null},{"cachePoint":"default"}]}]}`,
 			nil},
