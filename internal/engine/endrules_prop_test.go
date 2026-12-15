@@ -897,6 +897,28 @@ var propShapes = []propShape{
 		}},
 	},
 	{
+		// Only with the splice fingerprints on: a removal that starts at the anchor of an insertion, and the relabel
+		// that the host puts on the first inserted item. The relabel ends by mistake.
+		Name: "a relabel on an inserted item ends when a removal starts at the anchor of the insertion", Issue: "accountant#221", AnyDir: true,
+		Match: func(s propScript, f *propFailure) bool {
+			if !s.FPSplice || !s.FP || f.Prop != "sum" {
+				return false
+			}
+			for _, a := range s.info().by {
+				for _, r := range s.info().by {
+					if a.Kind == "insert" && r.Kind == "remove" && r.Target == a.Target {
+						return true
+					}
+				}
+			}
+			return false
+		},
+		Repro: propScript{FP: true, FPSplice: true, Init: []int{1126, 4127}, Steps: []propStep{
+			{Add: []propChange{{ID: "c1", Kind: "insert", Op: "C", Target: "m0", N: 1, Size: 445}, {ID: "c2", Kind: "remove", Op: "C", Target: "m0", N: 2}}},
+			{},
+		}},
+	},
+	{
 		// Only with the splice fingerprints on: an insertion that a later removal removes whole leaves no trace.
 		Name: "an insertion that a later removal removes whole stays when the host stops both", Issue: "accountant#220", AnyDir: true,
 		Match: func(s propScript, _ *propFailure) bool {
