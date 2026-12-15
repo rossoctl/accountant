@@ -67,6 +67,26 @@ type PosHash struct {
 	// failure (media_unseen, §6.5 check 9). It is not in the hash, and Snapshot does not keep it: check 9
 	// reads only the forwarded body of the current request, so a restored body with Unseen 0 is enough.
 	Unseen int32 `json:"unseen,omitempty"`
+	// Item is the hash of this position's own bytes, with no prefix (see ItemHash). Hash covers the whole
+	// prefix, so it differs when another change sits earlier in the body. Item does not, so a change
+	// fingerprint (Operation.BeforeHash, AfterHash) can be checked against it at any place. NewBody sets
+	// it. 0 means the host did not set it: the fingerprint rule is then off for this body. A snapshot keeps it.
+	Item uint64 `json:"item,omitempty"`
+}
+
+// ItemHash is the hash of the bytes of one position, as NewBody keeps it in PosHash.Item: FNV-1a over the
+// bytes and a closing separator, never 0. A host sets Operation.BeforeHash and AfterHash with it, over the
+// same bytes that it gives NewBody for that position (the position without its cache marks).
+func ItemHash(p []byte) uint64 {
+	var h uint64 = 14695981039346656037
+	for _, c := range p {
+		h = (h ^ uint64(c)) * 1099511628211
+	}
+	h = (h ^ 0xff) * 1099511628211
+	if h == 0 {
+		return 1
+	}
+	return h
 }
 
 // Breakpoint is a cache breakpoint in a body.
@@ -101,7 +121,7 @@ func NewBodyCounted(tools, system, messages [][]byte, count OpaqueCount) Body {
 			}
 			h = (h ^ 0xff) * 1099511628211 // position separator
 			o := opaqueOf(p, count)
-			b.Pos = append(b.Pos, PosHash{Hash: h, Bytes: clamp32(len(p)), Media: clamp32(mediaBytes(p)), Opaque: clamp32(o.bytes),
+			b.Pos = append(b.Pos, PosHash{Hash: h, Item: ItemHash(p), Bytes: clamp32(len(p)), Media: clamp32(mediaBytes(p)), Opaque: clamp32(o.bytes),
 				OpaqueCounted: clamp32(o.counted), OpaqueTokens: clamp32(o.tokens), Unseen: clamp32(unseenBlocks(p))})
 		}
 	}

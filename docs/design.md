@@ -157,6 +157,12 @@ type Operation struct {
 
     // a change to the message list, for mapping positions
     MessageSplice *MessageSplice
+
+    // optional fingerprint of an in-place change of one whole item (Q12, "The fingerprint rule"):
+    // ItemHash of the item before the change and after it. Both or neither. 0 = not set.
+    BeforeHash, AfterHash uint64
+    // the cache TTL ("5m" | "1h") that a change of the cache mark sets on its item's breakpoint. "" = not set.
+    SetsTTL string
 }
 
 type Position struct {
@@ -2410,6 +2416,67 @@ Where a question has test cases, a host that compares them with its own code mar
     conservation checks (§6.5) still catch a wrong guess after the fact. The proposal that the operator
     names its active `ChangeID`s on each request stays available if this rule proves too weak. It would
     also answer question 13.
+
+    **The fingerprint rule (accountant#200, Option B, step 1).** The host may tell the library what a change did
+    to its item, so that the library does not guess from sizes. This is optional. The host sets both hashes on
+    the first report of an in-place change of one whole item:
+    - `Operation.BeforeHash`: `ItemHash` of the item before the change.
+    - `Operation.AfterHash`: `ItemHash` of the item after it.
+
+    `ItemHash` is the hash of one position's own bytes, with no prefix. `NewBody` keeps it in `PosHash.Item`, over
+    the same bytes it hashes for `PosHash.Hash` (a host that uses `host/wire` hashes the item without its cache
+    marks, so it gives the same bytes). A host that builds its own `Body` sets `Item` itself. `PosHash.Hash` cannot
+    serve here: it covers the whole prefix, so it changes when another change sits earlier in the body.
+
+    The rule runs for a carried change when every one of these holds: the change is a rewrite of one whole item (no
+    spans, no splice, a size before above zero, not a `DryRun`), both hashes are set and differ, and every position
+    of the forwarded body has an `Item`. Then it replaces the end rules above (restore, take-over, deletion):
+    - **The change applies** when the forwarded item at its mapped position has its `AfterHash`. When the mapped
+      position does not have it, the library looks in the whole section: a 64-bit hash found elsewhere is better
+      proof than a position that goes through splices.
+    - **A chain applies** when any change in the list (active, reported or ended, also one earlier in pipeline
+      order: with equal hashes the order cannot be told, and it does not matter) has a `BeforeHash` equal to the
+      `AfterHash` of this change. The chain goes on from the `AfterHash` of that change. The change still applies when any hash of
+      the chain is in the forwarded body, so the first change stays when a later operator rewrote its output.
+    - **Else it ends.** This covers the restore (the item has its `BeforeHash`, the client's own bytes) and a take-over
+      by another operator, also when that operator leaves the same size (the size rule cannot see this: it keeps
+      the change, and the sum check then counts the bytes twice).
+    - **Exception: a splice may have read the output.** When an applied splice that removes items (a summary or a
+      removal) covers the change's position, or the position is the slot of a pure insertion and a removing splice
+      is applied, the output may be inside what the splice read. The forwarded body has no hash of it, so the hash
+      proves nothing, and the size rules above decide, as before. A pure insertion alone consumes nothing, so a
+      change next to it ends by its hash.
+
+    **A change of the cache mark only: the TTL rule (step 1b).** A relabel (for example a mark moved to 1 hour)
+    edits no bytes that the hash covers, so its `BeforeHash` equals its `AfterHash` (or both are unset). The hash is
+    the same before and after, and "the `AfterHash` is in the forwarded body" is true when the host stopped the
+    relabel too. So the hash rule does not run for it. The host names the TTL that the change sets in
+    `Operation.SetsTTL` (a `Breakpoint.TTL` value, "5m" or "1h"). Then:
+    - **It applies** while a forwarded breakpoint with that TTL sits at the item's mapped position.
+    - **Else it ends.** This covers a mark that moved to a newer message (accountant#194, #199) and a mark that has
+      another TTL. The item keeps its size when the mark moves, so the size rules keep the change. The TTL rule ends it.
+    - **Exceptions, where the size rules decide:** an applied splice that removes items covers the item, so the mark
+      proves nothing; or the item may be one that a pure insertion added (`onInsertedSlot`, accountant#196), because
+      such an item has the client slot of the client item that it shifted, and the mapped position may be the
+      wrong item.
+    - **A downgrade does not change the mark.** When the provider bills a 1h ask as 5m, the library lowers every
+      breakpoint for pricing (`downgraded`, `LowerTTL`). The TTL rule reads the breakpoints as the host gave them to
+      `EndRequest`, so a live 1h relabel stays.
+    - **The client sends the same TTL itself.** The change stays while that mark is at the item. The library cannot
+      tell the client's mark from the relabel's, and a host does not report a relabel that is a no-op.
+    - **Without `SetsTTL`** the size rules decide, as before. They are exact for a relabel only when the size
+      changes: `Parse` keeps the mark bytes in the size and leaves them out of the hash.
+    - A relabel next to a hash chain on the same item: the two rules do not meet. The relabel's hashes are equal, so it is
+      no link of the chain, and each change ends by its own proof.
+
+    **A splice change keeps the size rules (step 2).** A summary, a removal or an insertion changes a run of items,
+    so there is no one item to hash. A fingerprint of the run (the hashes of the inserted items, in order) is a
+    new field and a new rule for the position maps, and step 1 stays small without it. The shapes accountant#203,
+    #204, #205 and #149 are splice shapes and stay open until then.
+
+    **Compatibility.** A change without the hashes, or a forwarded body without `Item`, runs the rules above, so a
+    host that sends nothing sees no difference and no booked figure changes. `RulesVersion` stays 2 for this reason.
+    A snapshot keeps both hashes and `PosHash.Item`.
 
 - <a id="q13"></a>**Q13. How the state recovers.** A context operator reports a change once. If the Tracker loses a
     thread's state (a restart, an eviction, a thread created again), the change is not reported

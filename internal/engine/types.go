@@ -132,6 +132,23 @@ type Operation struct {
 
 	// a change to the message list, for mapping positions
 	MessageSplice *MessageSplice `json:"messageSplice,omitempty"`
+
+	// BeforeHash and AfterHash are the optional fingerprint of an in-place change of one whole item: the
+	// ItemHash of the item before the change and after it. The host sets both or neither, on the first
+	// report only. With them, a carried change ends by what the forwarded body holds, not by a guess from
+	// sizes and positions (design Q12, "The fingerprint rule"). 0 means not set. Not read for a change
+	// with Spans or a MessageSplice, for a DryRun, or when BeforeHash equals AfterHash (a change of a
+	// cache mark only): those keep the size rules. A change in a chain is found by BeforeHash: any change
+	// in the list whose BeforeHash is this AfterHash (also an ended or an earlier one) is a link.
+	BeforeHash uint64 `json:"beforeHash,omitempty"`
+	AfterHash  uint64 `json:"afterHash,omitempty"`
+
+	// SetsTTL is the optional cache TTL ("5m" or "1h", as Breakpoint.TTL) that the change sets on the
+	// breakpoint of its item. It is for a change of the cache mark only (a relabel): the hashes are equal
+	// or not set. With it, the change applies while a forwarded breakpoint with this TTL sits at the item's
+	// mapped position, and it ends otherwise (design Q12, "The fingerprint rule"). Without it, the size
+	// rules decide.
+	SetsTTL string `json:"setsTTL,omitempty"`
 }
 
 // Position is a place in the prompt. The provider hashes tools, then system, then messages.
