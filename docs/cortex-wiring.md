@@ -499,6 +499,12 @@ again; the proxy still does, until it switches (accountant#157).
   and a client moves its marks every turn. With marks in the hash, the library finds no common prefix
   after the system block (accountant#21). Nested marks, such as one inside a `tool_result` block, are
   left out too (#917).
+- **Bedrock `cachePoint` is a mark too.** Converse writes `{"cachePoint":{"type":"default","ttl":"1h"}}`
+  where Anthropic writes `cache_control`. It counts only as an object. `ttl` "1h" gives 1h, anything
+  else 5m. It leaves the hash, and the size keeps it. A standalone `cachePoint` entry in `tools` or
+  `system` is **not a position**: it leaves the body, and its breakpoint sits on the last position
+  before it, so a moved mark keeps every hash. A `cachePoint` content block marks its message. A
+  message itself holds `cache_control` only. `wire.AllMarksAsk1h` counts these marks too.
 - **Sizes are wire bytes.** The proxy overwrites `Pos[i].Bytes` with the size of the JSON it sent. It then
   builds the value again from `Start` and `Pos` only. That drops the unexported cumulative table that
   `NewBody` makes from the input without marks. Then every byte count the library reads is a wire size,

@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/rossoctl/accountant"
@@ -31,27 +32,28 @@ func pos(s accountant.Section, i int) accountant.Position {
 	return accountant.Position{Section: s, Index: i}
 }
 
-// The expected values are hard-coded from the rule of an earlier host-side parser, not produced by
-// this one: a mark on a tool or system entry sits at its own index, a content-block mark at its
-// message, ttl "1h" else "5m".
+// A mark on a tool or system entry that holds content sits at that entry, a content-block mark at
+// its message, ttl "1h" else "5m". A standalone cachePoint entry is no position (it leaves the
+// body), so its mark sits on the last kept position before it. An earlier host-side parser gave
+// the entry its own index; that is the one deliberate difference.
 func TestParse_BedrockCachePoint(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
 		want []accountant.Breakpoint
 	}{
-		{"system, standalone entry marks its own index",
+		{"system, a standalone entry marks the last kept position",
 			`{"system":[{"text":"a"},{"cachePoint":{"type":"default"}}],"messages":[{"role":"user","content":[{"text":"hi"}]}]}`,
-			[]accountant.Breakpoint{{Pos: pos(accountant.SectionSystem, 1), TTL: "5m"}}},
+			[]accountant.Breakpoint{{Pos: pos(accountant.SectionSystem, 0), TTL: "5m"}}},
 		{"messages, content block marks its message, ttl 1h",
 			`{"messages":[{"role":"user","content":[{"text":"hi"},{"cachePoint":{"type":"default","ttl":"1h"}}]}]}`,
 			[]accountant.Breakpoint{{Pos: pos(accountant.SectionMessages, 0), TTL: "1h"}}},
-		{"tools, standalone entry marks its own index",
+		{"tools, a standalone entry marks the last kept position",
 			`{"tools":[{"name":"a"},{"name":"b"},{"cachePoint":{"type":"default"}}],"messages":[{"role":"user","content":"x"}]}`,
-			[]accountant.Breakpoint{{Pos: pos(accountant.SectionTools, 2), TTL: "5m"}}},
+			[]accountant.Breakpoint{{Pos: pos(accountant.SectionTools, 1), TTL: "5m"}}},
 		{"two marks, as the Bedrock body of #1742",
 			`{"system":[{"text":"a"},{"cachePoint":{"type":"default"}}],"messages":[{"role":"user","content":[{"text":"hi","cachePoint":{"type":"default","ttl":"5m"}}]}]}`,
-			[]accountant.Breakpoint{{Pos: pos(accountant.SectionSystem, 1), TTL: "5m"}, {Pos: pos(accountant.SectionMessages, 0), TTL: "5m"}}},
+			[]accountant.Breakpoint{{Pos: pos(accountant.SectionSystem, 0), TTL: "5m"}, {Pos: pos(accountant.SectionMessages, 0), TTL: "5m"}}},
 		{"two marks on one position merge, 1h wins",
 			`{"messages":[{"role":"user","content":[{"cachePoint":{"type":"default"}},{"cachePoint":{"type":"default","ttl":"1h"}}]}]}`,
 			[]accountant.Breakpoint{{Pos: pos(accountant.SectionMessages, 0), TTL: "1h"}}},
@@ -82,4 +84,85 @@ func TestParse_CachePointLeavesOtherShapesAlone(t *testing.T) {
 	// Mixed: cache_control and cachePoint on one position give one breakpoint.
 	mixed := `{"messages":[{"role":"user","content":[{"text":"x","cache_control":{"type":"ephemeral"}},{"cachePoint":{"type":"default","ttl":"1h"}}]}]}`
 	eqBps(t, bps(t, mixed), []accountant.Breakpoint{{Pos: pos(accountant.SectionMessages, 0), TTL: "1h"}})
+}
+
+func hashes(t *testing.T, body string) []string {
+	t.Helper()
+	b, _, err := Parse([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, p := range b.Pos {
+		out = append(out, fmt.Sprint(p.Hash))
+	}
+	return out
+}
+
+func sameHashes(t *testing.T, a, b string) {
+	t.Helper()
+	x, y := hashes(t, a), hashes(t, b)
+	if len(x) != len(y) {
+		t.Fatalf("positions %d vs %d", len(x), len(y))
+	}
+	for i := range x {
+		if x[i] != y[i] {
+			t.Fatalf("position %d hash differs", i)
+		}
+	}
+}
+
+func TestParse_CachePointLeavesTheHash(t *testing.T) {
+	// A standalone entry is not a position, so a moved mark gives the same hashes.
+	sameHashes(t,
+		`{"system":[{"text":"a"},{"cachePoint":{"type":"default"}},{"text":"b"}],"messages":[{"role":"user","content":"x"}]}`,
+		`{"system":[{"text":"a"},{"text":"b"},{"cachePoint":{"type":"default"}}],"messages":[{"role":"user","content":"x"}]}`)
+	sameHashes(t,
+		`{"system":[{"text":"a"},{"cachePoint":{"type":"default"}}],"messages":[{"role":"user","content":"x"}]}`,
+		`{"system":[{"text":"a"}],"messages":[{"role":"user","content":"x"}]}`)
+	sameHashes(t,
+		`{"tools":[{"name":"a"},{"cachePoint":{"type":"default"}},{"name":"b"}],"messages":[{"role":"user","content":"x"}]}`,
+		`{"tools":[{"name":"a"},{"name":"b"}],"messages":[{"role":"user","content":"x"}]}`)
+	// A content-block mark, standalone or as a key, leaves the message hash.
+	sameHashes(t,
+		`{"messages":[{"role":"user","content":[{"text":"hi"},{"cachePoint":{"type":"default","ttl":"1h"}}]}]}`,
+		`{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`)
+	sameHashes(t,
+		`{"messages":[{"role":"user","content":[{"text":"hi","cachePoint":{"type":"default"}}]}]}`,
+		`{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`)
+	sameHashes(t,
+		`{"system":[{"text":"a","cachePoint":{"type":"default"}}],"messages":[{"role":"user","content":"x"}]}`,
+		`{"system":[{"text":"a"}],"messages":[{"role":"user","content":"x"}]}`)
+	// A null cachePoint is not a mark: it stays in the hash.
+	a, b := hashes(t, `{"messages":[{"role":"user","content":[{"text":"hi","cachePoint":null}]}]}`),
+		hashes(t, `{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`)
+	if a[0] == b[0] {
+		t.Fatal("a null cachePoint should stay in the hash")
+	}
+	// A mark with nothing before it protects nothing.
+	eqBps(t, bps(t, `{"system":[{"cachePoint":{"type":"default"}},{"text":"a"}],"messages":[{"role":"user","content":"x"}]}`), nil)
+	// The size keeps the mark bytes of a key-form mark.
+	body, _, _ := Parse([]byte(`{"messages":[{"role":"user","content":[{"text":"hi","cachePoint":{"type":"default"}}]}]}`))
+	if int(body.Pos[0].Bytes) != len(`{"role":"user","content":[{"text":"hi","cachePoint":{"type":"default"}}]}`) {
+		t.Fatalf("size %d", body.Pos[0].Bytes)
+	}
+}
+
+func TestAllMarksAsk1h_CachePoint(t *testing.T) {
+	cases := []struct {
+		body string
+		want bool
+	}{
+		{`{"messages":[{"role":"user","content":[{"text":"a"},{"cachePoint":{"type":"default","ttl":"1h"}}]}]}`, true},
+		{`{"messages":[{"role":"user","content":[{"text":"a"},{"cachePoint":{"type":"default"}}]}]}`, false},
+		{`{"system":[{"text":"a"},{"cachePoint":{"type":"default","ttl":"1h"}}],"messages":[{"role":"user","content":[{"cachePoint":{"type":"default","ttl":"1h"}}]}]}`, true},
+		{`{"system":[{"text":"a"},{"cachePoint":{"type":"default"}}],"messages":[{"role":"user","content":[{"cachePoint":{"type":"default","ttl":"1h"}}]}]}`, false},
+		{`{"messages":[{"role":"user","cachePoint":{"type":"default"},"content":"x"}]}`, false},
+		{`{"messages":[{"role":"user","content":[{"text":"a","cache_control":{"type":"ephemeral","ttl":"1h"}},{"cachePoint":{"type":"default"}}]}]}`, false},
+	}
+	for _, c := range cases {
+		if got := AllMarksAsk1h([]byte(c.body)); got != c.want {
+			t.Errorf("%s: got %v want %v", c.body, got, c.want)
+		}
+	}
 }
