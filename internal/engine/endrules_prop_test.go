@@ -813,6 +813,33 @@ var propShapes = []propShape{
 				{ID: "c5", Kind: "summary", Op: "A", Target: "m2", N: 3, Size: 191}}},
 		}},
 	},
+	{
+		// Only with the splice fingerprints on: a relabel at an insertion slot, inside a summary, whose item a
+		// later shrink rewrote ends by position.
+		Name: "a relabel at an insertion slot inside a summary ends after a shrink rewrote its item", Issue: "accountant#219", AnyDir: true,
+		Match: func(s propScript, _ *propFailure) bool {
+			all, _ := s.kinds()
+			return s.FPSplice && all["insert"] && all["shrink"] && all["summary"]
+		},
+		Repro: propScript{FP: true, FPSplice: true, Init: []int{1956, 3815, 3167, 1328}, Steps: []propStep{
+			{Add: []propChange{{ID: "c2", Kind: "insert", Op: "B", Target: "m3", N: 2, Size: 973}}},
+			{Add: []propChange{{ID: "c4", Kind: "shrink", Op: "A", Target: "ic2.0", Frac: 58}}},
+			{Add: []propChange{{ID: "c5", Kind: "summary", Op: "C", Target: "ic2.0", N: 1, Size: 171}}},
+			{Append: []int{1428}, Add: []propChange{{ID: "c7", Kind: "summary", Op: "A", Target: "m3", N: 2, Size: 113}}},
+		}},
+	},
+	{
+		// Only with the splice fingerprints on: an insertion that a later removal removes whole leaves no trace.
+		Name: "an insertion that a later removal removes whole stays when the host stops both", Issue: "accountant#220", AnyDir: true,
+		Match: func(s propScript, _ *propFailure) bool {
+			all, _ := s.kinds()
+			return s.FPSplice && all["insert"] && all["remove"]
+		},
+		Repro: propScript{FP: true, FPSplice: true, Init: []int{4215, 1243, 2667, 333, 3640}, Steps: []propStep{
+			{Add: []propChange{{ID: "c1", Kind: "insert", Op: "B", Target: "m2", N: 2, Size: 587}, {ID: "c2", Kind: "remove", Op: "B", Target: "ic1.0", N: 2}}},
+			{Stop: []string{"c1"}},
+		}},
+	},
 }
 
 var (
