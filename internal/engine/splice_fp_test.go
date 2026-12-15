@@ -485,3 +485,36 @@ func TestTheListsTellWhatASummaryRead(t *testing.T) {
 		}
 	}
 }
+
+// A hash that is also in the client's own messages is no proof: the verdict is "unknown", whether the copy is in
+// the forwarded body or not.
+func TestADuplicateHashGivesNoVerdict(t *testing.T) {
+	dup := spHash("m2")
+	op := Operation{Kind: KindRewrite, ChangeID: "c1", At: msg(2), SizeAfter: Size{Bytes: 1000},
+		MessageSplice: &MessageSplice{At: 2, Inserted: 1}, InsertedHashes: []uint64{dup}}
+	c := &calcState{items: []*item{{op: op, active: true}}, splicers: []int{0}}
+	fwd := []uint64{spHash("m0"), spHash("m1"), dup} // the client's own m2 is forwarded
+	if got := c.spliceVerdict(0, op, fwd, map[uint64]int{dup: 1}, map[int]bool{}); got != spUnknown {
+		t.Fatalf("verdict = %d with a copy in the client body, want unknown", got)
+	}
+	if got := c.spliceVerdict(0, op, fwd, map[uint64]int{}, map[int]bool{}); got != spApplied {
+		t.Fatalf("verdict = %d with no copy, want applied", got)
+	}
+}
+
+// Without a splice list in the request, a relabel at the slot of an insertion keeps the step 1 rules: the item hash
+// does not place it. Here the host stopped the relabel and the library keeps it, as the size rules decide.
+func TestARelabelIsNotPlacedByHashWithoutASpliceList(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	x := spItem{"x0", 500}
+	xr := spItem{"x0", 511}
+	rl := spInPlace("rl", 2, x, xr, "1h")
+	rl.AfterHash = rl.BeforeHash
+	f1 := []spItem{client[0], client[1], xr, client[2]}
+	f2 := []spItem{client[0], client[1], x, client[2]}
+	ts, _ := spSession(
+		spStep{client: client, fwd: f1, ops: []Operation{spIns("c1", 2, []spItem{x}, false), rl}, cbp: bps5(msg(2)), fbp: []Breakpoint{{Pos: msg(2), TTL: "1h"}}},
+		spStep{client: client, fwd: f2, cbp: bps5(msg(2)), fbp: bps5(msg(2))})
+	wantActive(t, ts, "c1", "rl")
+}
