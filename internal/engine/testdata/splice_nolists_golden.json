@@ -1,0 +1,1643 @@
+{
+ "change-on-inserted-item": {
+  "Results": [
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "o-c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {},
+      "Caused": {
+       "input": 1300
+      },
+      "SavedMessages": {},
+      "CausedMessages": {
+       "input": 1300
+      },
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": null,
+    "Interaction": {},
+    "Unpriced": [
+     {
+      "OpID": "",
+      "Reason": "penalty_unknown"
+     }
+    ],
+    "Checks": null,
+    "Boundary": null,
+    "Recomputed": false,
+    "Phase": "unknown",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 0,
+    "MessageTokens": 3000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "o-c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {},
+      "Caused": {
+       "input": 1300
+      },
+      "SavedMessages": {},
+      "CausedMessages": {
+       "input": 1300
+      },
+      "Call": null,
+      "Estimated": true
+     },
+     {
+      "OpID": "o-c2",
+      "Kind": "rewrite",
+      "Operator": "op.c2",
+      "ChangeID": "c2",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 400
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 400
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "to": {
+       "section": "messages",
+       "index": 4
+      },
+      "saved": {
+       "cacheRead": 3900
+      },
+      "caused": {
+       "input": 3900
+      },
+      "estimated": true,
+      "inBaseline": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": null,
+    "Boundary": {
+     "section": "messages",
+     "index": 2
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 2,
+    "OldestActiveTurns": 1,
+    "MessageTokens": 3000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "active:c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {},
+      "Caused": {
+       "input": 1300
+      },
+      "SavedMessages": {},
+      "CausedMessages": {
+       "input": 1300
+      },
+      "Call": null,
+      "Estimated": true
+     },
+     {
+      "OpID": "active:c2",
+      "Kind": "rewrite",
+      "Operator": "op.c2",
+      "ChangeID": "c2",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 400
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 400
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "to": {
+       "section": "messages",
+       "index": 4
+      },
+      "saved": {
+       "cacheRead": 3900
+      },
+      "caused": {
+       "input": 3900
+      },
+      "estimated": true,
+      "inBaseline": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": null,
+    "Boundary": {
+     "section": "messages",
+     "index": 2
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 2,
+    "OldestActiveTurns": 2,
+    "MessageTokens": 3000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "active:c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {},
+      "Caused": {
+       "input": 1300
+      },
+      "SavedMessages": {},
+      "CausedMessages": {
+       "input": 1300
+      },
+      "Call": null,
+      "Estimated": true
+     },
+     {
+      "OpID": "active:c2",
+      "Kind": "rewrite",
+      "Operator": "op.c2",
+      "ChangeID": "c2",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 400
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 400
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "to": {
+       "section": "messages",
+       "index": 4
+      },
+      "saved": {
+       "cacheRead": 4300
+      },
+      "caused": {
+       "input": 4300
+      },
+      "estimated": true,
+      "inBaseline": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": [
+     {
+      "Check": "sum",
+      "Operator": "",
+      "Detail": "section=messages ops=-900 bodies=-1300 bytes claims=2",
+      "Section": "messages",
+      "Index": null,
+      "Want": -1300,
+      "WantAfter": null,
+      "Got": -900,
+      "GotAfter": null,
+      "Claims": 2,
+      "Limit": null,
+      "LimitAfter": null,
+      "Tokens": null,
+      "TokensAfter": null,
+      "Bytes": null,
+      "BytesAfter": null,
+      "RatioMin": null,
+      "RatioMax": null
+     },
+     {
+      "Check": "conservation",
+      "Operator": "",
+      "Detail": "bill difference=-1300 ops=-900 tokens",
+      "Section": "",
+      "Index": null,
+      "Want": -1300,
+      "WantAfter": null,
+      "Got": -900,
+      "GotAfter": null,
+      "Claims": null,
+      "Limit": null,
+      "LimitAfter": null,
+      "Tokens": null,
+      "TokensAfter": null,
+      "Bytes": null,
+      "BytesAfter": null,
+      "RatioMin": null,
+      "RatioMax": null
+     }
+    ],
+    "Boundary": {
+     "section": "messages",
+     "index": 2
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 2,
+    "OldestActiveTurns": 3,
+    "MessageTokens": 3000
+   }
+  ],
+  "Active": [
+   "c1",
+   "c2"
+  ]
+ },
+ "insertion-carried-then-stopped": {
+  "Results": [
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "o-c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {},
+      "Caused": {
+       "input": 1300
+      },
+      "SavedMessages": {},
+      "CausedMessages": {
+       "input": 1300
+      },
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": null,
+    "Interaction": {},
+    "Unpriced": [
+     {
+      "OpID": "",
+      "Reason": "penalty_unknown"
+     }
+    ],
+    "Checks": null,
+    "Boundary": null,
+    "Recomputed": false,
+    "Phase": "unknown",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 0,
+    "MessageTokens": 3000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "active:c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {},
+      "Caused": {
+       "input": 1300
+      },
+      "SavedMessages": {},
+      "CausedMessages": {
+       "input": 1300
+      },
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "to": {
+       "section": "messages",
+       "index": 4
+      },
+      "saved": {
+       "cacheRead": 4300
+      },
+      "caused": {
+       "input": 4300
+      },
+      "estimated": true,
+      "inBaseline": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": null,
+    "Boundary": {
+     "section": "messages",
+     "index": 2
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 1,
+    "MessageTokens": 3000
+   },
+   {
+    "Version": 3,
+    "Ops": null,
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "to": {
+       "section": "messages",
+       "index": 2
+      },
+      "saved": {
+       "cacheRead": 3000
+      },
+      "caused": {
+       "input": 3000
+      },
+      "estimated": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": null,
+    "Boundary": {
+     "section": "messages",
+     "index": 2
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 0,
+    "OldestActiveTurns": 0,
+    "MessageTokens": 3000
+   }
+  ],
+  "Active": null
+ },
+ "insertion-then-summary": {
+  "Results": [
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "o-c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {},
+      "Caused": {
+       "input": 1300
+      },
+      "SavedMessages": {},
+      "CausedMessages": {
+       "input": 1300
+      },
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": null,
+    "Interaction": {},
+    "Unpriced": [
+     {
+      "OpID": "",
+      "Reason": "penalty_unknown"
+     }
+    ],
+    "Checks": null,
+    "Boundary": null,
+    "Recomputed": false,
+    "Phase": "unknown",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 0,
+    "MessageTokens": 3000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "o-c2",
+      "Kind": "rewrite",
+      "Operator": "op.c2",
+      "ChangeID": "c2",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 850
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 850
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "to": {
+       "section": "messages",
+       "index": 2
+      },
+      "saved": {
+       "cacheRead": 2300
+      },
+      "caused": {
+       "input": 2300
+      },
+      "estimated": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": [
+     {
+      "Check": "sum",
+      "Operator": "",
+      "Detail": "section=messages ops=850 bodies=-450 bytes claims=1",
+      "Section": "messages",
+      "Index": null,
+      "Want": -450,
+      "WantAfter": null,
+      "Got": 850,
+      "GotAfter": null,
+      "Claims": 1,
+      "Limit": null,
+      "LimitAfter": null,
+      "Tokens": null,
+      "TokensAfter": null,
+      "Bytes": null,
+      "BytesAfter": null,
+      "RatioMin": null,
+      "RatioMax": null
+     },
+     {
+      "Check": "conservation",
+      "Operator": "",
+      "Detail": "bill difference=-450 ops=850 tokens",
+      "Section": "",
+      "Index": null,
+      "Want": -450,
+      "WantAfter": null,
+      "Got": 850,
+      "GotAfter": null,
+      "Claims": null,
+      "Limit": null,
+      "LimitAfter": null,
+      "Tokens": null,
+      "TokensAfter": null,
+      "Bytes": null,
+      "BytesAfter": null,
+      "RatioMin": null,
+      "RatioMax": null
+     }
+    ],
+    "Boundary": {
+     "section": "messages",
+     "index": 2
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 0,
+    "MessageTokens": 3000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "active:c2",
+      "Kind": "rewrite",
+      "Operator": "op.c2",
+      "ChangeID": "c2",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 850
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 850
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "to": {
+       "section": "messages",
+       "index": 2
+      },
+      "saved": {
+       "cacheRead": 2300
+      },
+      "caused": {
+       "input": 2300
+      },
+      "estimated": true,
+      "inBaseline": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": [
+     {
+      "Check": "sum",
+      "Operator": "",
+      "Detail": "section=messages ops=850 bodies=-450 bytes claims=1",
+      "Section": "messages",
+      "Index": null,
+      "Want": -450,
+      "WantAfter": null,
+      "Got": 850,
+      "GotAfter": null,
+      "Claims": 1,
+      "Limit": null,
+      "LimitAfter": null,
+      "Tokens": null,
+      "TokensAfter": null,
+      "Bytes": null,
+      "BytesAfter": null,
+      "RatioMin": null,
+      "RatioMax": null
+     },
+     {
+      "Check": "conservation",
+      "Operator": "",
+      "Detail": "bill difference=-450 ops=850 tokens",
+      "Section": "",
+      "Index": null,
+      "Want": -450,
+      "WantAfter": null,
+      "Got": 850,
+      "GotAfter": null,
+      "Claims": null,
+      "Limit": null,
+      "LimitAfter": null,
+      "Tokens": null,
+      "TokensAfter": null,
+      "Bytes": null,
+      "BytesAfter": null,
+      "RatioMin": null,
+      "RatioMax": null
+     }
+    ],
+    "Boundary": {
+     "section": "messages",
+     "index": 2
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 1,
+    "MessageTokens": 3000
+   }
+  ],
+  "Active": [
+   "c2"
+  ]
+ },
+ "relabel-stopped-in-summary": {
+  "Results": [
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "o-rl1",
+      "Kind": "rewrite",
+      "Operator": "op.rl1",
+      "ChangeID": "rl1",
+      "DryRun": false,
+      "Saved": {},
+      "Caused": {
+       "input": 11
+      },
+      "SavedMessages": {},
+      "CausedMessages": {
+       "input": 11
+      },
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": null,
+    "Interaction": {},
+    "Unpriced": [
+     {
+      "OpID": "",
+      "Reason": "penalty_unknown"
+     }
+    ],
+    "Checks": null,
+    "Boundary": null,
+    "Recomputed": false,
+    "Phase": "unknown",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 0,
+    "MessageTokens": 4000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "o-c2",
+      "Kind": "rewrite",
+      "Operator": "op.c2",
+      "ChangeID": "c2",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 1850
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 1850
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "changeId": "c2",
+      "to": {
+       "section": "messages",
+       "index": 2
+      },
+      "saved": {
+       "cacheRead": 2150
+      },
+      "caused": {
+       "input": 2150
+      },
+      "estimated": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": null,
+    "Boundary": {
+     "section": "messages",
+     "index": 3
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 0,
+    "MessageTokens": 4000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "active:c2",
+      "Kind": "rewrite",
+      "Operator": "op.c2",
+      "ChangeID": "c2",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 1850
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 1850
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "to": {
+       "section": "messages",
+       "index": 2
+      },
+      "saved": {
+       "cacheRead": 2150
+      },
+      "caused": {
+       "input": 2150
+      },
+      "estimated": true,
+      "inBaseline": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": null,
+    "Boundary": {
+     "section": "messages",
+     "index": 3
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 1,
+    "MessageTokens": 4000
+   }
+  ],
+  "Active": [
+   "c2"
+  ]
+ },
+ "removal-middle-carried": {
+  "Results": [
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "o-c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {
+       "input": 2000
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "input": 2000
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": null,
+    "Interaction": {},
+    "Unpriced": [
+     {
+      "OpID": "",
+      "Reason": "penalty_unknown"
+     }
+    ],
+    "Checks": null,
+    "Boundary": null,
+    "Recomputed": false,
+    "Phase": "unknown",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 0,
+    "MessageTokens": 4000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "active:c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 2000
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 2000
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "to": {
+       "section": "messages",
+       "index": 1
+      },
+      "saved": {
+       "cacheRead": 2000
+      },
+      "caused": {
+       "input": 2000
+      },
+      "estimated": true,
+      "inBaseline": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": null,
+    "Boundary": {
+     "section": "messages",
+     "index": 3
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 1,
+    "MessageTokens": 4000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "active:c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 2000
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 2000
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "changeId": "c1",
+      "to": {
+       "section": "messages",
+       "index": 1
+      },
+      "saved": {
+       "cacheRead": 2000
+      },
+      "caused": {
+       "input": 2000
+      },
+      "estimated": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": [
+     {
+      "Check": "sum",
+      "Operator": "",
+      "Detail": "section=messages ops=2000 bodies=0 bytes claims=1",
+      "Section": "messages",
+      "Index": null,
+      "Want": 0,
+      "WantAfter": null,
+      "Got": 2000,
+      "GotAfter": null,
+      "Claims": 1,
+      "Limit": null,
+      "LimitAfter": null,
+      "Tokens": null,
+      "TokensAfter": null,
+      "Bytes": null,
+      "BytesAfter": null,
+      "RatioMin": null,
+      "RatioMax": null
+     },
+     {
+      "Check": "conservation",
+      "Operator": "",
+      "Detail": "bill difference=0 ops=2000 tokens",
+      "Section": "",
+      "Index": null,
+      "Want": 0,
+      "WantAfter": null,
+      "Got": 2000,
+      "GotAfter": null,
+      "Claims": null,
+      "Limit": null,
+      "LimitAfter": null,
+      "Tokens": null,
+      "TokensAfter": null,
+      "Bytes": null,
+      "BytesAfter": null,
+      "RatioMin": null,
+      "RatioMax": null
+     }
+    ],
+    "Boundary": {
+     "section": "messages",
+     "index": 3
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 2,
+    "MessageTokens": 4000
+   }
+  ],
+  "Active": [
+   "c1"
+  ]
+ },
+ "shrink-then-summary": {
+  "Results": [
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "o-c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {
+       "input": 600
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "input": 600
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": null,
+    "Interaction": {},
+    "Unpriced": [
+     {
+      "OpID": "",
+      "Reason": "penalty_unknown"
+     }
+    ],
+    "Checks": null,
+    "Boundary": null,
+    "Recomputed": false,
+    "Phase": "unknown",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 0,
+    "MessageTokens": 4000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "o-c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 600
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 600
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     },
+     {
+      "OpID": "o-c2",
+      "Kind": "rewrite",
+      "Operator": "op.c2",
+      "ChangeID": "c2",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 1250
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 1250
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "changeId": "c2",
+      "to": {
+       "section": "messages",
+       "index": 2
+      },
+      "saved": {
+       "cacheRead": 2150
+      },
+      "caused": {
+       "input": 2150
+      },
+      "estimated": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": null,
+    "Boundary": {
+     "section": "messages",
+     "index": 3
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 2,
+    "OldestActiveTurns": 1,
+    "MessageTokens": 4000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "active:c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 600
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 600
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     },
+     {
+      "OpID": "active:c2",
+      "Kind": "rewrite",
+      "Operator": "op.c2",
+      "ChangeID": "c2",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 1250
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 1250
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "to": {
+       "section": "messages",
+       "index": 2
+      },
+      "saved": {
+       "cacheRead": 2150
+      },
+      "caused": {
+       "input": 2150
+      },
+      "estimated": true,
+      "inBaseline": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": null,
+    "Boundary": {
+     "section": "messages",
+     "index": 3
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 2,
+    "OldestActiveTurns": 2,
+    "MessageTokens": 4000
+   }
+  ],
+  "Active": [
+   "c1",
+   "c2"
+  ]
+ },
+ "summary-carried-then-stopped": {
+  "Results": [
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "o-c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {
+       "input": 1850
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "input": 1850
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": null,
+    "Interaction": {},
+    "Unpriced": [
+     {
+      "OpID": "",
+      "Reason": "penalty_unknown"
+     }
+    ],
+    "Checks": null,
+    "Boundary": null,
+    "Recomputed": false,
+    "Phase": "unknown",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 0,
+    "MessageTokens": 4000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "active:c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 1850
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 1850
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "to": {
+       "section": "messages",
+       "index": 2
+      },
+      "saved": {
+       "cacheRead": 2150
+      },
+      "caused": {
+       "input": 2150
+      },
+      "estimated": true,
+      "inBaseline": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": null,
+    "Boundary": {
+     "section": "messages",
+     "index": 3
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 1,
+    "MessageTokens": 4000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "active:c1",
+      "Kind": "rewrite",
+      "Operator": "op.c1",
+      "ChangeID": "c1",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 1850
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 1850
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "changeId": "c1",
+      "to": {
+       "section": "messages",
+       "index": 2
+      },
+      "saved": {
+       "cacheRead": 3000
+      },
+      "caused": {
+       "input": 3000
+      },
+      "estimated": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": [
+     {
+      "Check": "sum",
+      "Operator": "",
+      "Detail": "section=messages ops=1850 bodies=0 bytes claims=1",
+      "Section": "messages",
+      "Index": null,
+      "Want": 0,
+      "WantAfter": null,
+      "Got": 1850,
+      "GotAfter": null,
+      "Claims": 1,
+      "Limit": null,
+      "LimitAfter": null,
+      "Tokens": null,
+      "TokensAfter": null,
+      "Bytes": null,
+      "BytesAfter": null,
+      "RatioMin": null,
+      "RatioMax": null
+     },
+     {
+      "Check": "conservation",
+      "Operator": "",
+      "Detail": "bill difference=0 ops=1850 tokens",
+      "Section": "",
+      "Index": null,
+      "Want": 0,
+      "WantAfter": null,
+      "Got": 1850,
+      "GotAfter": null,
+      "Claims": null,
+      "Limit": null,
+      "LimitAfter": null,
+      "Tokens": null,
+      "TokensAfter": null,
+      "Bytes": null,
+      "BytesAfter": null,
+      "RatioMin": null,
+      "RatioMax": null
+     }
+    ],
+    "Boundary": {
+     "section": "messages",
+     "index": 3
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 2,
+    "MessageTokens": 4000
+   }
+  ],
+  "Active": [
+   "c1"
+  ]
+ },
+ "summary-of-summary": {
+  "Results": [
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "o-ca",
+      "Kind": "rewrite",
+      "Operator": "op.ca",
+      "ChangeID": "ca",
+      "DryRun": false,
+      "Saved": {
+       "input": 1800
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "input": 1800
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": null,
+    "Interaction": {},
+    "Unpriced": [
+     {
+      "OpID": "",
+      "Reason": "penalty_unknown"
+     }
+    ],
+    "Checks": null,
+    "Boundary": null,
+    "Recomputed": false,
+    "Phase": "unknown",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 1,
+    "OldestActiveTurns": 0,
+    "MessageTokens": 4000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "o-cb",
+      "Kind": "rewrite",
+      "Operator": "op.cb",
+      "ChangeID": "cb",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 1100
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 1100
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     },
+     {
+      "OpID": "active:ca",
+      "Kind": "rewrite",
+      "Operator": "op.ca",
+      "ChangeID": "ca",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 1800
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 1800
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "changeId": "cb",
+      "to": {
+       "section": "messages",
+       "index": 1
+      },
+      "saved": {
+       "cacheRead": 1100
+      },
+      "caused": {
+       "input": 1100
+      },
+      "estimated": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": null,
+    "Boundary": {
+     "section": "messages",
+     "index": 3
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 2,
+    "OldestActiveTurns": 1,
+    "MessageTokens": 4000
+   },
+   {
+    "Version": 3,
+    "Ops": [
+     {
+      "OpID": "active:ca",
+      "Kind": "rewrite",
+      "Operator": "op.ca",
+      "ChangeID": "ca",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 1800
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 1800
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     },
+     {
+      "OpID": "active:cb",
+      "Kind": "rewrite",
+      "Operator": "op.cb",
+      "ChangeID": "cb",
+      "DryRun": false,
+      "Saved": {
+       "cacheRead": 1100
+      },
+      "Caused": {},
+      "SavedMessages": {
+       "cacheRead": 1100
+      },
+      "CausedMessages": {},
+      "Call": null,
+      "Estimated": true
+     }
+    ],
+    "CacheEffects": [
+     {
+      "id": "ce:1",
+      "kind": "break",
+      "to": {
+       "section": "messages",
+       "index": 1
+      },
+      "saved": {
+       "cacheRead": 1100
+      },
+      "caused": {
+       "input": 1100
+      },
+      "estimated": true,
+      "inBaseline": true
+     }
+    ],
+    "Interaction": {},
+    "Unpriced": null,
+    "Checks": null,
+    "Boundary": {
+     "section": "messages",
+     "index": 3
+    },
+    "Recomputed": false,
+    "Phase": "hot",
+    "InteractionCaused": {},
+    "Compaction": null,
+    "BaselineCompaction": null,
+    "StorageTokens": 0,
+    "ActiveOps": 2,
+    "OldestActiveTurns": 2,
+    "MessageTokens": 4000
+   }
+  ],
+  "Active": [
+   "ca",
+   "cb"
+  ]
+ }
+}

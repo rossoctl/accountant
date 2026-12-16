@@ -206,7 +206,15 @@ reason.
    reported or carried, a host that stops a change). It checks that no `sum` or `conservation` check fails
    and that the active changes equal the changes the host still applies. A failure matches a known issue
    or fails the test. The client never edits or compacts in it. Long run: `ACCT_PROPTEST_N`,
-   `ACCT_PROPTEST_SEED`, `ACCT_PROPTEST_HOT`, `ACCT_PROPTEST_REMOVALS`. See accountant#200.
+   `ACCT_PROPTEST_SEED`, `ACCT_PROPTEST_HOT`, `ACCT_PROPTEST_REMOVALS`. `ACCT_PROPTEST_NOSKIP=1` lists the
+   known shapes as failures. `ACCT_PROPTEST_DUP=1` makes an inserted or summary item reuse a client message's text
+   (a duplicate hash). It is a diagnostic: the old rules also fail the duplicate shapes (a stopped summary stays), so
+   the run is red like `NOSKIP`. The number that must be 0 is the line "sequences fail with the splice fingerprints and
+   pass without them". It runs in 3 modes: by default (no hashes), with the in-place fingerprints (`FP`),
+   and with the splice fingerprints too (`FPSplice`). The shapes that a step fixes must pass in its mode
+   (`TestEndRulesKnownShapesFingerprints`). See accountant#200.
+   `splice_fp_prop_test.go` holds the named scripts of the splice rules, and `splice_golden_test.go` shows that a
+   splice without lists gives the result that `origin/main` gave before the lists.
 3. **End-to-end:** the LiteLLM integration test (`06c712cb` on `feat/contextguru-keepalive`) runs a request
    through the laptop Cortex. The comparison of Cortex, the context-guru proxy and a control arm is
    `62333ee9` on the same branch. The test checks that the reported saving equals the change in billed
