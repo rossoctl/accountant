@@ -61,9 +61,17 @@ Say in the PR title which kind a change is, so the release notes show it.
    git tag -s host/vX.Y.Z -m "host/vX.Y.Z"
    git tag -s events/vX.Y.Z -m "events/vX.Y.Z"
    ```
-4. Push all four tags in one command: `git push origin vX.Y.Z metrics/vX.Y.Z host/vX.Y.Z events/vX.Y.Z`.
-   Do not push a nested-module tag alone. Only a `v*` tag starts the workflow, so a
-   lone nested-module tag is not checked.
+4. Push the tags in two commands. Do not push all four at once.
+   ```
+   git push origin metrics/vX.Y.Z host/vX.Y.Z events/vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+   - GitHub creates no push event for a tag when more than three tags are pushed at once. The
+     workflow then does not run. Each command above pushes at most three tags.
+   - Push the nested-module tags first. The workflow checks that they exist on the remote when the
+     `vX.Y.Z` tag arrives.
+   - Push the `vX.Y.Z` tag alone, last. Only a `v*` tag starts the workflow. A nested-module tag
+     alone is not checked.
 5. Wait for the Release workflow. It does these things:
    - It fails if the tag is not semver or the commit is not on `main`.
    - It fails if `metrics/vX.Y.Z`, `host/vX.Y.Z` or `events/vX.Y.Z` is missing, does not point to a
@@ -75,7 +83,12 @@ Say in the PR title which kind a change is, so the release notes show it.
    - It runs the same checks as `ci.yaml`, for the root module and for each nested module (`metrics`, `host`, `events`).
    - It asks the Go module proxy for all four tags before it creates the release. A tag that Go rejects as a version fails here, and no release is made.
    - It creates the GitHub Release with generated notes. A tag with a `-suffix` is a pre-release.
-6. Bump each host. Bump all four modules to the same version:
+6. Confirm the GitHub Release exists: `gh release view vX.Y.Z --repo rossoctl/accountant`.
+   If the workflow did not create it, do one of these, and say which one in the release PR or issue:
+   - Re-run the workflow (Actions, the run, Re-run), when the cause is a fixed tag or a transient error.
+   - Create the release by hand: `gh release create vX.Y.Z --verify-tag --generate-notes`.
+     Add `--prerelease` for a tag with a `-suffix`.
+7. Bump each host. Bump all four modules to the same version:
    `go get github.com/rossoctl/accountant@vX.Y.Z github.com/rossoctl/accountant/metrics@vX.Y.Z github.com/rossoctl/accountant/host@vX.Y.Z github.com/rossoctl/accountant/events@vX.Y.Z && go mod tidy`.
    The hosts are context-guru and Cortex.
 
