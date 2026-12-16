@@ -486,22 +486,6 @@ func TestTheListsTellWhatASummaryRead(t *testing.T) {
 	}
 }
 
-// A hash that is also in the client's own messages is no proof: the verdict is "unknown", whether the copy is in
-// the forwarded body or not.
-func TestADuplicateHashGivesNoVerdict(t *testing.T) {
-	dup := spHash("m2")
-	op := Operation{Kind: KindRewrite, ChangeID: "c1", At: msg(2), SizeAfter: Size{Bytes: 1000},
-		MessageSplice: &MessageSplice{At: 2, Inserted: 1}, InsertedHashes: []uint64{dup}}
-	c := &calcState{items: []*item{{op: op, active: true}}, splicers: []int{0}}
-	fwd := []uint64{spHash("m0"), spHash("m1"), dup} // the client's own m2 is forwarded
-	if got := c.spliceVerdict(0, op, fwd, map[uint64]int{dup: 1}, map[int]bool{}); got != spUnknown {
-		t.Fatalf("verdict = %d with a copy in the client body, want unknown", got)
-	}
-	if got := c.spliceVerdict(0, op, fwd, map[uint64]int{}, map[int]bool{}); got != spApplied {
-		t.Fatalf("verdict = %d with no copy, want applied", got)
-	}
-}
-
 // Without a splice list in the request, a relabel at the slot of an insertion keeps the step 1 rules: the item hash
 // does not place it. Here the host stopped the relabel and the library keeps it, as the size rules decide.
 func TestARelabelIsNotPlacedByHashWithoutASpliceList(t *testing.T) {
@@ -665,9 +649,10 @@ func TestARelabelOnAnInsertedCopyOfAClientItemGetsNoHashVerdict(t *testing.T) {
 	wantActive(t, ts, "c1", "rl", "c2")
 }
 
-// round2 of accountant#218: a splice with no verdict is not a proven reader of an insertion's slots. The summary's
-// output has the text of client message 3 (a duplicate hash), so its verdict is unknown. The host stops both. The
-// insertion must end, as its run is not in the forwarded body.
+// round2 and round3 of accountant#218: the summary's output has the hash of client message 3, so the summary is not
+// clean. It and the insertion that it read use the old rules only. The host stops both. The lists decide nothing: the
+// result is the one without lists. (Round 2 asked for the insertion to end. Only the hashes could tell this case from
+// the one where both apply, and they are the hashes that a duplicate makes ambiguous. See the next test.)
 func TestAnUnprovenSummaryDoesNotKeepTheInsertionItRead(t *testing.T) {
 	quiet(t)
 	client := spItems("m", 4, 1000)
@@ -675,13 +660,17 @@ func TestAnUnprovenSummaryDoesNotKeepTheInsertionItRead(t *testing.T) {
 	s := spItem{"m3", 150} // the same text as client message 3
 	f1 := []spItem{client[0], x, client[1], client[2], client[3]}
 	f2 := []spItem{client[0], s, client[1], client[2], client[3]}
-	ts, res := spSession(
-		spStep{client: client, fwd: f1, ops: []Operation{spIns("c1", 1, []spItem{x}, true)}},
-		spStep{client: client, fwd: f2, ops: []Operation{spSum("c2", 1, []spItem{x}, s, true)}},
-		spStep{client: client, fwd: client})
-	noChecks(t, res[0])
-	if got := spSort(activeIDs(ts)); slices.Contains(got, "c1") {
-		t.Fatalf("Active = %v: the insertion c1 must end (its run is not in the forwarded body)", got)
+	run := func(fp bool) (string, []string) {
+		ts, res := spSession(
+			spStep{client: client, fwd: f1, ops: []Operation{spIns("c1", 1, []spItem{x}, fp)}},
+			spStep{client: client, fwd: f2, ops: []Operation{spSum("c2", 1, []spItem{x}, s, fp)}},
+			spStep{client: client, fwd: client})
+		return resultsJSON(t, res), spSort(activeIDs(ts))
+	}
+	gotR, gotA := run(true)
+	wantR, wantA := run(false)
+	if gotR != wantR || !slices.Equal(gotA, wantA) {
+		t.Fatalf("a splice that is not clean must use the old rules: Active %v, want %v", gotA, wantA)
 	}
 }
 
@@ -722,5 +711,49 @@ func TestASummaryThatReadACopyDoesNotEndTheRelabelOfTheClientItem(t *testing.T) 
 	got := spSort(activeIDs(ts))
 	if !slices.Contains(got, "rl") {
 		t.Fatalf("Active = %v: the relabel of the client's own message must stay", got)
+	}
+}
+
+// round3 of accountant#218, finding 1: the mirror of the stopped variant. The summary's output has the hash of client
+// message 2, so the summary is not clean. The host keeps both applied. The insertion that the summary read must stay:
+// with no list for the summary, the old rules keep it, as without lists.
+func TestAnUnprovenSummaryDoesNotEndTheInsertionItReadWhenBothApply(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	x := spItem{"x0", 600}
+	s := spItem{"m2", 150} // the same text as client message 2
+	f1 := []spItem{client[0], x, client[1], client[2]}
+	f2 := []spItem{client[0], s, client[1], client[2]}
+	ts, res := spSession(
+		spStep{client: client, fwd: f1, ops: []Operation{spIns("c1", 1, []spItem{x}, true)}},
+		spStep{client: client, fwd: f2, ops: []Operation{spSum("c2", 1, []spItem{x}, s, true)}},
+		spStep{client: client, fwd: f2},
+		spStep{client: client, fwd: f2})
+	for i, r := range res {
+		if spHasChecks(r) {
+			t.Fatalf("request %d: Checks = %+v", i, r.Checks)
+		}
+	}
+	wantActive(t, ts, "c1", "c2")
+}
+
+// round3: a removal whose hash is also the hash of another client message is not clean. The copy that stays in the
+// forwarded body is not a sign that the removal ended.
+func TestARemovalWithAHashThatTheClientHasTwiceKeepsTheOldRules(t *testing.T) {
+	quiet(t)
+	a, b := spItem{"a", 1000}, spItem{"b", 1000}
+	client := []spItem{a, b, a}
+	f := []spItem{b, a}
+	run := func(fp bool) (string, []string) {
+		ts, res := spSession(
+			spStep{client: client, fwd: f, ops: []Operation{spRem("c1", 0, client[:1], fp)}},
+			spStep{client: client, fwd: f},
+			spStep{client: client, fwd: f})
+		return resultsJSON(t, res), spSort(activeIDs(ts))
+	}
+	gotR, gotA := run(true)
+	wantR, wantA := run(false)
+	if gotR != wantR || !slices.Equal(gotA, wantA) || !slices.Contains(gotA, "c1") {
+		t.Fatalf("a removal with a duplicate hash must use the old rules (and stay): Active %v, want %v", gotA, wantA)
 	}
 }

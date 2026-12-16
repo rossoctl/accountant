@@ -117,17 +117,94 @@ func (c *calcState) insertedByOthers(k int, h uint64) bool {
 // Nothing here guesses: a splice or a change without proof keeps the rules of compute.go.
 func (c *calcState) spliceProofs() {
 	c.clientItems = hasItems(c.client)
+	if !c.clientItems || !c.fwdItems {
+		return // a body without PosHash.Item: the old rules decide
+	}
+	c.markDirty()
 	for _, j := range c.splicers {
 		o := c.items[j]
-		if !o.ended && o.bad == "" && (o.op.insertedHashes() != nil || o.op.removedHashes() != nil) {
+		if !o.ended && o.bad == "" && (o.ins() != nil || o.rem() != nil) {
 			c.spliceLists = true
 		}
 	}
-	if !c.spliceLists || !c.clientItems || !c.fwdItems {
-		return // no list, or a body without PosHash.Item: the old rules decide
+	if !c.spliceLists {
+		return // no list: the old rules decide
 	}
 	c.spliceVerdicts()
 	c.readByApplied()
+}
+
+// markDirty is the one rule for duplicate hashes. A splice is clean when no hash of its InsertedHashes is a hash of
+// a client message, and no hash of its RemovedHashes is in the client's messages more often than in its own removed
+// run (a hash would name two items). A splice that is not clean, and every splice that reads its output, whose
+// output it reads, or that removes a hash that it removes too, is not clean either. The lists of such a splice are off for this calculation (item.listsOff): the
+// old rules decide it, and it is no reader, no consumer and no consumed splice for the list rules. A change whose
+// hash chain meets a hash of such a splice has noLists: the hash place of a relabel (markByHash) does not decide it
+// either. All of it is computed once, before any list rule runs.
+func (c *calcState) markDirty() {
+	count := map[uint64]int{}
+	for _, h := range messageItems(c.client) {
+		count[h]++
+	}
+	dirty := map[int]bool{}
+	for _, j := range c.splicers {
+		op := c.items[j].op
+		for _, h := range op.insertedHashes() {
+			if count[h] > 0 {
+				dirty[j] = true
+			}
+		}
+		run := map[uint64]int{}
+		for _, h := range op.removedHashes() {
+			run[h]++
+		}
+		for h, n := range run {
+			if count[h] > n {
+				dirty[j] = true
+			}
+		}
+	}
+	reads := func(i, j int) bool { // splice j removes an item that splice i inserted
+		for _, ih := range c.items[i].op.insertedHashes() {
+			if sharesAny(c.chainFrom(ih), c.items[j].op.removedHashes()) { // it may have read a later link of the item
+				return true
+			}
+		}
+		return false
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, i := range c.splicers {
+			for _, j := range c.splicers {
+				if i != j && dirty[i] != dirty[j] && (reads(i, j) || reads(j, i) || sharesAny(c.items[i].op.removedHashes(), c.items[j].op.removedHashes())) {
+					dirty[i], dirty[j], changed = true, true, true
+				}
+			}
+		}
+	}
+	taint := map[uint64]bool{}
+	for j := range dirty {
+		it := c.items[j]
+		for _, l := range [][]uint64{it.op.InsertedHashes, it.op.RemovedHashes} {
+			for _, h := range l {
+				taint[h] = true
+			}
+		}
+		it.listsOff = true
+	}
+	if len(taint) == 0 {
+		return
+	}
+	for _, it := range c.items {
+		if it.op.BeforeHash == 0 || it.op.MessageSplice != nil {
+			continue
+		}
+		for _, h := range append(c.chainBack(it.op.BeforeHash), c.chainFrom(it.op.AfterHash)...) {
+			if taint[h] {
+				it.noLists = true
+			}
+		}
+	}
 }
 
 // spliceVerdicts sets fpApplied or ended on the active splices that carry hashes.
@@ -151,11 +228,7 @@ func (c *calcState) spliceProofs() {
 // A later splice (higher item index) reads the output of an earlier one, never the reverse, so the splices are
 // decided from the last to the first, and an ended splice reads nothing.
 func (c *calcState) spliceVerdicts() {
-	fwd, cli := messageItems(c.fwd), messageItems(c.client)
-	count := map[uint64]int{}
-	for _, h := range cli {
-		count[h]++
-	}
+	fwd := messageItems(c.fwd)
 	proven := map[int]bool{} // the splices after the one decided that are reported in this request or have the verdict "applies"
 	verdict := map[int]spliceVerdict{}
 	for n := len(c.splicers) - 1; n >= 0; n-- {
@@ -166,7 +239,7 @@ func (c *calcState) spliceVerdicts() {
 		}
 		v := spUnknown
 		if it.active {
-			v = c.spliceVerdict(k, it.op, fwd, count, proven)
+			v = c.spliceVerdict(k, fwd, proven)
 			verdict[k] = v
 		}
 		proven[k] = !it.active || v == spApplied
@@ -185,7 +258,7 @@ func (c *calcState) spliceVerdicts() {
 	for again := ended; again; {
 		again = false
 		for k := range verdict {
-			if it := c.items[k]; !it.ended && c.removesOnlyEnded(it.op) {
+			if it := c.items[k]; !it.ended && c.removesOnlyEnded(it) {
 				it.ended, it.fpApplied, ended, again = true, false, true, true
 			}
 		}
@@ -197,23 +270,19 @@ func (c *calcState) spliceVerdicts() {
 
 // removesOnlyEnded says whether every item that the splice removed is an item (or a later link of one) that
 // an ended splice inserted.
-func (c *calcState) removesOnlyEnded(op Operation) bool {
-	rem := op.removedHashes()
+func (c *calcState) removesOnlyEnded(it *item) bool {
+	rem := it.rem()
 	if rem == nil {
 		return false
 	}
-	cli := messageItems(c.client)
 	for _, h := range rem {
-		if slices.Contains(cli, h) {
-			return false // a hash of a client message: the item may be the client's own, not the ended splice's
-		}
 		found := false
 		for _, j := range c.splicers {
 			o := c.items[j]
 			if !o.ended || !o.active {
 				continue
 			}
-			for _, ih := range o.op.insertedHashes() {
+			for _, ih := range o.ins() {
 				found = found || slices.Contains(c.chainFrom(ih), h)
 			}
 		}
@@ -233,31 +302,21 @@ func (c *calcState) slotSets(ins []uint64) [][]uint64 {
 	return out
 }
 
-// spliceVerdict reads one splice's hashes against the forwarded messages fwd. count is the number of times
-// each hash is in the client's messages. proven is the later splices that prove what they read (reported in this
+// spliceVerdict reads one splice's hashes against the forwarded messages fwd.
+// proven is the later splices that prove what they read (reported in this
 // request, or the verdict "applies").
-func (c *calcState) spliceVerdict(k int, op Operation, fwd []uint64, count map[uint64]int, proven map[int]bool) spliceVerdict {
-	ins, rem := op.insertedHashes(), op.removedHashes()
+func (c *calcState) spliceVerdict(k int, fwd []uint64, proven map[int]bool) spliceVerdict {
+	ins, rem := c.items[k].ins(), c.items[k].rem()
 	if ins == nil && rem == nil {
 		return spUnknown
 	}
-	// A removed hash is a proof only when it is in the client's messages at most as often as it is in the run:
-	// another copy in the client body could be the one in the forwarded body. A splice removes its whole run,
-	// so one proof hash in the forwarded messages shows that it did not remove it. With no proof hash in the
-	// forwarded messages, and every hash a proof, the run is gone: the splice applies (a pure removal).
+	// A splice removes its whole run, so one removed hash in the forwarded messages shows that it did not remove it.
+	// With none in the forwarded messages the run is gone: the splice applies (a pure removal). The lists of a splice
+	// that is not clean are dropped (markDirty), so no hash here names two items.
 	remStrong, runBack := rem != nil, false
-	if rem != nil {
-		in := map[uint64]int{}
-		for _, h := range rem {
-			in[h]++
-		}
-		made := c.insertedHashSet()
-		for h, n := range in {
-			if count[h] > n || made[h] && count[h] > 0 {
-				remStrong = false // a copy in the client body, or another splice made an item with the hash of a client message
-			} else if slices.Contains(fwd, h) {
-				runBack = true
-			}
+	for _, h := range rem {
+		if slices.Contains(fwd, h) {
+			runBack = true
 		}
 	}
 	if remStrong && c.removedItemReadLater(k, rem) {
@@ -267,11 +326,6 @@ func (c *calcState) spliceVerdict(k int, op Operation, fwd []uint64, count map[u
 		slots := c.slotSets(ins)
 		var rest [][]uint64 // the slots that no later splice read
 		for _, s := range slots {
-			for _, h := range s {
-				if count[h] > 0 {
-					return spUnknown // a copy of a client item: the hash cannot tell the two apart
-				}
-			}
 			if !c.readByLater(k, s, proven) {
 				rest = append(rest, s)
 			}
@@ -301,24 +355,6 @@ func (c *calcState) spliceVerdict(k int, op Operation, fwd []uint64, count map[u
 	return spUnknown
 }
 
-// insertedHashSet is the hash of every item that a splice of the request inserted, and the hashes that later changes
-// gave it.
-func (c *calcState) insertedHashSet() map[uint64]bool {
-	out := map[uint64]bool{}
-	for _, j := range c.splicers {
-		o := c.items[j]
-		if o.bad != "" || o.op.DryRun {
-			continue
-		}
-		for _, h := range o.op.insertedHashes() {
-			for _, l := range c.chainFrom(h) {
-				out[l] = true
-			}
-		}
-	}
-	return out
-}
-
 // removedItemReadLater says whether a change after k in the pipeline took, as its input, an item that splice k
 // removed. The later change need not apply now: its first report saw the item, so k had not removed it then. Only an
 // ended splice is left out: a later splice that applies has the hash in its RemovedHashes, or a later in-place change has it as its
@@ -332,7 +368,7 @@ func (c *calcState) removedItemReadLater(k int, rem []uint64) bool {
 		if slices.Contains(rem, o.op.BeforeHash) && o.op.Kind == KindRewrite && o.op.MessageSplice == nil {
 			return true
 		}
-		for _, h := range o.op.removedHashes() {
+		for _, h := range o.rem() {
 			if slices.Contains(rem, h) {
 				return true
 			}
@@ -347,7 +383,7 @@ func (c *calcState) readByLater(k int, s []uint64, proven map[int]bool) bool {
 		if j <= k || !proven[j] {
 			continue
 		}
-		for _, h := range c.items[j].op.removedHashes() {
+		for _, h := range c.items[j].rem() {
 			if slices.Contains(s, h) {
 				return true
 			}
@@ -406,13 +442,6 @@ func (c *calcState) wholeItemChange(it *item) bool {
 		len(it.spans) == 1 && it.spans[0].before.Bytes > 0 && it.spans[0].from.Section == SectionMessages
 }
 
-// provenReader says whether splice j proves what it read: it is reported in this request, or the forwarded body
-// proved that it applies. A splice with no verdict leaves the change to the old rules.
-func (c *calcState) provenReader(j int) bool {
-	it := c.items[j]
-	return !it.active || it.fpApplied
-}
-
 // readerOf finds the splice that read the item at the client position cp for the change at item index k: the
 // first applied splice after k in the pipeline whose range covers the position, and the index of the item in
 // its removed run. A splice before k only moves the position. ok is false when the position cannot be placed.
@@ -425,7 +454,7 @@ func (c *calcState) readerOf(k int, sp span) (j, i int, ok bool) {
 		}
 		s := o.op.MessageSplice
 		if jj > k && p.Index >= s.At && p.Index < s.At+s.Removed {
-			return jj, p.Index - s.At, c.provenReader(jj)
+			return jj, p.Index - s.At, true
 		}
 		var applied bool
 		if p, applied = apply(p, s, false); !applied {
@@ -461,7 +490,7 @@ func (c *calcState) readOf(k int, it *item, state map[int]readState) readState {
 	}
 	reader := c.items[j]
 	ci, okc := c.client.flat(sp.from)
-	rs := reader.op.removedSizes()
+	rs := reader.sizes()
 	if rs == nil || !okc {
 		return readUnknown
 	}
@@ -478,9 +507,6 @@ func (c *calcState) readOf(k int, it *item, state map[int]readState) readState {
 		if o == k || o >= j || other.ended || !c.wholeItemChange(other) || c.clientSide(o, other.spans[0].from) != sp.from ||
 			(c.onInsertedSlot(o, other.spans[0]) && !c.onClientItem(other)) || c.otherItemByHash(it, other) {
 			continue
-		}
-		if c.dupHash(other) || c.dupHash(it) {
-			return readUnknown // the hash names two items: the other change may be on this item or not
 		}
 		d := other.spans[0].after.Bytes - other.spans[0].before.Bytes
 		switch {
@@ -520,11 +546,7 @@ func (c *calcState) readByHash(k int, it *item) readState {
 		lineage = append(lineage, c.chainFrom(h)...) // a change that replaced a stopped one starts from the same item
 	}
 	cli, fwd := messageItems(c.client), messageItems(c.fwd)
-	made := c.insertedHashSet()
 	for _, h := range lineage {
-		if made[h] && slices.Contains(cli, h) {
-			return readUnknown // a splice made an item with the hash of a client message
-		}
 		if n := countOf(cli, h); n > 1 || (n == 1 && !slices.Contains(back, h)) {
 			return readUnknown // a copy of a client item
 		}
@@ -536,10 +558,10 @@ func (c *calcState) readByHash(k int, it *item) readState {
 	}
 	for _, j := range c.splicers {
 		o := c.items[j]
-		if j <= k || o.ended || o.bad != "" || o.op.DryRun || !c.provenReader(j) {
+		if j <= k || o.ended || o.bad != "" || o.op.DryRun {
 			continue
 		}
-		for _, h := range o.op.removedHashes() {
+		for _, h := range o.rem() {
 			switch {
 			case slices.Contains(after, h):
 				return readYes
@@ -566,21 +588,6 @@ func (c *calcState) otherItemByHash(a, b *item) bool {
 	return true
 }
 
-// dupHash says whether the item of the change has a hash that an inserted item shares with a client message: the
-// hash then names two items, and no rule may use it to tell the change's item from another change's item.
-func (c *calcState) dupHash(it *item) bool {
-	if !c.clientItems || it.op.BeforeHash == 0 {
-		return false
-	}
-	made, cli := c.insertedHashSet(), messageItems(c.client)
-	for _, h := range c.chainBack(it.op.BeforeHash) {
-		if made[h] && slices.Contains(cli, h) {
-			return true
-		}
-	}
-	return false
-}
-
 // onClientItem says whether the change edits an item of the client's own messages, by hash: the hash before the
 // change, or an earlier link of its chain, is the hash of a client message. The position cannot tell this from an
 // item that a pure insertion added at the same slot.
@@ -604,16 +611,15 @@ func (c *calcState) onClientItem(it *item) bool {
 // and no other change may have given the item another state in between (the hash would differ then).
 func (c *calcState) readByMarkHash(k int, it *item) readState {
 	sp := it.spans[0]
-	if !c.clientItems || sp.before.Bytes == sp.after.Bytes || countOf(messageItems(c.client), it.op.BeforeHash) > 1 ||
-		(c.insertedHashSet()[it.op.BeforeHash] && countOf(messageItems(c.client), it.op.BeforeHash) > 0) {
+	if !c.clientItems || sp.before.Bytes == sp.after.Bytes || countOf(messageItems(c.client), it.op.BeforeHash) > 1 {
 		return readUnknown
 	}
 	for _, j := range c.splicers {
 		o := c.items[j]
-		if j <= k || o.ended || o.bad != "" || o.op.DryRun || !c.provenReader(j) {
+		if j <= k || o.ended || o.bad != "" || o.op.DryRun {
 			continue
 		}
-		rh, rs := o.op.removedHashes(), o.op.removedSizes()
+		rh, rs := o.rem(), o.sizes()
 		if rh == nil || rs == nil {
 			continue
 		}
@@ -654,9 +660,9 @@ func countOf(xs []uint64, h uint64) int {
 // leaves the hash and changes the size, so both lists must be there and agree. ok is false when one list is
 // missing or not well-formed, or the range is not as long as the removed run: the size guess of sawOriginal
 // decides then.
-func (c *calcState) sawOriginalByLists(op Operation, f, t int) (saw, ok bool) {
+func (c *calcState) sawOriginalByLists(it *item, f, t int) (saw, ok bool) {
 	n := t - f + 1
-	rh, rs := op.removedHashes(), op.removedSizes()
+	rh, rs := it.rem(), it.sizes()
 	if len(rh) != n || len(rs) != n || !c.clientItems {
 		return false, false
 	}
@@ -678,20 +684,16 @@ func (c *calcState) mayBeConsumedByLists(k int, it *item, sp span) bool {
 		return c.mayBeConsumed(k, sp)
 	}
 	lineage := append(c.chainBack(it.op.BeforeHash), c.chainFrom(it.op.AfterHash)...)
-	made := c.insertedHashSet()
 	for _, j := range c.splicers {
 		o := c.items[j]
 		if o.ended || o.bad != "" || o.op.DryRun || o.op.MessageSplice.Removed == 0 {
 			continue
 		}
-		rh := o.op.removedHashes()
+		rh := o.rem()
 		if rh == nil {
 			return c.mayBeConsumed(k, sp)
 		}
 		for _, h := range rh {
-			if made[h] && slices.Contains(messageItems(c.client), h) {
-				return c.mayBeConsumed(k, sp) // an inserted item with the hash of a client message: no proof
-			}
 			if slices.Contains(lineage, h) {
 				return true
 			}
@@ -705,9 +707,9 @@ func (c *calcState) mayBeConsumedByLists(k int, it *item, sp span) bool {
 // change gave it. Then the change applies while the forwarded mark at that item has the TTL it sets, and it ended
 // otherwise. It needs a splice list in the request (a host that sends none keeps the position rule), item hashes
 // in the forwarded body, and exactly one such item: no copy of the hash, and the item not read by a splice.
-// known is false when it cannot tell.
+// known is false when it cannot tell. (spliceLists is set only when both bodies have item hashes.)
 func (c *calcState) markByHash(k int, it *item) (applied, known bool) {
-	if !c.spliceLists || !c.fwdItems || !c.clientItems || it.op.BeforeHash == 0 || it.op.BeforeHash != it.op.AfterHash {
+	if it.noLists || !c.spliceLists || !c.fwdItems || it.op.BeforeHash == 0 || it.op.BeforeHash != it.op.AfterHash {
 		return false, false
 	}
 	hs := c.chainFrom(it.op.BeforeHash)
@@ -719,11 +721,10 @@ func (c *calcState) markByHash(k int, it *item) (applied, known bool) {
 	if ci, ok := c.client.flat(c.clientSide(k, it.spans[0].from)); ok && !c.onInsertedSlot(k, it.spans[0]) {
 		own = c.client.Pos[ci].Item
 	}
-	made := c.insertedHashSet()
 	for _, h := range hs { // every hash of the chain
 		inClient := slices.Contains(cli, h)
-		if inClient && (made[h] || h != own || countOf(cli, h) != 1) {
-			return false, false // a copy in the client body, or a splice made an item with the client's hash
+		if inClient && (h != own || countOf(cli, h) != 1) {
+			return false, false // a copy in the client body
 		}
 	}
 	si := sectionIndex(SectionMessages)
@@ -761,7 +762,7 @@ func (c *calcState) itemGone(hs []uint64) bool {
 		if o.ended || o.bad != "" || o.op.DryRun || o.op.MessageSplice.Removed == 0 {
 			continue
 		}
-		rh := o.op.removedHashes()
+		rh := o.rem()
 		if rh == nil {
 			return false
 		}
@@ -784,6 +785,38 @@ func (c *calcState) spanChangeOn(it *item, p Position) bool {
 	for _, sp := range it.spans {
 		if len(op.Spans) > 0 && sp.from.Section == p.Section && sp.from.Index <= p.Index && p.Index <= sp.to.Index &&
 			sp.after.Bytes != sp.before.Bytes {
+			return true
+		}
+	}
+	return false
+}
+
+// ins, rem and sizes are the lists of a splice for the list rules. A splice that is not clean has none (markDirty).
+func (it *item) ins() []uint64 {
+	if it.listsOff {
+		return nil
+	}
+	return it.op.insertedHashes()
+}
+
+func (it *item) rem() []uint64 {
+	if it.listsOff {
+		return nil
+	}
+	return it.op.removedHashes()
+}
+
+func (it *item) sizes() []int32 {
+	if it.listsOff {
+		return nil
+	}
+	return it.op.removedSizes()
+}
+
+// sharesAny says whether the two lists have a hash in common.
+func sharesAny(a, b []uint64) bool {
+	for _, h := range a {
+		if slices.Contains(b, h) {
 			return true
 		}
 	}

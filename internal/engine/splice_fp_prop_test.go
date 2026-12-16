@@ -14,6 +14,25 @@ var spliceFPScripts = []struct {
 	Script propScript
 }{
 	// Duplicate hashes (Dup): an item that a splice inserts has the text of a client message.
+	{"dup: a stopped removal, and a summary with a duplicate hash that read the item that the removal removed",
+		propScript{Dup: true, Init: []int{1550, 1030, 631, 2110, 3014, 3792}, Steps: []propStep{
+			{Add: []propChange{{ID: "c3", Kind: "remove", Op: "C", Target: "m4", N: 1}}},
+			{Stop: []string{"c3"}, Add: []propChange{{ID: "c4", Kind: "summary", Op: "C", Target: "m3", N: 3, Size: 113}}},
+			{},
+		}}},
+	{"dup: a clean insertion, a shrink on its item, and a summary with a duplicate hash that read the shrunk item (the summary read a later link)",
+		propScript{Dup: true, Init: []int{1635, 1587}, Steps: []propStep{
+			{Add: []propChange{{ID: "c3", Kind: "insert", Op: "B", Target: "m0", N: 1, Size: 200}}},
+			{Add: []propChange{{ID: "c6", Kind: "shrink", Op: "B", Target: "ic3.0", Frac: 72}}},
+			{Add: []propChange{{ID: "c7", Kind: "summary", Op: "A", Target: "ic3.0", N: 2, Size: 184}}},
+			{},
+		}}},
+	{"dup: a relabel at the slot of an insertion that a summary with a duplicate hash read (the relabel is not decided by its hash)",
+		propScript{Dup: true, Init: []int{1143, 2949, 2298, 1329, 3822}, Steps: []propStep{
+			{Add: []propChange{{ID: "rl-m4", Kind: "relabel", Op: "headttl", Target: "m4"}, {ID: "c1", Kind: "insert", Op: "B", Target: "m2", N: 2, Size: 527}}},
+			{Add: []propChange{{ID: "c2", Kind: "summary", Op: "B", Target: "m3", N: 2, Size: 126}}},
+			{},
+		}}},
 	{"dup: a summary of the last client message whose output has its hash, and a stopped summary with the same hash (accountant#218 gap D, case 2)",
 		propScript{Dup: true, Init: []int{3722, 463, 2826, 3895, 3444, 4036}, Steps: []propStep{
 			{Add: []propChange{{ID: "c1", Kind: "summary", Op: "C", Target: "m5", N: 1, Size: 189}, {ID: "c2", Kind: "summary", Op: "C", Target: "m0", N: 2, Size: 107}}},

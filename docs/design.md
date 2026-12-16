@@ -2506,11 +2506,12 @@ Where a question has test cases, a host that compares them with its own code mar
       splice with the hash in its `RemovedHashes`, or an in-place change with the hash as its `BeforeHash`) ends it
       too, because it would have removed the item first. For a pure removal with none of its hashes in the forwarded
       messages, **it applies**. A removal that removes only items of an ended splice ends too: it has nothing to remove.
-    - **A hash that is also in the client's own messages is no proof.** A duplicate item, or a copy of a client item,
-      is the same hash. The splice keeps the old rules then. A removed hash counts only when the client has it at most
-      as often as the run does. An inserted or summary item that has the hash of a client message gives no proof to any rule that reads a hash
-      (the verdict of a splice, the end of a removal, the reading of a change, the place of a relabel): the old rules decide.
-      A later splice proves what it read only when it is reported in this request or has the verdict "applies".
+    - **Duplicate hashes: one rule.** A splice is *clean* when none of its `InsertedHashes` is a hash of a client message,
+      and none of its `RemovedHashes` is in the client's messages more often than in its own removed run (the hash would name
+      two items). A splice that is not clean, and every splice that reads its output, whose output it reads, or that removes
+      a hash that it removes too, is not clean either. The library decides this once on each request. The lists of a splice that is not clean are off: the old rules
+      decide it, and it is no reader, no consumer and no consumed splice for the list rules. A relabel whose hash chain meets
+      such a hash is not placed by its hash.
     - **A splice that ended is not counted** when the reported changes are placed in client space, so a change that the
       host adds in the request where it stops a splice is placed as the host ran it.
     - **A relabel is placed by the hash of its item.** A change of the cache mark only (`BeforeHash` equals `AfterHash`,
@@ -2543,9 +2544,7 @@ Where a question has test cases, a host that compares them with its own code mar
     - **An in-place change that an applied splice that removes may have read** (the exception of the fingerprint rule
       above) is decided by the same lists: it was read only when a removed hash is a hash of its lineage.
 
-    A reader proves only when it is reported in this request, or the forwarded body proved that it applies. A splice
-    with no verdict leaves the changes in its range to the old rules. Every rule above needs item hashes in the client
-    body and in the forwarded body.
+    Every rule above needs item hashes in the client body and in the forwarded body.
 
     **Migration from version 2.** A snapshot of `RulesVersion` 2 can hold a pure removal that was stored one message past
     its range. After the upgrade the stored place may be outside the body, and that change ends once on the next

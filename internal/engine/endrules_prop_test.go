@@ -74,8 +74,9 @@ type propScript struct {
 	// FPSplice makes every splice carry its fingerprint (Operation.InsertedHashes, RemovedHashes,
 	// RemovedSizes). It is for use with FP. The default mode sends none, so the size and position rules decide.
 	FPSplice bool
-	// Dup makes the first inserted item of an insertion, and the item of a summary, carry the text (so the hash) of
-	// the last client message that the script starts with: a duplicate hash. ACCT_PROPTEST_DUP=1.
+	// Dup makes the first inserted item of an insertion with an even number, and the item of every summary, carry the
+	// text (so the hash) of the last client message that the script starts with: a duplicate hash. An insertion with
+	// an odd number stays clean, so a clean insertion meets a summary that is not. ACCT_PROPTEST_DUP=1.
 	Dup bool
 }
 
@@ -282,7 +283,7 @@ func (s propScript) play() *propFailure {
 				for j := 0; j < c.N; j++ {
 					k := "i" + c.ID + "." + itoa(j)
 					h := k
-					if s.Dup && j == 0 {
+					if s.Dup && j == 0 && propNum(c.ID)%2 == 0 { // an insertion with an odd number stays clean
 						h = "m" + itoa(len(s.Init)-1)
 					}
 					ins = append(ins, propItem{key: k, hash: h, size: c.Size})
@@ -728,6 +729,17 @@ func (s propScript) splicePlaces() map[string][]string {
 		}
 	}
 	return out
+}
+
+// propNum is the number in a change ID such as "c12".
+func propNum(id string) int {
+	n := 0
+	for _, r := range id {
+		if r >= '0' && r <= '9' {
+			n = n*10 + int(r-'0')
+		}
+	}
+	return n
 }
 
 func propSplice(c propChange) bool {

@@ -281,6 +281,11 @@ type item struct {
 	bad    string // the Unpriced reason when the operation cannot be priced
 	// fpApplied says the fingerprint rule found the output of the change in the forwarded body (fingerprinted).
 	fpApplied bool
+	// noLists says that the hash place of a relabel (markByHash) takes no part in the decision of this change: its
+	// hash chain meets a splice that is not clean (see markDirty).
+	noLists bool
+	// listsOff says that the splice is not clean (see markDirty): its lists take no part in the list rules.
+	listsOff bool
 }
 
 type span struct {
@@ -1388,7 +1393,7 @@ func (c *calcState) sawOriginal(j int) bool {
 	if !ok1 || !ok2 {
 		return true
 	}
-	if saw, ok := c.sawOriginalByLists(it.op, f, t); ok {
+	if saw, ok := c.sawOriginalByLists(it, f, t); ok {
 		return saw // the splice's own lists name what it read (splice fingerprint)
 	}
 	return it.op.SizeBefore.Bytes == c.client.cumBytes(t)-c.client.cumBytes(f-1)
