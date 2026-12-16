@@ -2486,8 +2486,11 @@ Where a question has test cases, a host that compares them with its own code mar
 
     A list with another length, a zero hash, a negative size or a wrong sum is not set. A `DryRun` has none. The
     library does not guess: the rules above decide, as before. A host that sends none of them sees no difference,
-    and a forwarded body without `PosHash.Item` (or a client body without it) keeps the old rules. A host that
-    cannot hash the removed items sends `InsertedHashes` only: a pure removal then keeps the old rules.
+    and a forwarded body without `PosHash.Item` (or a client body without it) keeps the old rules.
+    **The lists are all or nothing.** A host must send the lists on every splice: `InsertedHashes` on a splice that
+    inserts, and `RemovedHashes` on a splice that removes. The library cannot see what a splice without lists inserted. So
+    when any splice of the thread (active or reported) has no well-formed lists, the list rules are off for the whole
+    request, and every change keeps the old rules. A host that cannot hash the removed items sends no list at all.
 
     The lists are in the splice's own input and output, so they are exact when an earlier operator changed an item
     first. `PosHash.Item` leaves out the cache marks, so a relabel is not in the hashes. It is in the sizes. The
@@ -2506,7 +2509,8 @@ Where a question has test cases, a host that compares them with its own code mar
       splice with the hash in its `RemovedHashes`, or an in-place change with the hash as its `BeforeHash`) ends it
       too, because it would have removed the item first. For a pure removal with none of its hashes in the forwarded
       messages, **it applies**. A removal that removes only items of an ended splice ends too: it has nothing to remove.
-    - **Duplicate hashes: one rule.** A splice is *clean* when none of its `InsertedHashes` is a hash of a client message,
+    - **Duplicate hashes: one rule.** A splice is *clean* when none of its `InsertedHashes` is a hash of a client message or of an item that another splice
+      inserts too,
       and none of its `RemovedHashes` is in the client's messages more often than in its own removed run (the hash would name
       two items). A splice that is not clean, and every splice that reads its output, whose output it reads, or that removes
       a hash that it removes too, is not clean either. The library decides this once on each request. The lists of a splice that is not clean are off: the old rules

@@ -624,7 +624,6 @@ func TestASpanChangeOnTheSameItemMakesTheSizeSumUnknown(t *testing.T) {
 	rl.BeforeHash, rl.AfterHash = 0, 0
 	sum := spItem{"s", 100}
 	sm := spSum("c3", 0, []spItem{{"m0", 800}, {"m1", 1000}}, sum, true)
-	sm.RemovedHashes = nil // sizes only: the size route decides
 	ts, _ := spSession(
 		spStep{client: c, fwd: []spItem{{"m0", 800}, {"m1", 1000}, c[2]}, ops: []Operation{z, y, rl}},
 		spStep{client: c, fwd: []spItem{sum, c[2]}, ops: []Operation{sm}},
@@ -755,5 +754,86 @@ func TestARemovalWithAHashThatTheClientHasTwiceKeepsTheOldRules(t *testing.T) {
 	wantR, wantA := run(false)
 	if gotR != wantR || !slices.Equal(gotA, wantA) || !slices.Contains(gotA, "c1") {
 		t.Fatalf("a removal with a duplicate hash must use the old rules (and stay): Active %v, want %v", gotA, wantA)
+	}
+}
+
+// round4, finding 1 (reviewer 1): two splices that insert the same hash both name 2 items. The summary's output has the
+// bytes of the other splice's item. The host stops the summary and the shrink inside its range and keeps the
+// insertion. The lists must change nothing: the old rules end the summary and the shrink.
+func TestTwoSplicesThatInsertTheSameHashUseTheOldRules(t *testing.T) {
+	quiet(t)
+	c := spItems("m", 3, 1000)
+	small := spItem{"m1", 400}
+	y, s := spItem{"y", 600}, spItem{"y", 150}
+	k := spInPlace("k", 1, c[1], small, "")
+	run := func(fp bool) (string, []string) {
+		ts, res := spSession(
+			spStep{client: c, fwd: []spItem{c[0], small, c[2]}, ops: []Operation{k}},
+			spStep{client: c, fwd: []spItem{c[0], s, y, c[2]}, ops: []Operation{spIns("c3", 2, []spItem{y}, fp), spSum("c2", 1, []spItem{small}, s, fp)}},
+			spStep{client: c, fwd: []spItem{c[0], c[1], y, c[2]}})
+		return resultsJSON(t, res), spSort(activeIDs(ts))
+	}
+	gotR, gotA := run(true)
+	wantR, wantA := run(false)
+	if gotR != wantR || !slices.Equal(gotA, wantA) {
+		t.Fatalf("two splices with one inserted hash must use the old rules: Active %v, want %v", gotA, wantA)
+	}
+	if slices.Contains(gotA, "k") {
+		t.Fatalf("Active = %v: the stopped shrink k must end", gotA)
+	}
+}
+
+// round4, finding 2 (reviewer 2): the lists are all or nothing. A summary with lists reads a copy of client message 2
+// that an insertion without lists made. The host still applies the relabel on the client's message 2. With a splice
+// without lists in the thread, the list rules are off for the whole request: the result is the one without lists.
+func TestASpliceWithoutListsTurnsTheListRulesOff(t *testing.T) {
+	quiet(t)
+	c := spItems("m", 3, 1000)
+	m2r := spItem{"m2", 1011}
+	rl := spInPlace("rl", 2, c[2], m2r, "1h")
+	rl.AfterHash = rl.BeforeHash
+	cp := spItem{"m2", 1000}
+	s := spItem{"s", 100}
+	run := func(fp bool) (string, []string) {
+		bp := func(i int) []Breakpoint { return []Breakpoint{{Pos: msg(i), TTL: "1h"}} }
+		ts, res := spSession(
+			spStep{client: c, fwd: []spItem{c[0], c[1], m2r}, ops: []Operation{rl}, fbp: bp(2)},
+			spStep{client: c, fwd: []spItem{c[0], c[1], s, m2r}, ops: []Operation{spIns("i", 2, []spItem{cp}, false), spSum("s", 2, []spItem{cp}, s, fp)}, fbp: bp(3)},
+			spStep{client: c, fwd: []spItem{c[0], c[1], s, m2r}, fbp: bp(3)})
+		return resultsJSON(t, res), spSort(activeIDs(ts))
+	}
+	gotR, gotA := run(true)
+	wantR, wantA := run(false)
+	if gotR != wantR || !slices.Equal(gotA, wantA) || !slices.Contains(gotA, "rl") {
+		t.Fatalf("a splice without lists must turn the list rules off: Active %v, want %v (rl must stay)", gotA, wantA)
+	}
+}
+
+// round4: a pure removal without its RemovedHashes is a splice without lists. The lists are all or nothing, so the
+// insertion with lists keeps the old rules too: a stopped insertion stays while another splice is active, as without
+// lists.
+func TestARemovalWithoutListsTurnsTheListRulesOff(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 5, 1000)
+	ins := []spItem{{"x0", 600}}
+	fwd := []spItem{client[0], ins[0], client[1], client[3], client[4]}
+	run := func(fp bool) (string, []string) {
+		rm := spRem("c2", 2, client[2:3], true)
+		rm.RemovedHashes, rm.RemovedSizes = nil, nil // a removal without lists
+		if !fp {
+			rm = stripLists(rm)
+		}
+		ts, res := spSession(
+			spStep{client: client, fwd: fwd, ops: []Operation{spIns("c1", 1, ins, fp), rm}},
+			spStep{client: client, fwd: []spItem{client[0], client[1], client[3], client[4]}}) // the host stops the insertion
+		return resultsJSON(t, res), spSort(activeIDs(ts))
+	}
+	gotR, gotA := run(true)
+	wantR, wantA := run(false)
+	if gotR != wantR || !slices.Equal(gotA, wantA) {
+		t.Fatalf("a splice without lists must turn the list rules off: Active %v, want %v", gotA, wantA)
+	}
+	if !slices.Contains(gotA, "c1") {
+		t.Fatalf("Active = %v: the old rules keep the insertion while another splice is active", gotA)
 	}
 }

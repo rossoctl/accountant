@@ -47,6 +47,9 @@ func hasItems(b Body) bool {
 // chainFrom is h and the hashes that later changes gave the item, in order: a change whose BeforeHash is a
 // hash of the list adds its AfterHash. The changes are the active and the reported ones that are not bad.
 func (c *calcState) chainFrom(h uint64) []uint64 {
+	if h == 0 {
+		return nil // no hash: no chain (0 would match every change without a fingerprint)
+	}
 	out := []uint64{h}
 	for i := 0; i < len(out) && len(out) <= len(c.items); i++ {
 		for _, o := range c.items {
@@ -120,22 +123,37 @@ func (c *calcState) spliceProofs() {
 	if !c.clientItems || !c.fwdItems {
 		return // a body without PosHash.Item: the old rules decide
 	}
+	if !c.allSplicesHaveLists() {
+		return // the lists are all or nothing: a splice without them turns the list rules off for the request
+	}
 	c.markDirty()
-	for _, j := range c.splicers {
-		o := c.items[j]
-		if !o.ended && o.bad == "" && (o.ins() != nil || o.rem() != nil) {
-			c.spliceLists = true
-		}
-	}
-	if !c.spliceLists {
-		return // no list: the old rules decide
-	}
+	c.spliceLists = true
 	c.spliceVerdicts()
 	c.readByApplied()
 }
 
+// allSplicesHaveLists says whether every splice of the request carries well-formed lists (the hashes of the items it
+// inserted, if it inserted any, and of the items it removed, if it removed any), and at least one splice is there. The
+// lists are all or nothing: the library cannot see what a splice without lists inserted, so with one such splice in
+// the thread (active or reported) every change keeps the old rules. A host must send lists on every splice.
+func (c *calcState) allSplicesHaveLists() bool {
+	n := 0
+	for _, j := range c.splicers {
+		o := c.items[j]
+		if o.ended || o.bad != "" || o.op.DryRun {
+			continue
+		}
+		s := o.op.MessageSplice
+		if (s.Inserted > 0 && o.op.insertedHashes() == nil) || (s.Removed > 0 && o.op.removedHashes() == nil) {
+			return false
+		}
+		n++
+	}
+	return n > 0
+}
+
 // markDirty is the one rule for duplicate hashes. A splice is clean when no hash of its InsertedHashes is a hash of
-// a client message, and no hash of its RemovedHashes is in the client's messages more often than in its own removed
+// a client message or of an item that another splice inserts too, and no hash of its RemovedHashes is in the client's messages more often than in its own removed
 // run (a hash would name two items). A splice that is not clean, and every splice that reads its output, whose
 // output it reads, or that removes a hash that it removes too, is not clean either. The lists of such a splice are off for this calculation (item.listsOff): the
 // old rules decide it, and it is no reader, no consumer and no consumed splice for the list rules. A change whose
@@ -146,11 +164,17 @@ func (c *calcState) markDirty() {
 	for _, h := range messageItems(c.client) {
 		count[h]++
 	}
+	insBy := map[uint64]int{} // the number of splices that insert a hash: 2 or more name 2 items
+	for _, j := range c.splicers {
+		for _, h := range c.items[j].op.insertedHashes() {
+			insBy[h]++
+		}
+	}
 	dirty := map[int]bool{}
 	for _, j := range c.splicers {
 		op := c.items[j].op
 		for _, h := range op.insertedHashes() {
-			if count[h] > 0 {
+			if count[h] > 0 || insBy[h] > 1 {
 				dirty[j] = true
 			}
 		}

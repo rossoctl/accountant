@@ -78,6 +78,17 @@ type propScript struct {
 	// text (so the hash) of the last client message that the script starts with: a duplicate hash. An insertion with
 	// an odd number stays clean, so a clean insertion meets a summary that is not. ACCT_PROPTEST_DUP=1.
 	Dup bool
+	// Mixed makes every third splice carry no lists (FPSplice on the others): a thread with a splice without lists.
+	// ACCT_PROPTEST_MIXED=1.
+	Mixed bool
+	// DupIns makes the first inserted item of every insertion, and the item of every summary, carry one text that no
+	// client message has: two splices that insert the same hash. ACCT_PROPTEST_DUPINS=1.
+	DupIns bool
+}
+
+// lists says whether the splice c carries its lists.
+func (s propScript) lists(c propChange) bool {
+	return s.FPSplice && (!s.Mixed || propNum(c.ID)%3 != 0)
 }
 
 // shape names the kinds of change in a script, and the kinds that the host stops.
@@ -283,6 +294,9 @@ func (s propScript) play() *propFailure {
 				for j := 0; j < c.N; j++ {
 					k := "i" + c.ID + "." + itoa(j)
 					h := k
+					if s.DupIns && j == 0 {
+						h = "dupins"
+					}
 					if s.Dup && j == 0 && propNum(c.ID)%2 == 0 { // an insertion with an odd number stays clean
 						h = "m" + itoa(len(s.Init)-1)
 					}
@@ -291,7 +305,7 @@ func (s propScript) play() *propFailure {
 				work = slices.Insert(work, i, ins...)
 				op.At, op.SizeBefore, op.SizeAfter = msg(i), Size{}, Size{Bytes: c.N * c.Size}
 				op.MessageSplice = &MessageSplice{At: i, Removed: 0, Inserted: c.N}
-				if s.FPSplice {
+				if s.lists(c) {
 					op.InsertedHashes = propHashes(ins)
 				}
 				if s.FP && !markedInserted[c.ID] && !slices.ContainsFunc(client, func(it propItem) bool { return it.size == c.Size }) {
@@ -318,6 +332,9 @@ func (s propScript) play() *propFailure {
 					if s.Dup {
 						h = "m" + itoa(len(s.Init)-1)
 					}
+					if s.DupIns {
+						h = "dupins"
+					}
 					ins, after = []propItem{{key: k, hash: h, size: c.Size}}, c.Size
 					if sum <= c.Size {
 						break
@@ -326,7 +343,7 @@ func (s propScript) play() *propFailure {
 				for _, it := range work[i : i+c.N] {
 					removed[it.key] = true // a removal reads its range too (accountant#205, accountant#149 once hid this)
 				}
-				if s.FPSplice {
+				if s.lists(c) {
 					op.RemovedHashes, op.InsertedHashes = propHashes(work[i:i+c.N]), propHashes(ins)
 					for _, it := range work[i : i+c.N] {
 						op.RemovedSizes = append(op.RemovedSizes, int32(it.size))
@@ -565,7 +582,7 @@ func (s propScript) shrink(sig string) propScript {
 			}
 		}
 		cp := func() propScript {
-			c := propScript{Init: slices.Clone(s.Init), Raw: s.Raw, FP: s.FP, FPSplice: s.FPSplice, Dup: s.Dup}
+			c := propScript{Init: slices.Clone(s.Init), Raw: s.Raw, FP: s.FP, FPSplice: s.FPSplice, Dup: s.Dup, Mixed: s.Mixed, DupIns: s.DupIns}
 			for _, st := range s.Steps {
 				c.Steps = append(c.Steps, propStep{Append: slices.Clone(st.Append), Stop: slices.Clone(st.Stop),
 					Add: slices.Clone(st.Add), Rereport: slices.Clone(st.Rereport), Hot: st.Hot})
@@ -1078,13 +1095,15 @@ func runEndRulesProperty(t *testing.T, fp, splice bool) {
 	noSkip := os.Getenv("ACCT_PROPTEST_NOSKIP") != ""     // list the known shapes too
 	removals := os.Getenv("ACCT_PROPTEST_REMOVALS") != "" // pure removals fail by accountant#149 on replay
 	dup := os.Getenv("ACCT_PROPTEST_DUP") != ""           // an inserted or summary item reuses a client message's text
+	mixedOn := os.Getenv("ACCT_PROPTEST_MIXED") != ""     // every third splice carries no lists
+	dupIns := os.Getenv("ACCT_PROPTEST_DUPINS") != ""     // two splices insert the same text
 	regress, regressed := 0, propScript{}
 	shapes := map[string]int{}
 	var firstOfShape = map[string]propScript{}
 	known := map[string]int{}
 	for seed := first; seed < first+n; seed++ {
 		s := genScript(rand.New(rand.NewSource(int64(seed))), removals, hot)
-		s.FP, s.FPSplice, s.Dup = fp, splice, dup
+		s.FP, s.FPSplice, s.Dup, s.Mixed, s.DupIns = fp, splice, dup, mixedOn, dupIns
 		f := s.play()
 		if f == nil {
 			continue

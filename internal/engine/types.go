@@ -164,6 +164,10 @@ type Operation struct {
 	// guess, and the size rules decide as before. With the lists, a carried splice ends by what the forwarded
 	// body holds, not by item counts and positions (design Q12, "The splice fingerprint"). Not read for a
 	// DryRun or a change without a MessageSplice.
+	//
+	// The lists are all or nothing. A host must send them on every splice: InsertedHashes on a splice that inserts, and
+	// RemovedHashes on a splice that removes. When any splice of the thread has no well-formed lists, the library
+	// cannot see what that splice inserted, and the list rules stay off for the request.
 	InsertedHashes []uint64 `json:"insertedHashes,omitempty"`
 	RemovedHashes  []uint64 `json:"removedHashes,omitempty"`
 	RemovedSizes   []int32  `json:"removedSizes,omitempty"`
