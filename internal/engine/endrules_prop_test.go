@@ -911,6 +911,10 @@ var propShapes = []propShape{
 	},
 	{
 		// Only with the splice fingerprints on: an insertion that a later removal removes whole leaves no trace.
+		// Accepted (Option B, accountant#220): the forwarded body is the same whether the host applies both
+		// changes or stops both, so no hash rule can tell them apart. The sum and conservation checks stay
+		// correct either way, because the two claims cancel. Only the active list is too long, until the next
+		// change to either item breaks the tie. This is not a bug to fix; it is documented in docs/design.md.
 		Name: "an insertion that a later removal removes whole stays when the host stops both", Issue: "accountant#220", AnyDir: true,
 		Match: func(s propScript, _ *propFailure) bool {
 			if !s.FPSplice {

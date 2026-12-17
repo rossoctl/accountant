@@ -2566,8 +2566,10 @@ Where a question has test cases, a host that compares them with its own code mar
     removal at the tail of the message list stays in the body (accountant#149). That fix does not need the lists.
 
     What the lists cannot show: an insertion that a later removal removes completely leaves no trace in the forwarded
-    body. The host that stops both gives the same body as the host that applies both. The library keeps both. The
-    sum check is not affected, because the two claims cancel.
+    body (accountant#220). The host that stops both gives the same body as the host that applies both. The library
+    keeps both. The sum check is not affected, because the two claims cancel. This is accepted: the active list
+    stays too long, until the next change to either item breaks the tie. A host signal for "I stopped this change"
+    would fix it, but that is outside the hash design.
 
     **Compatibility.** A change without the hashes, or a forwarded body without `Item`, runs the rules above, so a
     host that sends nothing sees no difference and no booked figure changes. `RulesVersion` is 3 for Option B (the rules changed for hosts that send hashes, and for pure removals).
