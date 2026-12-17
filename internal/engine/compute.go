@@ -909,7 +909,9 @@ func (c *calcState) markHasTTL(p Position, ttl string) bool {
 //
 // The item is looked up at its mapped position first. When it is not there, the whole section is searched:
 // a 64-bit hash found elsewhere is better proof than a position that goes through splices, and a splice
-// the host stopped (not yet ended here) shifts the mapped position.
+// the host stopped (not yet ended here) shifts the mapped position. This is also what fixes accountant#206
+// (a re-report read as later in the pipeline than a carried splice) and accountant#207 (a change on an
+// inserted item read as the client's own item at that slot) for a host that sends hashes.
 func (c *calcState) fingerprintApplies(k int, it *item, sp span) bool {
 	hashes := []uint64{it.op.AfterHash}
 	for i := 0; i < len(hashes) && len(hashes) <= len(c.items); i++ { // a chain is as long as the list of changes
