@@ -2439,7 +2439,10 @@ Where a question has test cases, a host that compares them with its own code mar
     of the forwarded body has an `Item`. Then it replaces the end rules above (restore, take-over, deletion):
     - **The change applies** when the forwarded item at its mapped position has its `AfterHash`. When the mapped
       position does not have it, the library looks in the whole section: a 64-bit hash found elsewhere is better
-      proof than a position that goes through splices.
+      proof than a position that goes through splices. This also fixes a change whose mapped position is wrong: a
+      re-report read as later in the pipeline than a carried splice (accountant#206), or a change on an item that a
+      pure insertion added, read as the client's own item at that slot (accountant#207). Both stay open for a host
+      that sends no hashes: the size rules there still depend on the position.
     - **A chain applies** when any change in the list (active, reported or ended, also one earlier in pipeline
       order: with equal hashes the order cannot be told, and it does not matter) has a `BeforeHash` equal to the
       `AfterHash` of this change. The chain goes on from the `AfterHash` of that change. The change still applies when any hash of

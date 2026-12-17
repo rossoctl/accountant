@@ -864,7 +864,9 @@ var propShapes = []propShape{
 		}},
 	},
 	{
-		// Only by hand: the generator reports every later change again.
+		// Only by hand: the generator reports every later change again. Fixed by the fingerprint rule
+		// (Option B, step 1): a hash search of the whole section does not depend on the mapped position,
+		// so the wrong order no longer matters. Open only for a host that sends no hashes (TestEndRulesKnownShapesFingerprints).
 		Name: "a change reported again while a later change of the pipeline is carried", Issue: "accountant#206",
 		Match: func(propScript, *propFailure) bool { return false }, // the generator never builds it: see propScript.Raw
 		Repro: propScript{Raw: true, Init: []int{1000, 1000, 1000, 1000, 1000}, Steps: []propStep{
@@ -876,7 +878,9 @@ var propShapes = []propShape{
 	},
 	{
 		// A shrink on an item that a pure insertion added, and nothing is stopped. The engine ends the
-		// shrink: direction "missing", the direction of the Repro.
+		// shrink: direction "missing", the direction of the Repro. Fixed by the fingerprint rule (Option
+		// B, step 1): the hash rule decides this change directly, instead of the ambiguous size match at
+		// the inserted slot. Open only for a host that sends no hashes (TestEndRulesKnownShapesFingerprints).
 		Name: "a change on an inserted item ends although the host still applies it", Issue: "accountant#207",
 		Match: func(s propScript, _ *propFailure) bool {
 			in := s.info()
