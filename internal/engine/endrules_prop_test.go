@@ -866,7 +866,8 @@ var propShapes = []propShape{
 	{
 		// Only by hand: the generator reports every later change again. Fixed by the fingerprint rule
 		// (Option B, step 1): a hash search of the whole section does not depend on the mapped position,
-		// so the wrong order no longer matters. Open only for a host that sends no hashes (TestEndRulesKnownShapesFingerprints).
+		// so the wrong order no longer matters for the end rules. Open only for a host that sends no
+		// hashes (TestEndRulesKnownShapesFingerprints).
 		Name: "a change reported again while a later change of the pipeline is carried", Issue: "accountant#206",
 		Match: func(propScript, *propFailure) bool { return false }, // the generator never builds it: see propScript.Raw
 		Repro: propScript{Raw: true, Init: []int{1000, 1000, 1000, 1000, 1000}, Steps: []propStep{
