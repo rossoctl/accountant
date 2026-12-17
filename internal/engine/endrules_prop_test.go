@@ -651,11 +651,6 @@ func (s propScript) kinds() (all, stopped map[string]bool) {
 	return
 }
 
-func (s propScript) hasKind(k string) bool {
-	all, _ := s.kinds()
-	return all[k]
-}
-
 func (s propScript) hasSplice() bool {
 	all, _ := s.kinds()
 	return all["insert"] || all["summary"] || all["remove"]
@@ -912,30 +907,6 @@ var propShapes = []propShape{
 			{Append: []int{2402, 3110}, Stop: []string{"rl-m2"}, Add: []propChange{
 				{ID: "rl-m4", Kind: "relabel", Op: "headttl", Target: "m4"},
 				{ID: "c5", Kind: "summary", Op: "A", Target: "m2", N: 3, Size: 191}}},
-		}},
-	},
-	{
-		// Only with the splice fingerprints on: a relabel at an insertion slot, inside a summary, whose item a
-		// later shrink rewrote ends by position.
-		Name: "a relabel at an insertion slot inside a summary ends after a shrink rewrote its item", Issue: "accountant#219", AnyDir: true,
-		Match: func(s propScript, _ *propFailure) bool {
-			if !s.FPSplice {
-				return false
-			}
-			for _, a := range s.info().by {
-				for _, x := range s.info().by {
-					if a.Kind == "insert" && x.Kind == "shrink" && strings.HasPrefix(x.Target, "i"+a.ID+".") && s.hasKind("summary") {
-						return true
-					}
-				}
-			}
-			return false
-		},
-		Repro: propScript{FP: true, FPSplice: true, Init: []int{1956, 3815, 3167, 1328}, Steps: []propStep{
-			{Add: []propChange{{ID: "c2", Kind: "insert", Op: "B", Target: "m3", N: 2, Size: 973}}},
-			{Add: []propChange{{ID: "c4", Kind: "shrink", Op: "A", Target: "ic2.0", Frac: 58}}},
-			{Add: []propChange{{ID: "c5", Kind: "summary", Op: "C", Target: "ic2.0", N: 1, Size: 171}}},
-			{Append: []int{1428}, Add: []propChange{{ID: "c7", Kind: "summary", Op: "A", Target: "m3", N: 2, Size: 113}}},
 		}},
 	},
 	{

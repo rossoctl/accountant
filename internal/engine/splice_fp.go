@@ -633,11 +633,41 @@ func (c *calcState) onClientItem(it *item) bool {
 // that read an item with this hash, once, read it before the change when its size is the size before, and after the
 // change when it is the size after. The hash must be only once in the client's messages and in the splice's run,
 // and no other change may have given the item another state in between (the hash would differ then).
+//
+// A change later in the pipeline may give the item a new hash before any splice reads it (accountant#219): a
+// shrink on the same item, right after the relabel. The hash route alone finds no match then, because the
+// splice's RemovedHashes hold the hash after the shrink, not the relabel's. Size continuity closes the gap:
+// a change Y whose BeforeHash is the relabel's hash and whose SizeBefore is the relabel's SizeAfter ran on the
+// same item, right after it. A splice that read Y's output (by Y's own hash chain) read the relabel's size too.
+// This only proves "read" (never "not read"): the chain shows what a later splice read, not what it skipped.
 func (c *calcState) readByMarkHash(k int, it *item) readState {
 	sp := it.spans[0]
 	if !c.clientItems || sp.before.Bytes == sp.after.Bytes || countOf(messageItems(c.client), it.op.BeforeHash) > 1 {
 		return readUnknown
 	}
+	if st := c.markHashDirect(k, it.op.BeforeHash, sp.before.Bytes, sp.after.Bytes); st != readUnknown {
+		return st
+	}
+	cli := messageItems(c.client)
+	for j := k + 1; j < len(c.items); j++ {
+		y := c.items[j]
+		if y.bad != "" || y.op.Kind != KindRewrite || y.op.DryRun || y.op.MessageSplice != nil ||
+			y.op.BeforeHash == 0 || y.op.BeforeHash != it.op.BeforeHash || y.op.AfterHash == y.op.BeforeHash ||
+			int(y.op.SizeBefore.Bytes) != sp.after.Bytes {
+			continue
+		}
+		for _, h := range c.chainFrom(y.op.AfterHash) {
+			if !slices.Contains(cli, h) && c.markHashReadExactly(j, h, y.op.SizeAfter.Bytes) {
+				return readYes
+			}
+		}
+	}
+	return readUnknown
+}
+
+// markHashDirect is the hash-equals-before-and-after case of readByMarkHash: the item kept the one hash
+// through the change, so a later splice's RemovedHashes names it directly.
+func (c *calcState) markHashDirect(k int, hash uint64, before, after int) readState {
 	for _, j := range c.splicers {
 		o := c.items[j]
 		if j <= k || o.ended || o.bad != "" || o.op.DryRun {
@@ -649,7 +679,7 @@ func (c *calcState) readByMarkHash(k int, it *item) readState {
 		}
 		at := -1
 		for i, h := range rh {
-			if h == it.op.BeforeHash {
+			if h == hash {
 				if at >= 0 {
 					return readUnknown
 				}
@@ -658,15 +688,36 @@ func (c *calcState) readByMarkHash(k int, it *item) readState {
 		}
 		switch {
 		case at < 0:
-		case int(rs[at]) == sp.after.Bytes:
+		case int(rs[at]) == after:
 			return readYes
-		case int(rs[at]) == sp.before.Bytes:
+		case int(rs[at]) == before:
 			return readNo
 		default:
 			return readUnknown
 		}
 	}
 	return readUnknown
+}
+
+// markHashReadExactly says whether a splice after item index j removed an item with the given hash and
+// exactly the given size: the proof that the splice read the item in that state.
+func (c *calcState) markHashReadExactly(j int, hash uint64, size int) bool {
+	for _, jj := range c.splicers {
+		o := c.items[jj]
+		if jj <= j || o.ended || o.bad != "" || o.op.DryRun {
+			continue
+		}
+		rh, rs := o.rem(), o.sizes()
+		if rh == nil || rs == nil {
+			continue
+		}
+		for i, h := range rh {
+			if h == hash && int(rs[i]) == size {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func countOf(xs []uint64, h uint64) int {
