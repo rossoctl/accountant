@@ -2545,6 +2545,13 @@ Where a question has test cases, a host that compares them with its own code mar
         position is not clear, the size that the splice read, less the client's size, is the sum of the changes that it
         read: the ones reported in this request before it, and the carried ones that the hashes prove it read.
       - `SetsTTL` is not needed here. The size is exact and needs no breakpoint of the splice's input.
+      - **Size continuity through a later hash change (accountant#219).** A change after the relabel can give the
+        item a new hash, for example a shrink. Then the splice's `RemovedHashes` hold the new hash, not the
+        relabel's. The rule still proves "read" through a chain: a change whose `BeforeHash` is the relabel's hash,
+        and whose `SizeBefore` is the relabel's `SizeAfter`, ran on the same item right after it. When a splice read
+        that change's own hash chain at its own `SizeAfter`, it read the relabel's size too. This chain proves only
+        "read". It never proves "not read": a size that does not match the chain is no proof either way, and the
+        change stays active.
     - **An in-place change that an applied splice that removes may have read** (the exception of the fingerprint rule
       above) is decided by the same lists: it was read only when a removed hash is a hash of its lineage.
 
@@ -2559,8 +2566,10 @@ Where a question has test cases, a host that compares them with its own code mar
     removal at the tail of the message list stays in the body (accountant#149). That fix does not need the lists.
 
     What the lists cannot show: an insertion that a later removal removes completely leaves no trace in the forwarded
-    body. The host that stops both gives the same body as the host that applies both. The library keeps both. The
-    sum check is not affected, because the two claims cancel.
+    body (accountant#220). The host that stops both gives the same body as the host that applies both. The library
+    keeps both. The sum check is not affected, because the two claims cancel. This is accepted: the active list
+    stays too long, until the next change to either item breaks the tie. A host signal for "I stopped this change"
+    would fix it, but that is outside the hash design.
 
     **Compatibility.** A change without the hashes, or a forwarded body without `Item`, runs the rules above, so a
     host that sends nothing sees no difference and no booked figure changes. `RulesVersion` is 3 for Option B (the rules changed for hosts that send hashes, and for pure removals).

@@ -379,7 +379,9 @@ func (s propScript) play() *propFailure {
 				if a.l.spec.Kind == "relabel" && a.l.spec.Target == lastKey && propIndex(work, lastKey) >= 0 { // a removed item has no mark
 					fbp[0].TTL = "1h"
 				} else if a.l.spec.Kind == "relabel" {
-					if j := propIndex(work, a.l.spec.Target); j >= 0 && j != fi {
+					if j := propIndex(work, a.l.spec.Target); j == fi {
+						fbp[0].TTL = "1h" // the relabel's own slot: a removal took lastKey, and fi fell back to it
+					} else if j >= 0 {
 						fbp = append(fbp, Breakpoint{Pos: msg(j), TTL: "1h"}) // the host marks the inserted item
 					}
 				}
@@ -649,11 +651,6 @@ func (s propScript) kinds() (all, stopped map[string]bool) {
 	return
 }
 
-func (s propScript) hasKind(k string) bool {
-	all, _ := s.kinds()
-	return all[k]
-}
-
 func (s propScript) hasSplice() bool {
 	all, _ := s.kinds()
 	return all["insert"] || all["summary"] || all["remove"]
@@ -913,53 +910,11 @@ var propShapes = []propShape{
 		}},
 	},
 	{
-		// Only with the splice fingerprints on: a relabel at an insertion slot, inside a summary, whose item a
-		// later shrink rewrote ends by position.
-		Name: "a relabel at an insertion slot inside a summary ends after a shrink rewrote its item", Issue: "accountant#219", AnyDir: true,
-		Match: func(s propScript, _ *propFailure) bool {
-			if !s.FPSplice {
-				return false
-			}
-			for _, a := range s.info().by {
-				for _, x := range s.info().by {
-					if a.Kind == "insert" && x.Kind == "shrink" && strings.HasPrefix(x.Target, "i"+a.ID+".") && s.hasKind("summary") {
-						return true
-					}
-				}
-			}
-			return false
-		},
-		Repro: propScript{FP: true, FPSplice: true, Init: []int{1956, 3815, 3167, 1328}, Steps: []propStep{
-			{Add: []propChange{{ID: "c2", Kind: "insert", Op: "B", Target: "m3", N: 2, Size: 973}}},
-			{Add: []propChange{{ID: "c4", Kind: "shrink", Op: "A", Target: "ic2.0", Frac: 58}}},
-			{Add: []propChange{{ID: "c5", Kind: "summary", Op: "C", Target: "ic2.0", N: 1, Size: 171}}},
-			{Append: []int{1428}, Add: []propChange{{ID: "c7", Kind: "summary", Op: "A", Target: "m3", N: 2, Size: 113}}},
-		}},
-	},
-	{
-		// Only with the splice fingerprints on: a removal that starts at the anchor of an insertion, and the relabel
-		// that the host puts on the first inserted item. The relabel ends by mistake.
-		Name: "a relabel on an inserted item ends when a removal starts at the anchor of the insertion", Issue: "accountant#221", AnyDir: true,
-		Match: func(s propScript, f *propFailure) bool {
-			if !s.FPSplice || !s.FP || f.Prop != "sum" {
-				return false
-			}
-			for _, a := range s.info().by {
-				for _, r := range s.info().by {
-					if a.Kind == "insert" && r.Kind == "remove" && r.Target == a.Target {
-						return true
-					}
-				}
-			}
-			return false
-		},
-		Repro: propScript{FP: true, FPSplice: true, Init: []int{1126, 4127}, Steps: []propStep{
-			{Add: []propChange{{ID: "c1", Kind: "insert", Op: "C", Target: "m0", N: 1, Size: 445}, {ID: "c2", Kind: "remove", Op: "C", Target: "m0", N: 2}}},
-			{},
-		}},
-	},
-	{
 		// Only with the splice fingerprints on: an insertion that a later removal removes whole leaves no trace.
+		// Accepted (Option B, accountant#220): the forwarded body is the same whether the host applies both
+		// changes or stops both, so no hash rule can tell them apart. The sum and conservation checks stay
+		// correct either way, because the two claims cancel. Only the active list is too long, until the next
+		// change to either item breaks the tie. This is not a bug to fix; it is documented in docs/design.md.
 		Name: "an insertion that a later removal removes whole stays when the host stops both", Issue: "accountant#220", AnyDir: true,
 		Match: func(s propScript, _ *propFailure) bool {
 			if !s.FPSplice {
