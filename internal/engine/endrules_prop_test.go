@@ -379,7 +379,9 @@ func (s propScript) play() *propFailure {
 				if a.l.spec.Kind == "relabel" && a.l.spec.Target == lastKey && propIndex(work, lastKey) >= 0 { // a removed item has no mark
 					fbp[0].TTL = "1h"
 				} else if a.l.spec.Kind == "relabel" {
-					if j := propIndex(work, a.l.spec.Target); j >= 0 && j != fi {
+					if j := propIndex(work, a.l.spec.Target); j == fi {
+						fbp[0].TTL = "1h" // the relabel's own slot: a removal took lastKey, and fi fell back to it
+					} else if j >= 0 {
 						fbp = append(fbp, Breakpoint{Pos: msg(j), TTL: "1h"}) // the host marks the inserted item
 					}
 				}
@@ -934,28 +936,6 @@ var propShapes = []propShape{
 			{Add: []propChange{{ID: "c4", Kind: "shrink", Op: "A", Target: "ic2.0", Frac: 58}}},
 			{Add: []propChange{{ID: "c5", Kind: "summary", Op: "C", Target: "ic2.0", N: 1, Size: 171}}},
 			{Append: []int{1428}, Add: []propChange{{ID: "c7", Kind: "summary", Op: "A", Target: "m3", N: 2, Size: 113}}},
-		}},
-	},
-	{
-		// Only with the splice fingerprints on: a removal that starts at the anchor of an insertion, and the relabel
-		// that the host puts on the first inserted item. The relabel ends by mistake.
-		Name: "a relabel on an inserted item ends when a removal starts at the anchor of the insertion", Issue: "accountant#221", AnyDir: true,
-		Match: func(s propScript, f *propFailure) bool {
-			if !s.FPSplice || !s.FP || f.Prop != "sum" {
-				return false
-			}
-			for _, a := range s.info().by {
-				for _, r := range s.info().by {
-					if a.Kind == "insert" && r.Kind == "remove" && r.Target == a.Target {
-						return true
-					}
-				}
-			}
-			return false
-		},
-		Repro: propScript{FP: true, FPSplice: true, Init: []int{1126, 4127}, Steps: []propStep{
-			{Add: []propChange{{ID: "c1", Kind: "insert", Op: "C", Target: "m0", N: 1, Size: 445}, {ID: "c2", Kind: "remove", Op: "C", Target: "m0", N: 2}}},
-			{},
 		}},
 	},
 	{
