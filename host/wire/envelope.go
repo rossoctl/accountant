@@ -76,7 +76,7 @@ func EnvelopeOps(client, forwarded []byte, operatorPrefix, changeNS string, owne
 	ops := n.toolsOps(keptEntries(secCl.tools), keptEntries(secFw.tools))
 	ops = append(ops, n.systemOps(systemBlocks(secCl), systemBlocks(secFw))...)
 	ops = append(ops, n.standaloneCachePointOps(secCl, secFw)...)
-	return append(ops, n.rootTTLOps(secCl, client, forwarded)...)
+	return append(ops, n.rootTTLOps(secCl, secFw, client, forwarded)...)
 }
 
 // ownerOf names the operator component of a tools change. An injector adds a declaration under a
@@ -101,39 +101,57 @@ func (n naming) ownerOf(name string, added, removed bool) string {
 // The change moves no section bytes, so the operation is anchored on the LAST element of the LAST
 // section that has one, checked in order messages, system, tools: the position the automatic-
 // caching breakpoint itself maps to, with the same size before and after, which keeps the sum check
-// whole. The ChangeID is NOT keyed on that element: the last message changes every turn, which would
-// churn the ChangeID. It is keyed on the FIRST element of the FIRST section that has one instead,
-// order system, tools, messages, so the ChangeID stays stable across turns while the anchor itself
-// moves (accountant#223).
-func (n naming) rootTTLOps(sec sections, client, forwarded []byte) []accountant.Operation {
+// whole. A context operator reports positions in its own output (design §4.3); the envelope ops run
+// last in a host's pipeline, so this operator's own output is the FORWARDED body, and the anchor
+// must come from secFw, not secCl. Anchoring on the client body instead would misplace a carried
+// relabel across any request that also carries a message splice before it: the engine maps a
+// reported position through the splices before it (design §4.3, checked §4.5 rule 2), and a client
+// position the splice already moved no longer names the item this op meant (accountant#228 review
+// round 2).
+//
+// The ChangeID is NOT keyed on that anchor: the last message changes every turn, which would churn
+// the ChangeID. It is keyed on the FIRST element of the FIRST section that has one instead, order
+// system, tools, messages, so the ChangeID stays stable across turns while the anchor itself moves
+// (accountant#223). The ChangeID is a string, not a position a splice ever remaps, so it may still
+// read the client body: the client's first element and the forwarded body's agree whenever nothing
+// upstream of this position has changed it, which is the common case this id is meant to catch.
+func (n naming) rootTTLOps(secCl, secFw sections, client, forwarded []byte) []accountant.Operation {
 	if !headTTLRelabelled(string(client), string(forwarded)) {
 		return nil
 	}
-	tools := keptEntries(sec.tools)
-	sys := systemBlocks(sec)
-	msgs := sec.messages.Array()
+	fwTools := keptEntries(secFw.tools)
+	fwSys := systemBlocks(secFw)
+	fwMsgs := secFw.messages.Array()
 
 	var at accountant.Position
 	var anchor string
 	switch {
-	case len(msgs) > 0:
-		at, anchor = accountant.Position{Section: accountant.SectionMessages, Index: len(msgs) - 1}, msgs[len(msgs)-1].Raw
-	case len(sys) > 0:
-		at, anchor = accountant.Position{Section: accountant.SectionSystem, Index: len(sys) - 1}, sys[len(sys)-1]
-	case len(tools) > 0:
-		at, anchor = accountant.Position{Section: accountant.SectionTools, Index: len(tools) - 1}, tools[len(tools)-1].Raw
+	case len(fwMsgs) > 0:
+		at, anchor = accountant.Position{Section: accountant.SectionMessages, Index: len(fwMsgs) - 1}, fwMsgs[len(fwMsgs)-1].Raw
+	case len(fwSys) > 0:
+		at, anchor = accountant.Position{Section: accountant.SectionSystem, Index: len(fwSys) - 1}, fwSys[len(fwSys)-1]
+	case len(fwTools) > 0:
+		at, anchor = accountant.Position{Section: accountant.SectionTools, Index: len(fwTools) - 1}, fwTools[len(fwTools)-1].Raw
 	default:
 		return nil
 	}
 
+	clTools := keptEntries(secCl.tools)
+	clSys := systemBlocks(secCl)
+	clMsgs := secCl.messages.Array()
 	var id string
 	switch {
-	case len(sys) > 0:
-		id = sys[0]
-	case len(tools) > 0:
-		id = tools[0].Raw
+	case len(clSys) > 0:
+		id = clSys[0]
+	case len(clTools) > 0:
+		id = clTools[0].Raw
+	case len(clMsgs) > 0:
+		id = clMsgs[0].Raw
 	default:
-		id = msgs[0].Raw
+		// The client body has nothing in any section (degenerate, since the host already checked the
+		// forwarded body has the anchor above): fall back to the anchor itself, so this still gets a
+		// stable id instead of indexing an empty slice.
+		id = anchor
 	}
 
 	op := n.relabelOp(OpHeadTTL, at, len(anchor), len(anchor), anchor, "1h", ContentChangeID("headttl:root:", json.RawMessage(id)))

@@ -301,6 +301,55 @@ func TestEnvelopeOpsRootTTLRelabelAnchorsOnLastOfTwoMessages(t *testing.T) {
 	}
 }
 
+// The anchor is read from the FORWARDED body, not the client's: a context operator reports
+// positions in its own output (design §4.3), and the envelope ops run last, so their own output is
+// the forwarded body. A client body with 3 messages and a forwarded body with 2 (as if a splice
+// upstream of this reporter had already folded two client messages into one) must anchor on the
+// forwarded body's last message, not the client's (accountant#228 review round 2).
+func TestEnvelopeOpsRootTTLRelabelAnchorsInForwardedBodyAcrossASplice(t *testing.T) {
+	msg0 := `{"role":"user","content":"hi"}`
+	msg1 := `{"role":"assistant","content":"one"}`
+	msg2 := `{"role":"user","content":"two"}`
+	summary := `{"role":"user","content":"a summary of one and two"}`
+	cl := `{"cache_control":{"type":"ephemeral"},"messages":[` + msg0 + `,` + msg1 + `,` + msg2 + `]}`
+	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"messages":[` + msg0 + `,` + summary + `]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	h := accountant.ItemHash([]byte(summary))
+	want := accountant.Operation{
+		Kind:       accountant.KindRewrite,
+		Operator:   testPrefix + OpHeadTTL,
+		At:         accountant.Position{Section: accountant.SectionMessages, Index: 1},
+		SizeBefore: accountant.Size{Bytes: len(summary)},
+		SizeAfter:  accountant.Size{Bytes: len(summary)},
+		ChangeID:   ContentChangeID("headttl:root:", json.RawMessage(msg0)),
+		BeforeHash: h,
+		AfterHash:  h,
+		SetsTTL:    "1h",
+	}
+	if !reflect.DeepEqual(op, want) {
+		t.Errorf("root TTL relabel across a splice:\n got %+v\nwant %+v", op, want)
+	}
+}
+
+// The anchor hash must be the MARK-FREE bytes, the same ones Parse gives NewBody for a message
+// position: a regression to hashing the raw bytes would pass every other test here, since none of
+// their anchor messages carries a mark of its own (accountant#228 review round 2).
+func TestEnvelopeOpsRootTTLRelabelHashesAnchorWithoutItsOwnMark(t *testing.T) {
+	msg0 := `{"role":"user","content":"hi"}`
+	msg1 := `{"role":"assistant","content":"marked","cache_control":{"type":"ephemeral"}}`
+	cl := `{"cache_control":{"type":"ephemeral"},"messages":[` + msg0 + `,` + msg1 + `]}`
+	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"messages":[` + msg0 + `,` + msg1 + `]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	markFree := `{"role":"assistant","content":"marked"}`
+	want := accountant.ItemHash(WithoutCacheMarks([]byte(msg1), gjson.Parse(msg1)))
+	if op.BeforeHash != want || op.AfterHash != want {
+		t.Errorf("anchor hash = %d, want %d (the mark-free bytes, %s)", op.BeforeHash, want, markFree)
+	}
+	if op.BeforeHash == accountant.ItemHash([]byte(msg1)) {
+		t.Errorf("anchor hash equals the hash of the MARKED bytes: the mark was not stripped")
+	}
+}
+
 // With no system and an EMPTY messages array (still an array, so EnvelopeOps still runs), the
 // anchor falls through to tools.
 func TestEnvelopeOpsRootTTLRelabelAnchorsOnToolsWithNoSystemOrMessages(t *testing.T) {
