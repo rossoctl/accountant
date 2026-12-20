@@ -1189,6 +1189,10 @@ Left to the builder, decided while building:
    and `p` to `New`. If the host already has a `LoggerProvider` for other logs, it builds a second one for
    events, because one resource cannot hold two `service.name` values.
 2. Export goes over TLS to the collector endpoint, with a bearer token for each deployment.
+   A deployment may turn the bearer token off and rely on TLS and the private network alone, as a
+   deliberate, recorded choice for its first rollout. `context-guru`'s `deploy/events-collector/`
+   made this choice (its README names it); the collector config keeps the `bearertokenauth`
+   extension in place, commented out, for the real-authentication work to reuse.
 3. The central collector is the OpenTelemetry Collector (contrib distribution), with:
    - the `otlp` receiver and the `bearertokenauth` extension,
    - a `transform`/`filter` processor that applies E3,
