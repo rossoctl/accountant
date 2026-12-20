@@ -151,6 +151,8 @@ func TestEnvelopeOpsHeadTTLRelabelAlone(t *testing.T) {
 		SizeBefore: accountant.Size{Bytes: len(clDecl)},
 		SizeAfter:  accountant.Size{Bytes: len(fwDecl)},
 		ChangeID:   TextChangeID("headttl:", "t"), // no host namespace; design §4.4 keys on "headttl:"
+		// No fingerprint: the engine's hash-based end rule only searches the messages section, so a
+		// tools relabel must keep deciding by size (accountant#228 review round 1).
 	}
 	if !reflect.DeepEqual(op, want) {
 		t.Errorf("head-TTL relabel alone:\n got %+v\nwant %+v", op, want)
@@ -185,6 +187,10 @@ func TestEnvelopeOpsHeadTTLRelabelMidRewrite(t *testing.T) {
 	if head.ChangeID != TextChangeID("headttl:", "t") {
 		t.Errorf("head ChangeID = %q, want the bare headttl: form", head.ChangeID)
 	}
+	// No fingerprint: a tools relabel keeps deciding by size (accountant#228 review round 1).
+	if head.BeforeHash != 0 || head.AfterHash != 0 || head.SetsTTL != "" {
+		t.Errorf("head fingerprint = {before:%d after:%d ttl:%q}, want none", head.BeforeHash, head.AfterHash, head.SetsTTL)
+	}
 }
 
 func TestEnvelopeOpsSystemRelabel(t *testing.T) {
@@ -198,6 +204,10 @@ func TestEnvelopeOpsSystemRelabel(t *testing.T) {
 	}
 	if op.ChangeID != TextChangeID("headttl:0:", textOf(clBlk)) {
 		t.Errorf("system relabel ChangeID = %q", op.ChangeID)
+	}
+	// No fingerprint: a system relabel keeps deciding by size (accountant#228 review round 1).
+	if op.BeforeHash != 0 || op.AfterHash != 0 || op.SetsTTL != "" {
+		t.Errorf("system relabel fingerprint = {before:%d after:%d ttl:%q}, want none", op.BeforeHash, op.AfterHash, op.SetsTTL)
 	}
 }
 
@@ -239,28 +249,113 @@ func TestEnvelopeOpsSystemCountChangeIsUnexplained(t *testing.T) {
 	}
 }
 
+// The anchor is the LAST element of the LAST populated section, checked messages, system, tools
+// (accountant#223): with a non-empty messages array, the anchor is the last message, not the first
+// system block -- but the ChangeID still comes from the FIRST element of the FIRST populated
+// section, order system, tools, messages, so it stays the system block here.
 func TestEnvelopeOpsRootTTLRelabel(t *testing.T) {
 	sysBlk := `{"type":"text","text":"sys"}`
-	cl := `{"cache_control":{"type":"ephemeral"},"system":[` + sysBlk + `],"messages":[{"role":"user","content":"hi"}]}`
-	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"system":[` + sysBlk + `],"messages":[{"role":"user","content":"hi"}]}`
+	msgBlk := `{"role":"user","content":"hi"}`
+	cl := `{"cache_control":{"type":"ephemeral"},"system":[` + sysBlk + `],"messages":[` + msgBlk + `]}`
+	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"system":[` + sysBlk + `],"messages":[` + msgBlk + `]}`
 	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	h := accountant.ItemHash([]byte(msgBlk))
 	want := accountant.Operation{
 		Kind:       accountant.KindRewrite,
 		Operator:   testPrefix + OpHeadTTL,
-		At:         accountant.Position{Section: accountant.SectionSystem, Index: 0},
-		SizeBefore: accountant.Size{Bytes: len(sysBlk)},
-		SizeAfter:  accountant.Size{Bytes: len(sysBlk)},
+		At:         accountant.Position{Section: accountant.SectionMessages, Index: 0},
+		SizeBefore: accountant.Size{Bytes: len(msgBlk)},
+		SizeAfter:  accountant.Size{Bytes: len(msgBlk)},
 		ChangeID:   ContentChangeID("headttl:root:", json.RawMessage(sysBlk)),
+		BeforeHash: h,
+		AfterHash:  h,
+		SetsTTL:    "1h",
 	}
 	if !reflect.DeepEqual(op, want) {
 		t.Errorf("root TTL relabel:\n got %+v\nwant %+v", op, want)
 	}
 }
 
-func TestEnvelopeOpsRootTTLRelabelAnchorsOnToolsWithNoSystem(t *testing.T) {
+// With two or more messages, index 0 is not also the last index: a regression to the first
+// element would still pass a one-message test, but not this one (accountant#228 review round 1).
+func TestEnvelopeOpsRootTTLRelabelAnchorsOnLastOfTwoMessages(t *testing.T) {
+	msg0 := `{"role":"user","content":"hi"}`
+	msg1 := `{"role":"assistant","content":"hello there"}`
+	cl := `{"cache_control":{"type":"ephemeral"},"messages":[` + msg0 + `,` + msg1 + `]}`
+	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"messages":[` + msg0 + `,` + msg1 + `]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	h := accountant.ItemHash([]byte(msg1))
+	want := accountant.Operation{
+		Kind:       accountant.KindRewrite,
+		Operator:   testPrefix + OpHeadTTL,
+		At:         accountant.Position{Section: accountant.SectionMessages, Index: 1},
+		SizeBefore: accountant.Size{Bytes: len(msg1)},
+		SizeAfter:  accountant.Size{Bytes: len(msg1)},
+		ChangeID:   ContentChangeID("headttl:root:", json.RawMessage(msg0)),
+		BeforeHash: h,
+		AfterHash:  h,
+		SetsTTL:    "1h",
+	}
+	if !reflect.DeepEqual(op, want) {
+		t.Errorf("root TTL relabel, two messages:\n got %+v\nwant %+v", op, want)
+	}
+}
+
+// The anchor is read from the FORWARDED body, not the client's: a context operator reports
+// positions in its own output (design §4.3), and the envelope ops run last, so their own output is
+// the forwarded body. A client body with 3 messages and a forwarded body with 2 (as if a splice
+// upstream of this reporter had already folded two client messages into one) must anchor on the
+// forwarded body's last message, not the client's (accountant#228 review round 2).
+func TestEnvelopeOpsRootTTLRelabelAnchorsInForwardedBodyAcrossASplice(t *testing.T) {
+	msg0 := `{"role":"user","content":"hi"}`
+	msg1 := `{"role":"assistant","content":"one"}`
+	msg2 := `{"role":"user","content":"two"}`
+	summary := `{"role":"user","content":"a summary of one and two"}`
+	cl := `{"cache_control":{"type":"ephemeral"},"messages":[` + msg0 + `,` + msg1 + `,` + msg2 + `]}`
+	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"messages":[` + msg0 + `,` + summary + `]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	h := accountant.ItemHash([]byte(summary))
+	want := accountant.Operation{
+		Kind:       accountant.KindRewrite,
+		Operator:   testPrefix + OpHeadTTL,
+		At:         accountant.Position{Section: accountant.SectionMessages, Index: 1},
+		SizeBefore: accountant.Size{Bytes: len(summary)},
+		SizeAfter:  accountant.Size{Bytes: len(summary)},
+		ChangeID:   ContentChangeID("headttl:root:", json.RawMessage(msg0)),
+		BeforeHash: h,
+		AfterHash:  h,
+		SetsTTL:    "1h",
+	}
+	if !reflect.DeepEqual(op, want) {
+		t.Errorf("root TTL relabel across a splice:\n got %+v\nwant %+v", op, want)
+	}
+}
+
+// The anchor hash must be the MARK-FREE bytes, the same ones Parse gives NewBody for a message
+// position: a regression to hashing the raw bytes would pass every other test here, since none of
+// their anchor messages carries a mark of its own (accountant#228 review round 2).
+func TestEnvelopeOpsRootTTLRelabelHashesAnchorWithoutItsOwnMark(t *testing.T) {
+	msg0 := `{"role":"user","content":"hi"}`
+	msg1 := `{"role":"assistant","content":"marked","cache_control":{"type":"ephemeral"}}`
+	cl := `{"cache_control":{"type":"ephemeral"},"messages":[` + msg0 + `,` + msg1 + `]}`
+	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"messages":[` + msg0 + `,` + msg1 + `]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	markFree := `{"role":"assistant","content":"marked"}`
+	want := accountant.ItemHash(WithoutCacheMarks([]byte(msg1), gjson.Parse(msg1)))
+	if op.BeforeHash != want || op.AfterHash != want {
+		t.Errorf("anchor hash = %d, want %d (the mark-free bytes, %s)", op.BeforeHash, want, markFree)
+	}
+	if op.BeforeHash == accountant.ItemHash([]byte(msg1)) {
+		t.Errorf("anchor hash equals the hash of the MARKED bytes: the mark was not stripped")
+	}
+}
+
+// With no system and an EMPTY messages array (still an array, so EnvelopeOps still runs), the
+// anchor falls through to tools.
+func TestEnvelopeOpsRootTTLRelabelAnchorsOnToolsWithNoSystemOrMessages(t *testing.T) {
 	toolBlk := `{"name":"a"}`
-	cl := `{"cache_control":{"type":"ephemeral"},"tools":[` + toolBlk + `],"messages":[{"role":"user","content":"hi"}]}`
-	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"tools":[` + toolBlk + `],"messages":[{"role":"user","content":"hi"}]}`
+	cl := `{"cache_control":{"type":"ephemeral"},"tools":[` + toolBlk + `],"messages":[]}`
+	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"tools":[` + toolBlk + `],"messages":[]}`
 	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
 	if op.Operator != testPrefix+OpHeadTTL {
 		t.Fatalf("root TTL relabel, tools anchor: op = %+v", op)
@@ -362,7 +457,9 @@ func TestEnvelopeOpsStandaloneCachePointIsNoSystemBlock(t *testing.T) {
 }
 
 func TestEnvelopeOpsRootRelabelSkipsStandaloneCachePoint(t *testing.T) {
-	msgs := `"messages":[{"role":"user","content":"hi"}]`
+	// An empty messages array keeps EnvelopeOps running (it only requires an array, not entries), and
+	// lets the anchor fall through to system, which is what this test means to exercise.
+	msgs := `"messages":[]`
 	cp := `{"cachePoint":{"type":"default"}}`
 	cl := `{"cache_control":{"type":"ephemeral"},"system":[` + cp + `,{"text":"a"}],` + msgs + `}`
 	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"system":[` + cp + `,{"text":"a"}],` + msgs + `}`
@@ -436,6 +533,8 @@ func TestEnvelopeOpsStandaloneCachePointRelabelBooksHeadTTL(t *testing.T) {
 		SizeBefore: accountant.Size{Bytes: len(anchor)},
 		SizeAfter:  accountant.Size{Bytes: len(anchor)},
 		ChangeID:   ContentChangeID("headttl:cachepoint:system:0:0:", json.RawMessage(anchor)),
+		// No fingerprint: a standalone cachePoint relabel keeps deciding by size, the same as a
+		// tools or system relabel (accountant#228 review round 1).
 	}
 	if !reflect.DeepEqual(op, want) {
 		t.Errorf("standalone system relabel:\n got %+v\nwant %+v", op, want)

@@ -76,7 +76,7 @@ func EnvelopeOps(client, forwarded []byte, operatorPrefix, changeNS string, owne
 	ops := n.toolsOps(keptEntries(secCl.tools), keptEntries(secFw.tools))
 	ops = append(ops, n.systemOps(systemBlocks(secCl), systemBlocks(secFw))...)
 	ops = append(ops, n.standaloneCachePointOps(secCl, secFw)...)
-	return append(ops, n.rootTTLOps(secCl, client, forwarded)...)
+	return append(ops, n.rootTTLOps(secCl, secFw, client, forwarded)...)
 }
 
 // ownerOf names the operator component of a tools change. An injector adds a declaration under a
@@ -96,28 +96,66 @@ func (n naming) ownerOf(name string, added, removed bool) string {
 
 // rootTTLOps reports the relabel of the TOP-LEVEL cache_control to the one-hour tier (automatic
 // caching). The root mark sits in no section, so no section diff finds it: the relabel changes it
-// and nothing else reports it, and the engine would book neither the 1h premium nor the rescue. The
-// change moves no section bytes, so the operation is anchored on the first element of the first
-// section that has one (system, tools, messages) with the same size before and after, which keeps
-// the sum check whole.
-func (n naming) rootTTLOps(sec sections, client, forwarded []byte) []accountant.Operation {
+// and nothing else reports it, and the engine would book neither the 1h premium nor the rescue.
+//
+// The change moves no section bytes, so the operation is anchored on the LAST element of the LAST
+// section that has one, checked in order messages, system, tools: the position the automatic-
+// caching breakpoint itself maps to, with the same size before and after, which keeps the sum check
+// whole. A context operator reports positions in its own output (design §4.3); the envelope ops run
+// last in a host's pipeline, so this operator's own output is the FORWARDED body, and the anchor
+// must come from secFw, not secCl. Anchoring on the client body instead would misplace a carried
+// relabel across any request that also carries a message splice before it: the engine maps a
+// reported position through the splices before it (design §4.3, checked §4.5 rule 2), and a client
+// position the splice already moved no longer names the item this op meant (accountant#228 review
+// round 2).
+//
+// The ChangeID is NOT keyed on that anchor: the last message changes every turn, which would churn
+// the ChangeID. It is keyed on the FIRST element of the FIRST section that has one instead, order
+// system, tools, messages, so the ChangeID stays stable across turns while the anchor itself moves
+// (accountant#223). The ChangeID is a string, not a position a splice ever remaps, so it may still
+// read the client body: the client's first element and the forwarded body's agree whenever nothing
+// upstream of this position has changed it, which is the common case this id is meant to catch.
+func (n naming) rootTTLOps(secCl, secFw sections, client, forwarded []byte) []accountant.Operation {
 	if !headTTLRelabelled(string(client), string(forwarded)) {
 		return nil
 	}
+	fwTools := keptEntries(secFw.tools)
+	fwSys := systemBlocks(secFw)
+	fwMsgs := secFw.messages.Array()
+
 	var at accountant.Position
-	var raw string
-	tools := keptEntries(sec.tools)
-	switch sys := systemBlocks(sec); {
-	case len(sys) > 0:
-		at, raw = accountant.Position{Section: accountant.SectionSystem}, sys[0]
-	case len(tools) > 0:
-		at, raw = accountant.Position{Section: accountant.SectionTools}, tools[0].Raw
-	case len(sec.messages.Array()) > 0:
-		at, raw = accountant.Position{Section: accountant.SectionMessages}, sec.messages.Array()[0].Raw
+	var anchor string
+	switch {
+	case len(fwMsgs) > 0:
+		at, anchor = accountant.Position{Section: accountant.SectionMessages, Index: len(fwMsgs) - 1}, fwMsgs[len(fwMsgs)-1].Raw
+	case len(fwSys) > 0:
+		at, anchor = accountant.Position{Section: accountant.SectionSystem, Index: len(fwSys) - 1}, fwSys[len(fwSys)-1]
+	case len(fwTools) > 0:
+		at, anchor = accountant.Position{Section: accountant.SectionTools, Index: len(fwTools) - 1}, fwTools[len(fwTools)-1].Raw
 	default:
 		return nil
 	}
-	return []accountant.Operation{n.opID(OpHeadTTL, at, len(raw), len(raw), ContentChangeID("headttl:root:", json.RawMessage(raw)))}
+
+	clTools := keptEntries(secCl.tools)
+	clSys := systemBlocks(secCl)
+	clMsgs := secCl.messages.Array()
+	var id string
+	switch {
+	case len(clSys) > 0:
+		id = clSys[0]
+	case len(clTools) > 0:
+		id = clTools[0].Raw
+	case len(clMsgs) > 0:
+		id = clMsgs[0].Raw
+	default:
+		// The client body has nothing in any section (degenerate, since the host already checked the
+		// forwarded body has the anchor above): fall back to the anchor itself, so this still gets a
+		// stable id instead of indexing an empty slice.
+		id = anchor
+	}
+
+	op := n.relabelOp(OpHeadTTL, at, len(anchor), len(anchor), anchor, "1h", ContentChangeID("headttl:root:", json.RawMessage(id)))
+	return []accountant.Operation{op}
 }
 
 // toolsOps matches declarations by toolDeclName, the name the inventory and the removal use: the
@@ -192,7 +230,7 @@ func (n naming) toolsOps(cl, fw []gjson.Result) []accountant.Operation {
 					ops = append(ops, n.op(n.ownerOf(k, false, false), at, len(cl[j].Raw), len(mid),
 						TextChangeID("decl-rewritten:", k)))
 				}
-				ops = append(ops, n.opID(OpHeadTTL, at, len(mid), len(fw[i].Raw), TextChangeID("headttl:", k)))
+				ops = append(ops, n.relabelOp(OpHeadTTL, at, len(mid), len(fw[i].Raw), mid, "1h", TextChangeID("headttl:", k)))
 				continue
 			}
 			ops = append(ops, n.op(n.ownerOf(k, false, false), at, len(cl[j].Raw), len(fw[i].Raw),
@@ -218,7 +256,7 @@ func (n naming) systemOps(cl, fw []string) []accountant.Operation {
 			// The engine finds the head by the prefix "headttl:" (design §4.4); the block index goes
 			// right after it, so two blocks with the same text keep two ChangeIDs. The system block
 			// count never changes (see the func comment), so the index is stable across requests.
-			ops = append(ops, n.opID(OpHeadTTL, pos, len(cl[i]), len(fw[i]), TextChangeID("headttl:"+strconv.Itoa(i)+":", textOf(cl[i]))))
+			ops = append(ops, n.relabelOp(OpHeadTTL, pos, len(cl[i]), len(fw[i]), cl[i], "1h", TextChangeID("headttl:"+strconv.Itoa(i)+":", textOf(cl[i]))))
 		default:
 			// An in-place edit that is no relabel: a declaration filter taking a listing out of the
 			// system section (the Responses wire keeps that listing there). The block index keeps two
@@ -268,8 +306,8 @@ func (n naming) standaloneCachePointOps(secCl, secFw sections) []accountant.Oper
 			}
 			if cStandalone {
 				if haveLast && relabelKey(c.Raw, f.Raw) == "cachePoint" {
-					ops = append(ops, n.opID(OpHeadTTL, accountant.Position{Section: s, Index: k - 1},
-						len(lastKept), len(lastKept),
+					ops = append(ops, n.relabelOp(OpHeadTTL, accountant.Position{Section: s, Index: k - 1},
+						len(lastKept), len(lastKept), lastKept, "1h",
 						ContentChangeID("headttl:cachepoint:"+string(s)+":"+strconv.Itoa(k-1)+":"+strconv.Itoa(occurrence)+":", json.RawMessage(lastKept))))
 				}
 				occurrence++
@@ -426,4 +464,28 @@ func (n naming) opID(component string, at accountant.Position, before, after int
 		SizeAfter:  accountant.Size{Bytes: after},
 		ChangeID:   changeID,
 	}
+}
+
+// relabelOp is one cache-mark relabel: a change of the mark only, never of the item's own content.
+// raw is the item's own bytes, mark included, as read off the wire.
+//
+// The engine compares BeforeHash and AfterHash against PosHash.Item, which Parse always gives it
+// WITHOUT the item's cache marks (design Q12). relabelOp strips them the same way before it
+// hashes, with withoutCacheMarks, so the two sides agree.
+//
+// The engine's hash-based end rule (markByHash) searches the MESSAGES section only (it is built
+// for a splice, which only ever touches messages); a relabel anchored in tools or system has no
+// hash it can ever find there. Fingerprinting one anyway would make the engine call the item gone
+// the next time a splice with hash lists runs, and end a relabel that is still forwarded. So only
+// a relabel anchored AT a message gets BeforeHash/AfterHash/SetsTTL; every other anchor keeps the
+// plain op this package reported before accountant#223, and the size rules alone decide it.
+func (n naming) relabelOp(component string, at accountant.Position, before, after int, raw, ttl, changeID string) accountant.Operation {
+	op := n.opID(component, at, before, after, changeID)
+	if at.Section != accountant.SectionMessages {
+		return op
+	}
+	h := accountant.ItemHash(withoutCacheMarks([]byte(raw), gjson.Parse(raw), true))
+	op.BeforeHash, op.AfterHash = h, h
+	op.SetsTTL = ttl
+	return op
 }
