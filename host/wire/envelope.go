@@ -96,28 +96,48 @@ func (n naming) ownerOf(name string, added, removed bool) string {
 
 // rootTTLOps reports the relabel of the TOP-LEVEL cache_control to the one-hour tier (automatic
 // caching). The root mark sits in no section, so no section diff finds it: the relabel changes it
-// and nothing else reports it, and the engine would book neither the 1h premium nor the rescue. The
-// change moves no section bytes, so the operation is anchored on the first element of the first
-// section that has one (system, tools, messages) with the same size before and after, which keeps
-// the sum check whole.
+// and nothing else reports it, and the engine would book neither the 1h premium nor the rescue.
+//
+// The change moves no section bytes, so the operation is anchored on the LAST element of the LAST
+// section that has one, checked in order messages, system, tools: the position the automatic-
+// caching breakpoint itself maps to, with the same size before and after, which keeps the sum check
+// whole. The ChangeID is NOT keyed on that element: the last message changes every turn, which would
+// churn the ChangeID. It is keyed on the FIRST element of the FIRST section that has one instead,
+// order system, tools, messages, so the ChangeID stays stable across turns while the anchor itself
+// moves (accountant#223).
 func (n naming) rootTTLOps(sec sections, client, forwarded []byte) []accountant.Operation {
 	if !headTTLRelabelled(string(client), string(forwarded)) {
 		return nil
 	}
-	var at accountant.Position
-	var raw string
 	tools := keptEntries(sec.tools)
-	switch sys := systemBlocks(sec); {
+	sys := systemBlocks(sec)
+	msgs := sec.messages.Array()
+
+	var at accountant.Position
+	var anchor string
+	switch {
+	case len(msgs) > 0:
+		at, anchor = accountant.Position{Section: accountant.SectionMessages, Index: len(msgs) - 1}, msgs[len(msgs)-1].Raw
 	case len(sys) > 0:
-		at, raw = accountant.Position{Section: accountant.SectionSystem}, sys[0]
+		at, anchor = accountant.Position{Section: accountant.SectionSystem, Index: len(sys) - 1}, sys[len(sys)-1]
 	case len(tools) > 0:
-		at, raw = accountant.Position{Section: accountant.SectionTools}, tools[0].Raw
-	case len(sec.messages.Array()) > 0:
-		at, raw = accountant.Position{Section: accountant.SectionMessages}, sec.messages.Array()[0].Raw
+		at, anchor = accountant.Position{Section: accountant.SectionTools, Index: len(tools) - 1}, tools[len(tools)-1].Raw
 	default:
 		return nil
 	}
-	return []accountant.Operation{n.opID(OpHeadTTL, at, len(raw), len(raw), ContentChangeID("headttl:root:", json.RawMessage(raw)))}
+
+	var id string
+	switch {
+	case len(sys) > 0:
+		id = sys[0]
+	case len(tools) > 0:
+		id = tools[0].Raw
+	default:
+		id = msgs[0].Raw
+	}
+
+	op := n.relabelOp(OpHeadTTL, at, len(anchor), len(anchor), anchor, "1h", ContentChangeID("headttl:root:", json.RawMessage(id)))
+	return []accountant.Operation{op}
 }
 
 // toolsOps matches declarations by toolDeclName, the name the inventory and the removal use: the
@@ -192,7 +212,7 @@ func (n naming) toolsOps(cl, fw []gjson.Result) []accountant.Operation {
 					ops = append(ops, n.op(n.ownerOf(k, false, false), at, len(cl[j].Raw), len(mid),
 						TextChangeID("decl-rewritten:", k)))
 				}
-				ops = append(ops, n.opID(OpHeadTTL, at, len(mid), len(fw[i].Raw), TextChangeID("headttl:", k)))
+				ops = append(ops, n.relabelOp(OpHeadTTL, at, len(mid), len(fw[i].Raw), mid, "1h", TextChangeID("headttl:", k)))
 				continue
 			}
 			ops = append(ops, n.op(n.ownerOf(k, false, false), at, len(cl[j].Raw), len(fw[i].Raw),
@@ -218,7 +238,7 @@ func (n naming) systemOps(cl, fw []string) []accountant.Operation {
 			// The engine finds the head by the prefix "headttl:" (design §4.4); the block index goes
 			// right after it, so two blocks with the same text keep two ChangeIDs. The system block
 			// count never changes (see the func comment), so the index is stable across requests.
-			ops = append(ops, n.opID(OpHeadTTL, pos, len(cl[i]), len(fw[i]), TextChangeID("headttl:"+strconv.Itoa(i)+":", textOf(cl[i]))))
+			ops = append(ops, n.relabelOp(OpHeadTTL, pos, len(cl[i]), len(fw[i]), cl[i], "1h", TextChangeID("headttl:"+strconv.Itoa(i)+":", textOf(cl[i]))))
 		default:
 			// An in-place edit that is no relabel: a declaration filter taking a listing out of the
 			// system section (the Responses wire keeps that listing there). The block index keeps two
@@ -268,8 +288,8 @@ func (n naming) standaloneCachePointOps(secCl, secFw sections) []accountant.Oper
 			}
 			if cStandalone {
 				if haveLast && relabelKey(c.Raw, f.Raw) == "cachePoint" {
-					ops = append(ops, n.opID(OpHeadTTL, accountant.Position{Section: s, Index: k - 1},
-						len(lastKept), len(lastKept),
+					ops = append(ops, n.relabelOp(OpHeadTTL, accountant.Position{Section: s, Index: k - 1},
+						len(lastKept), len(lastKept), lastKept, "1h",
 						ContentChangeID("headttl:cachepoint:"+string(s)+":"+strconv.Itoa(k-1)+":"+strconv.Itoa(occurrence)+":", json.RawMessage(lastKept))))
 				}
 				occurrence++
@@ -426,4 +446,17 @@ func (n naming) opID(component string, at accountant.Position, before, after int
 		SizeAfter:  accountant.Size{Bytes: after},
 		ChangeID:   changeID,
 	}
+}
+
+// relabelOp is one cache-mark relabel: a change of the mark only, never of the item's own content.
+// raw is that content -- the item's bytes with no mark of this kind on either side of the change --
+// so BeforeHash and AfterHash come out equal, and SetsTTL carries the tier the mark now asks for.
+// With them, the engine's fingerprint rule (design Q12) ends the relabel when the forwarded body
+// stops carrying ttl at the mapped position, instead of guessing from sizes and positions alone.
+func (n naming) relabelOp(component string, at accountant.Position, before, after int, raw, ttl, changeID string) accountant.Operation {
+	op := n.opID(component, at, before, after, changeID)
+	h := accountant.ItemHash([]byte(raw))
+	op.BeforeHash, op.AfterHash = h, h
+	op.SetsTTL = ttl
+	return op
 }

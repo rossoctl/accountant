@@ -144,6 +144,7 @@ func TestEnvelopeOpsHeadTTLRelabelAlone(t *testing.T) {
 	cl := `{"tools":[` + clDecl + `],"messages":[{"role":"user","content":"hi"}]}`
 	fw := `{"tools":[` + fwDecl + `],"messages":[{"role":"user","content":"hi"}]}`
 	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	h := accountant.ItemHash([]byte(clDecl))
 	want := accountant.Operation{
 		Kind:       accountant.KindRewrite,
 		Operator:   testPrefix + OpHeadTTL,
@@ -151,6 +152,9 @@ func TestEnvelopeOpsHeadTTLRelabelAlone(t *testing.T) {
 		SizeBefore: accountant.Size{Bytes: len(clDecl)},
 		SizeAfter:  accountant.Size{Bytes: len(fwDecl)},
 		ChangeID:   TextChangeID("headttl:", "t"), // no host namespace; design §4.4 keys on "headttl:"
+		BeforeHash: h,
+		AfterHash:  h,
+		SetsTTL:    "1h",
 	}
 	if !reflect.DeepEqual(op, want) {
 		t.Errorf("head-TTL relabel alone:\n got %+v\nwant %+v", op, want)
@@ -185,6 +189,11 @@ func TestEnvelopeOpsHeadTTLRelabelMidRewrite(t *testing.T) {
 	if head.ChangeID != TextChangeID("headttl:", "t") {
 		t.Errorf("head ChangeID = %q, want the bare headttl: form", head.ChangeID)
 	}
+	wantHash := accountant.ItemHash([]byte(mid))
+	if head.BeforeHash != wantHash || head.AfterHash != wantHash || head.SetsTTL != "1h" {
+		t.Errorf("head fingerprint = {before:%d after:%d ttl:%q}, want {%d %d \"1h\"}",
+			head.BeforeHash, head.AfterHash, head.SetsTTL, wantHash, wantHash)
+	}
 }
 
 func TestEnvelopeOpsSystemRelabel(t *testing.T) {
@@ -198,6 +207,11 @@ func TestEnvelopeOpsSystemRelabel(t *testing.T) {
 	}
 	if op.ChangeID != TextChangeID("headttl:0:", textOf(clBlk)) {
 		t.Errorf("system relabel ChangeID = %q", op.ChangeID)
+	}
+	wantHash := accountant.ItemHash([]byte(clBlk))
+	if op.BeforeHash != wantHash || op.AfterHash != wantHash || op.SetsTTL != "1h" {
+		t.Errorf("system relabel fingerprint = {before:%d after:%d ttl:%q}, want {%d %d \"1h\"}",
+			op.BeforeHash, op.AfterHash, op.SetsTTL, wantHash, wantHash)
 	}
 }
 
@@ -239,28 +253,39 @@ func TestEnvelopeOpsSystemCountChangeIsUnexplained(t *testing.T) {
 	}
 }
 
+// The anchor is the LAST element of the LAST populated section, checked messages, system, tools
+// (accountant#223): with a non-empty messages array, the anchor is the last message, not the first
+// system block -- but the ChangeID still comes from the FIRST element of the FIRST populated
+// section, order system, tools, messages, so it stays the system block here.
 func TestEnvelopeOpsRootTTLRelabel(t *testing.T) {
 	sysBlk := `{"type":"text","text":"sys"}`
-	cl := `{"cache_control":{"type":"ephemeral"},"system":[` + sysBlk + `],"messages":[{"role":"user","content":"hi"}]}`
-	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"system":[` + sysBlk + `],"messages":[{"role":"user","content":"hi"}]}`
+	msgBlk := `{"role":"user","content":"hi"}`
+	cl := `{"cache_control":{"type":"ephemeral"},"system":[` + sysBlk + `],"messages":[` + msgBlk + `]}`
+	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"system":[` + sysBlk + `],"messages":[` + msgBlk + `]}`
 	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	h := accountant.ItemHash([]byte(msgBlk))
 	want := accountant.Operation{
 		Kind:       accountant.KindRewrite,
 		Operator:   testPrefix + OpHeadTTL,
-		At:         accountant.Position{Section: accountant.SectionSystem, Index: 0},
-		SizeBefore: accountant.Size{Bytes: len(sysBlk)},
-		SizeAfter:  accountant.Size{Bytes: len(sysBlk)},
+		At:         accountant.Position{Section: accountant.SectionMessages, Index: 0},
+		SizeBefore: accountant.Size{Bytes: len(msgBlk)},
+		SizeAfter:  accountant.Size{Bytes: len(msgBlk)},
 		ChangeID:   ContentChangeID("headttl:root:", json.RawMessage(sysBlk)),
+		BeforeHash: h,
+		AfterHash:  h,
+		SetsTTL:    "1h",
 	}
 	if !reflect.DeepEqual(op, want) {
 		t.Errorf("root TTL relabel:\n got %+v\nwant %+v", op, want)
 	}
 }
 
-func TestEnvelopeOpsRootTTLRelabelAnchorsOnToolsWithNoSystem(t *testing.T) {
+// With no system and an EMPTY messages array (still an array, so EnvelopeOps still runs), the
+// anchor falls through to tools.
+func TestEnvelopeOpsRootTTLRelabelAnchorsOnToolsWithNoSystemOrMessages(t *testing.T) {
 	toolBlk := `{"name":"a"}`
-	cl := `{"cache_control":{"type":"ephemeral"},"tools":[` + toolBlk + `],"messages":[{"role":"user","content":"hi"}]}`
-	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"tools":[` + toolBlk + `],"messages":[{"role":"user","content":"hi"}]}`
+	cl := `{"cache_control":{"type":"ephemeral"},"tools":[` + toolBlk + `],"messages":[]}`
+	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"tools":[` + toolBlk + `],"messages":[]}`
 	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
 	if op.Operator != testPrefix+OpHeadTTL {
 		t.Fatalf("root TTL relabel, tools anchor: op = %+v", op)
@@ -362,7 +387,9 @@ func TestEnvelopeOpsStandaloneCachePointIsNoSystemBlock(t *testing.T) {
 }
 
 func TestEnvelopeOpsRootRelabelSkipsStandaloneCachePoint(t *testing.T) {
-	msgs := `"messages":[{"role":"user","content":"hi"}]`
+	// An empty messages array keeps EnvelopeOps running (it only requires an array, not entries), and
+	// lets the anchor fall through to system, which is what this test means to exercise.
+	msgs := `"messages":[]`
 	cp := `{"cachePoint":{"type":"default"}}`
 	cl := `{"cache_control":{"type":"ephemeral"},"system":[` + cp + `,{"text":"a"}],` + msgs + `}`
 	fw := `{"cache_control":{"type":"ephemeral","ttl":"1h"},"system":[` + cp + `,{"text":"a"}],` + msgs + `}`
@@ -429,6 +456,7 @@ func TestEnvelopeOpsStandaloneCachePointRelabelBooksHeadTTL(t *testing.T) {
 	scl := `{"system":[` + anchor + `,{"cachePoint":{"type":"default"}}],` + msgs + `}`
 	sfw := `{"system":[` + anchor + `,{"cachePoint":{"type":"default","ttl":"1h"}}],` + msgs + `}`
 	op := one(t, EnvelopeOps([]byte(scl), []byte(sfw), testPrefix, testNS, nil))
+	h := accountant.ItemHash([]byte(anchor))
 	want := accountant.Operation{
 		Kind:       accountant.KindRewrite,
 		Operator:   testPrefix + OpHeadTTL,
@@ -436,6 +464,9 @@ func TestEnvelopeOpsStandaloneCachePointRelabelBooksHeadTTL(t *testing.T) {
 		SizeBefore: accountant.Size{Bytes: len(anchor)},
 		SizeAfter:  accountant.Size{Bytes: len(anchor)},
 		ChangeID:   ContentChangeID("headttl:cachepoint:system:0:0:", json.RawMessage(anchor)),
+		BeforeHash: h,
+		AfterHash:  h,
+		SetsTTL:    "1h",
 	}
 	if !reflect.DeepEqual(op, want) {
 		t.Errorf("standalone system relabel:\n got %+v\nwant %+v", op, want)

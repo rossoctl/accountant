@@ -615,7 +615,8 @@ applied, or in observe mode. The only `spend` operations come from `PingOps`. Th
 | A restored output (`expand_restore`) | `cg:restore:<anchor>`. A `MessageSplice` that inserts one message. | `apply/restore.go` |
 | Tool declarations removed, added or rewritten | `cg:<component>:decl-removed:…`, `decl-added:…`, `decl-rewritten:…`. Removed declarations are one operation with `Spans` in `SectionTools`. | `proxy/accountant_envelope.go` |
 | The system prompt rewritten | `cg:<component>:system-rewritten:…` | `proxy/accountant_envelope.go` |
-| A cache mark relabelled in place to another lifetime (`headttl`) | `headttl:<hash>` on the proxy; `wire.EnvelopeOps` keys a tools declaration's relabel the same way, but a system block's relabel carries its block index too, `headttl:<index>:<hash>` (two system blocks with the same text need two ChangeIDs). No `cg:` prefix either way. It is its own operation, so the library can book its premium (W7.1). | `proxy/accountant_envelope.go` |
+| A cache mark relabelled in place to another lifetime (`headttl`) | `headttl:<hash>` on the proxy; `wire.EnvelopeOps` keys a tools declaration's relabel the same way, but a system block's relabel carries its block index too, `headttl:<index>:<hash>` (two system blocks with the same text need two ChangeIDs). No `cg:` prefix either way. It is its own operation, so the library can book its premium (W7.1). Every relabel `wire.EnvelopeOps` reports -- this one, the system/tools cases above, and the standalone `cachePoint` row below -- also carries `BeforeHash`/`AfterHash` (equal) and `SetsTTL` (accountant#223), so the engine's fingerprint rule ends it by what the forwarded body holds, not only by a guess from sizes. | `proxy/accountant_envelope.go` |
+| The top-level `cache_control` relabel (automatic caching) | `headttl:root:<hash>`, hashed from the first element of the first populated section (system, tools, messages); the operation itself is anchored on the LAST element of the LAST populated section (messages, system, tools) -- the mark moves no section bytes, so the anchor only needs to keep the sum check whole, while the ChangeID stays stable even though the anchor (the last message) moves every turn (accountant#223). | `host/wire` (`rootTTLOps`) |
 | A standalone Bedrock `cachePoint` entry (no `cache_control`/`cachePoint` key on a real position) relabelled in place | `headttl:cachepoint:<section>:<anchor index>:<occurrence among the marks at that anchor>:<hash of the anchor's own bytes without its marks>`. Anchored on the last kept position before the mark, same position its breakpoint itself maps to (accountant#216); a mark with nothing before it books no op. The occurrence keeps two marks that share one anchor apart, since `breakpointsOf` itself merges them into one breakpoint there. | `host/wire` only; not yet in the proxy's own `accwire` port |
 | A message inserted or rewritten by the tool deferral | `cg:tooldefer:msg-inserted:<i>`, `cg:tooldefer:msg-rewritten:<i>:<hash>`. Operator `context-guru.tooldefer`. | `proxy/accountant_envelope.go`, `proxy/accountant_wire.go` |
 
@@ -653,6 +654,13 @@ is the **top-level `cache_control` relabel**: the proxy reports a `headttl:root:
 reports nothing (its port lacks the `rootTTLOps` the proxy has). The shared library takes the proxy's
 behavior, because `host/wire` already models the top-level `cache_control` mark (automatic caching), so a
 relabel of it is a real change the sum check must see.
+
+`rootTTLOps` itself went through one more fix after this check (accountant#223): at first it anchored on
+the first element of the first populated section, with no fingerprint fields. The proxy's own `accwire`
+(context-guru #1762) had already moved to anchoring on the last element of the last populated section,
+fingerprinted, so a stopped relabel ends by content instead of staying active forever. `host/wire` now
+matches that behavior, so a host adopting `wire.EnvelopeOps` for the first time gets the #1762 form from
+the start, with no second migration needed later for this one op.
 
 One form changed after the differential check ran: a round-1 review on the port's PR found that two
 system blocks with the same text got one ChangeID in the first cut of `systemOps`, which trips the
