@@ -21,8 +21,8 @@ import (
 // itself, which is why it is one function here and not a report at each change site.
 //
 // A cachePoint (Bedrock) key on a tool or system entry is relabelled and booked like cache_control.
-// A standalone cachePoint entry is no position, so its relabel books nothing: the 1h premium for
-// that relabel is not booked (a known limit).
+// A standalone cachePoint entry is no position, so toolsOps and systemOps never see its relabel;
+// standaloneCachePointOps reports that one separately (accountant#216).
 //
 // The forms are the shared cases' (accountant test/cases):
 //   - a declaration the forwarded body added is a rewrite at its forwarded index, SizeBefore 0;
@@ -75,6 +75,7 @@ func EnvelopeOps(client, forwarded []byte, operatorPrefix, changeNS string, owne
 	n := naming{operatorPrefix: operatorPrefix, changeNS: changeNS, owner: owner}
 	ops := n.toolsOps(keptEntries(secCl.tools), keptEntries(secFw.tools))
 	ops = append(ops, n.systemOps(systemBlocks(secCl), systemBlocks(secFw))...)
+	ops = append(ops, n.standaloneCachePointOps(secCl, secFw)...)
 	return append(ops, n.rootTTLOps(secCl, client, forwarded)...)
 }
 
@@ -228,6 +229,52 @@ func (n naming) systemOps(cl, fw []string) []accountant.Operation {
 	return ops
 }
 
+// standaloneCachePointOps reports the relabel of a standalone cachePoint entry (Bedrock) in tools or
+// system to the one-hour tier. Such an entry is a mark, not content (isStandaloneCachePoint): it is
+// no position, so keptEntries drops it from both bodies before toolsOps and systemOps ever compare
+// them, and the relabel is otherwise invisible.
+//
+// The op is anchored on the position the entry's breakpoint itself maps to: the last kept position
+// before it, the same rule breakpointsOf uses. A mark with nothing before it (the first entry of
+// its section) protects nothing and reports no op, the same limit breakpointsOf has. The anchor's
+// size before and after is equal (the anchor itself does not change), which keeps the sum check
+// whole; the ChangeID still starts with "headttl:" (design §4.4) and is keyed on the anchor's own
+// bytes and position, so it survives a client that reorders unrelated entries around it.
+//
+// Scope: only a section whose entry count (standalone marks included) is the same on both bodies is
+// read, so an insertion or removal elsewhere in the section does not mismatch an entry against the
+// wrong one; such a request falls back to the pre-existing limit.
+func (n naming) standaloneCachePointOps(secCl, secFw sections) []accountant.Operation {
+	var ops []accountant.Operation
+	scan := func(s accountant.Section, cl, fw gjson.Result) {
+		if !cl.IsArray() || !fw.IsArray() {
+			return
+		}
+		clArr, fwArr := cl.Array(), fw.Array()
+		if len(clArr) != len(fwArr) {
+			return
+		}
+		var lastKept string
+		haveLast, k := false, 0
+		for i := range clArr {
+			c, f := clArr[i], fwArr[i]
+			if isStandaloneCachePoint(c) && isStandaloneCachePoint(f) {
+				if haveLast && relabelKey(c.Raw, f.Raw) == "cachePoint" {
+					ops = append(ops, n.opID(OpHeadTTL, accountant.Position{Section: s, Index: k - 1},
+						len(lastKept), len(lastKept),
+						ContentChangeID("headttl:cachepoint:"+string(s)+":"+strconv.Itoa(k-1)+":", json.RawMessage(lastKept))))
+				}
+				continue
+			}
+			lastKept, haveLast = c.Raw, true
+			k++
+		}
+	}
+	scan(accountant.SectionTools, secCl.tools, secFw.tools)
+	scan(accountant.SectionSystem, secCl.system, secFw.system)
+	return ops
+}
+
 // keptEntries is the elements of a tools or system array that Parse keeps as positions: it skips a
 // standalone cachePoint entry (isStandaloneCachePoint), which is a mark and not content.
 func keptEntries(arr gjson.Result) []gjson.Result {
@@ -323,9 +370,9 @@ func withoutHeadTTL(client, forwarded string) (mid string, ok bool) {
 // when the element has no relabel. The client's mark must be an object that did not ask for 1h,
 // and the forwarded one must ask for 1h at the same key.
 //
-// Known limit: a STANDALONE cachePoint entry ({"cachePoint":{...}} alone in tools or system) is no
-// position (Parse drops it), so its bytes belong to no position and a relabel of it books no
-// operation. The 1h premium for such a relabel is not booked.
+// It also names a STANDALONE cachePoint entry's own relabel ({"cachePoint":{...}} alone in tools or
+// system): client and forwarded are then the entry itself, not its enclosing position.
+// standaloneCachePointOps calls it that way, since such an entry is no position (accountant#216).
 func relabelKey(client, forwarded string) string {
 	if headTTLRelabelled(client, forwarded) {
 		return "cache_control"

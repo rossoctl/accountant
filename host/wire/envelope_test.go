@@ -343,11 +343,11 @@ func TestEnvelopeOpsStandaloneCachePointIsNoSystemBlock(t *testing.T) {
 	if op.At.Section != accountant.SectionSystem || op.At.Index != 1 {
 		t.Errorf("rewrite anchored at %+v, want system index 1", op.At)
 	}
-	// A moved, added, dropped or relabelled standalone mark books no operation.
+	// A moved or dropped standalone mark books no operation (a relabel in place is covered by
+	// TestEnvelopeOpsStandaloneCachePointRelabelBooksHeadTTL).
 	for _, other := range []string{
 		`{"system":[{"text":"a"},{"text":"b one"},` + cp + `],` + msgs + `}`,
 		`{"system":[{"text":"a"},{"text":"b one"}],` + msgs + `}`,
-		`{"system":[{"text":"a"},{"cachePoint":{"type":"default","ttl":"1h"}},{"text":"b one"}],` + msgs + `}`,
 	} {
 		if ops := EnvelopeOps([]byte(cl), []byte(other), testPrefix, testNS, nil); len(ops) != 0 {
 			t.Errorf("want no op, got %+v for %s", ops, other)
@@ -415,10 +415,67 @@ func TestEnvelopeOpsCachePointKeyRelabelBooksHeadTTL(t *testing.T) {
 		t.Errorf("rewrite+relabel ops = %+v", ops)
 	}
 
-	// A standalone entry relabel books nothing (known limit: its premium is not booked).
-	scl := `{"system":[{"text":"a"},{"cachePoint":{"type":"default"}}],` + msgs + `}`
-	sfw := `{"system":[{"text":"a"},{"cachePoint":{"type":"default","ttl":"1h"}}],` + msgs + `}`
-	if ops := EnvelopeOps([]byte(scl), []byte(sfw), testPrefix, testNS, nil); len(ops) != 0 {
-		t.Errorf("standalone relabel booked %+v", ops)
+}
+
+// TestEnvelopeOpsStandaloneCachePointRelabelBooksHeadTTL is accountant#216: a standalone cachePoint
+// entry is no position, so its own relabel used to book nothing. standaloneCachePointOps now
+// anchors it on the last kept position before it, the same position breakpointsOf itself maps the
+// mark's breakpoint to.
+func TestEnvelopeOpsStandaloneCachePointRelabelBooksHeadTTL(t *testing.T) {
+	msgs := `"messages":[{"role":"user","content":"hi"}]`
+
+	// system: anchored on the kept entry right before the mark.
+	anchor := `{"text":"a"}`
+	scl := `{"system":[` + anchor + `,{"cachePoint":{"type":"default"}}],` + msgs + `}`
+	sfw := `{"system":[` + anchor + `,{"cachePoint":{"type":"default","ttl":"1h"}}],` + msgs + `}`
+	op := one(t, EnvelopeOps([]byte(scl), []byte(sfw), testPrefix, testNS, nil))
+	want := accountant.Operation{
+		Kind:       accountant.KindRewrite,
+		Operator:   testPrefix + OpHeadTTL,
+		At:         accountant.Position{Section: accountant.SectionSystem, Index: 0},
+		SizeBefore: accountant.Size{Bytes: len(anchor)},
+		SizeAfter:  accountant.Size{Bytes: len(anchor)},
+		ChangeID:   ContentChangeID("headttl:cachepoint:system:0:", json.RawMessage(anchor)),
+	}
+	if !reflect.DeepEqual(op, want) {
+		t.Errorf("standalone system relabel:\n got %+v\nwant %+v", op, want)
+	}
+
+	// tools: the same rule, anchored on the kept tool declaration before the mark.
+	tAnchor := `{"name":"a"}`
+	tcl := `{"tools":[` + tAnchor + `,{"cachePoint":{"type":"default"}}],` + msgs + `}`
+	tfw := `{"tools":[` + tAnchor + `,{"cachePoint":{"type":"default","ttl":"1h"}}],` + msgs + `}`
+	op = one(t, EnvelopeOps([]byte(tcl), []byte(tfw), testPrefix, testNS, nil))
+	if op.Operator != testPrefix+OpHeadTTL || op.At.Section != accountant.SectionTools || op.At.Index != 0 {
+		t.Errorf("standalone tools relabel op = %+v", op)
+	}
+	if op.SizeBefore.Bytes != len(tAnchor) || op.SizeAfter.Bytes != len(tAnchor) {
+		t.Errorf("standalone tools relabel sizes = %d -> %d, want equal (%d)", op.SizeBefore.Bytes, op.SizeAfter.Bytes, len(tAnchor))
+	}
+
+	// A mark with nothing before it (the first entry of its section) protects nothing: no op, the
+	// same limit breakpointsOf itself has.
+	fcl := `{"system":[{"cachePoint":{"type":"default"}},{"text":"a"}],` + msgs + `}`
+	ffw := `{"system":[{"cachePoint":{"type":"default","ttl":"1h"}},{"text":"a"}],` + msgs + `}`
+	if ops := EnvelopeOps([]byte(fcl), []byte(ffw), testPrefix, testNS, nil); len(ops) != 0 {
+		t.Errorf("leading standalone mark: want no op, got %+v", ops)
+	}
+
+	// A client already at 1h, or a forwarded body that stays at 5m: no relabel, no op.
+	for _, other := range []struct{ cl, fw string }{
+		{sfw, sfw}, // already 1h on both sides
+		{scl, scl}, // still 5m on both sides
+	} {
+		if ops := EnvelopeOps([]byte(other.cl), []byte(other.fw), testPrefix, testNS, nil); len(ops) != 0 {
+			t.Errorf("no change: want no op, got %+v", ops)
+		}
+	}
+
+	// Section length mismatch (an entry inserted or removed elsewhere): the position of the mark
+	// cannot be trusted, so no op is booked -- the pre-existing limit, for a shape the fix does not
+	// cover yet.
+	gfw := `{"system":[` + anchor + `,{"text":"extra"},{"cachePoint":{"type":"default","ttl":"1h"}}],` + msgs + `}`
+	if ops := EnvelopeOps([]byte(scl), []byte(gfw), testPrefix, testNS, nil); len(ops) != 0 {
+		t.Errorf("section length mismatch: want no op, got %+v", ops)
 	}
 }
