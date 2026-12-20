@@ -238,15 +238,19 @@ func (n naming) systemOps(cl, fw []string) []accountant.Operation {
 // before it, the same rule breakpointsOf uses. A mark with nothing before it (the first entry of
 // its section) protects nothing and reports no op, the same limit breakpointsOf has. The anchor's
 // size before and after is equal (the anchor itself does not change), which keeps the sum check
-// whole; the ChangeID still starts with "headttl:" (design §4.4) and is keyed on the anchor's own
-// bytes and position, so it survives a client that reorders unrelated entries around it.
+// whole; the ChangeID still starts with "headttl:" (design §4.4) and is keyed on the anchor's
+// position and content (without its own marks, as every content-derived ChangeID is) and on the
+// occurrence of this mark among the marks that share the anchor, so it survives a reorder after the
+// anchor and two marks at one anchor still get two ChangeIDs (breakpointsOf itself merges them into
+// one breakpoint, but the engine's unique-change check needs one id per reported operation).
 //
 // Scope: only a section whose entry count (standalone marks included) is the same on both bodies is
-// read, so an insertion or removal elsewhere in the section does not mismatch an entry against the
-// wrong one; such a request falls back to the pre-existing limit.
+// read, and only while every index of the section agrees on which side is a standalone mark, so an
+// insertion, a removal or a mark swapped for content elsewhere in the section does not misalign one
+// entry against the wrong one; such a request falls back to the pre-existing limit.
 func (n naming) standaloneCachePointOps(secCl, secFw sections) []accountant.Operation {
 	var ops []accountant.Operation
-	scan := func(s accountant.Section, cl, fw gjson.Result) {
+	read := func(s accountant.Section, cl, fw gjson.Result) {
 		if !cl.IsArray() || !fw.IsArray() {
 			return
 		}
@@ -255,23 +259,28 @@ func (n naming) standaloneCachePointOps(secCl, secFw sections) []accountant.Oper
 			return
 		}
 		var lastKept string
-		haveLast, k := false, 0
+		haveLast, k, occurrence := false, 0, 0
 		for i := range clArr {
 			c, f := clArr[i], fwArr[i]
-			if isStandaloneCachePoint(c) && isStandaloneCachePoint(f) {
+			cStandalone, fStandalone := isStandaloneCachePoint(c), isStandaloneCachePoint(f)
+			if cStandalone != fStandalone {
+				return // a mark swapped for content, or the reverse: the shape this reporter trusts is gone
+			}
+			if cStandalone {
 				if haveLast && relabelKey(c.Raw, f.Raw) == "cachePoint" {
 					ops = append(ops, n.opID(OpHeadTTL, accountant.Position{Section: s, Index: k - 1},
 						len(lastKept), len(lastKept),
-						ContentChangeID("headttl:cachepoint:"+string(s)+":"+strconv.Itoa(k-1)+":", json.RawMessage(lastKept))))
+						ContentChangeID("headttl:cachepoint:"+string(s)+":"+strconv.Itoa(k-1)+":"+strconv.Itoa(occurrence)+":", json.RawMessage(lastKept))))
 				}
+				occurrence++
 				continue
 			}
-			lastKept, haveLast = c.Raw, true
+			lastKept, haveLast, occurrence = c.Raw, true, 0
 			k++
 		}
 	}
-	scan(accountant.SectionTools, secCl.tools, secFw.tools)
-	scan(accountant.SectionSystem, secCl.system, secFw.system)
+	read(accountant.SectionTools, secCl.tools, secFw.tools)
+	read(accountant.SectionSystem, secCl.system, secFw.system)
 	return ops
 }
 

@@ -435,7 +435,7 @@ func TestEnvelopeOpsStandaloneCachePointRelabelBooksHeadTTL(t *testing.T) {
 		At:         accountant.Position{Section: accountant.SectionSystem, Index: 0},
 		SizeBefore: accountant.Size{Bytes: len(anchor)},
 		SizeAfter:  accountant.Size{Bytes: len(anchor)},
-		ChangeID:   ContentChangeID("headttl:cachepoint:system:0:", json.RawMessage(anchor)),
+		ChangeID:   ContentChangeID("headttl:cachepoint:system:0:0:", json.RawMessage(anchor)),
 	}
 	if !reflect.DeepEqual(op, want) {
 		t.Errorf("standalone system relabel:\n got %+v\nwant %+v", op, want)
@@ -477,5 +477,78 @@ func TestEnvelopeOpsStandaloneCachePointRelabelBooksHeadTTL(t *testing.T) {
 	gfw := `{"system":[` + anchor + `,{"text":"extra"},{"cachePoint":{"type":"default","ttl":"1h"}}],` + msgs + `}`
 	if ops := EnvelopeOps([]byte(scl), []byte(gfw), testPrefix, testNS, nil); len(ops) != 0 {
 		t.Errorf("section length mismatch: want no op, got %+v", ops)
+	}
+
+	// A mark swapped for content at one index, with the section length unchanged: the shape this
+	// reporter trusts is gone, so the whole section reports no standalone op (it still falls back to
+	// whatever systemOps/toolsOps themselves can explain, which is not under test here).
+	hfw := `{"system":[` + anchor + `,{"text":"was a mark"}],` + msgs + `}`
+	if ops := EnvelopeOps([]byte(scl), []byte(hfw), testPrefix, testNS, nil); len(ops) != 0 {
+		t.Errorf("mark swapped for content: want no op, got %+v", ops)
+	}
+}
+
+// TestEnvelopeOpsTwoStandaloneCachePointMarksShareOneAnchor is the finding from the first review
+// round of accountant#216's fix: breakpointsOf merges two marks after one anchor into one
+// breakpoint there, but EnvelopeOps books one operation PER MARK (one for each occasion the host
+// may stop or restart just one of them), so the two must still get two distinct ChangeIDs. Before
+// the occurrence count was added, both got the same one, which fails the engine's unique-change
+// check and withholds the whole request's saving, not just the marks' premium.
+func TestEnvelopeOpsTwoStandaloneCachePointMarksShareOneAnchor(t *testing.T) {
+	msgs := `"messages":[{"role":"user","content":"hi"}]`
+	anchor := `{"text":"a"}`
+	mark := `{"cachePoint":{"type":"default"}}`
+	cl := `{"system":[` + anchor + `,` + mark + `,` + mark + `],` + msgs + `}`
+	fw := `{"system":[` + anchor + `,{"cachePoint":{"type":"default","ttl":"1h"}},{"cachePoint":{"type":"default","ttl":"1h"}}],` + msgs + `}`
+	ops := EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil)
+	if len(ops) != 2 {
+		t.Fatalf("want 2 ops (one per mark), got %d: %+v", len(ops), ops)
+	}
+	if ops[0].ChangeID == ops[1].ChangeID {
+		t.Errorf("both marks got the same ChangeID %q: the engine's unique-change check would withhold the whole request", ops[0].ChangeID)
+	}
+	for i, op := range ops {
+		if op.Operator != testPrefix+OpHeadTTL || op.At.Section != accountant.SectionSystem || op.At.Index != 0 {
+			t.Errorf("op %d = %+v, want headttl at system index 0", i, op)
+		}
+		if op.SizeBefore.Bytes != len(anchor) || op.SizeAfter.Bytes != len(anchor) {
+			t.Errorf("op %d sizes = %d -> %d, want equal (%d)", i, op.SizeBefore.Bytes, op.SizeAfter.Bytes, len(anchor))
+		}
+	}
+	want0 := ContentChangeID("headttl:cachepoint:system:0:0:", json.RawMessage(anchor))
+	want1 := ContentChangeID("headttl:cachepoint:system:0:1:", json.RawMessage(anchor))
+	if ops[0].ChangeID != want0 || ops[1].ChangeID != want1 {
+		t.Errorf("ChangeIDs = %q, %q, want %q, %q", ops[0].ChangeID, ops[1].ChangeID, want0, want1)
+	}
+}
+
+// TestEnvelopeOpsStandaloneCachePointNextToAnchorsOwnRelabel is the case the first review round
+// asked for directly: the anchor itself carries a key-form cachePoint relabel (#215) in the same
+// request as a standalone mark's relabel right after it. The two are reported as two separate
+// operations with distinct ChangeIDs, and the section sum still holds: systemOps books the
+// anchor's own size change, standaloneCachePointOps books a zero-size-delta op at the same index.
+func TestEnvelopeOpsStandaloneCachePointNextToAnchorsOwnRelabel(t *testing.T) {
+	msgs := `"messages":[{"role":"user","content":"hi"}]`
+	anchorCl := `{"text":"a","cachePoint":{"type":"default"}}`
+	anchorFw := `{"text":"a","cachePoint":{"type":"default","ttl":"1h"}}`
+	cl := `{"system":[` + anchorCl + `,{"cachePoint":{"type":"default"}}],` + msgs + `}`
+	fw := `{"system":[` + anchorFw + `,{"cachePoint":{"type":"default","ttl":"1h"}}],` + msgs + `}`
+	ops := EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil)
+	if len(ops) != 2 {
+		t.Fatalf("want 2 ops, got %d: %+v", len(ops), ops)
+	}
+	for _, op := range ops {
+		if op.Operator != testPrefix+OpHeadTTL || op.At.Section != accountant.SectionSystem || op.At.Index != 0 {
+			t.Errorf("op = %+v, want headttl at system index 0", op)
+		}
+	}
+	if ops[0].SizeBefore.Bytes != len(anchorCl) || ops[0].SizeAfter.Bytes != len(anchorFw) {
+		t.Errorf("anchor's own relabel sizes = %d -> %d, want %d -> %d", ops[0].SizeBefore.Bytes, ops[0].SizeAfter.Bytes, len(anchorCl), len(anchorFw))
+	}
+	if ops[1].SizeBefore.Bytes != len(anchorCl) || ops[1].SizeAfter.Bytes != len(anchorCl) {
+		t.Errorf("standalone mark's op sizes = %d -> %d, want equal (%d)", ops[1].SizeBefore.Bytes, ops[1].SizeAfter.Bytes, len(anchorCl))
+	}
+	if ops[0].ChangeID == ops[1].ChangeID {
+		t.Errorf("the anchor's own relabel and the standalone mark's relabel share one ChangeID: %q", ops[0].ChangeID)
 	}
 }
