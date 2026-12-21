@@ -227,14 +227,14 @@ func (n naming) toolsOps(cl, fw []gjson.Result) []accountant.Operation {
 			// carry no "headttl:" ChangeID and the engine would not book its premium.
 			if mid, ok := withoutHeadTTL(cl[j].Raw, fw[i].Raw); ok {
 				if mid != cl[j].Raw {
-					ops = append(ops, n.op(n.ownerOf(k, false, false), at, len(cl[j].Raw), len(mid),
-						TextChangeID("decl-rewritten:", k)))
+					ops = append(ops, fingerprinted(n.op(n.ownerOf(k, false, false), at, len(cl[j].Raw), len(mid),
+						TextChangeID("decl-rewritten:", k)), cl[j].Raw, mid, false))
 				}
 				ops = append(ops, n.relabelOp(OpHeadTTL, at, len(mid), len(fw[i].Raw), mid, "1h", TextChangeID("headttl:", k)))
 				continue
 			}
-			ops = append(ops, n.op(n.ownerOf(k, false, false), at, len(cl[j].Raw), len(fw[i].Raw),
-				TextChangeID("decl-rewritten:", k)))
+			ops = append(ops, fingerprinted(n.op(n.ownerOf(k, false, false), at, len(cl[j].Raw), len(fw[i].Raw),
+				TextChangeID("decl-rewritten:", k)), cl[j].Raw, fw[i].Raw, false))
 		}
 	}
 	return ops
@@ -261,7 +261,7 @@ func (n naming) systemOps(cl, fw []string) []accountant.Operation {
 			// An in-place edit that is no relabel: a declaration filter taking a listing out of the
 			// system section (the Responses wire keeps that listing there). The block index keeps two
 			// blocks with the same text apart, as for the relabel case above.
-			ops = append(ops, n.op(OpToolFilter, pos, len(cl[i]), len(fw[i]), TextChangeID("system-rewritten:"+strconv.Itoa(i)+":", textOf(cl[i]))))
+			ops = append(ops, fingerprinted(n.op(OpToolFilter, pos, len(cl[i]), len(fw[i]), TextChangeID("system-rewritten:"+strconv.Itoa(i)+":", textOf(cl[i]))), cl[i], fw[i], false))
 		}
 	}
 	return ops
@@ -471,7 +471,7 @@ func (n naming) opID(component string, at accountant.Position, before, after int
 //
 // The engine compares BeforeHash and AfterHash against PosHash.Item, which Parse always gives it
 // WITHOUT the item's cache marks (design Q12). relabelOp strips them the same way before it
-// hashes, with withoutCacheMarks, so the two sides agree.
+// hashes, with itemHash, so the two sides agree.
 //
 // The engine's hash-based end rule (markByHash) searches the MESSAGES section only (it is built
 // for a splice, which only ever touches messages); a relabel anchored in tools or system has no
@@ -479,13 +479,42 @@ func (n naming) opID(component string, at accountant.Position, before, after int
 // the next time a splice with hash lists runs, and end a relabel that is still forwarded. So only
 // a relabel anchored AT a message gets BeforeHash/AfterHash/SetsTTL; every other anchor keeps the
 // plain op this package reported before accountant#223, and the size rules alone decide it.
+//
+// This restriction is markByHash's alone: it does not reach fingerprinted below, which the engine's
+// fingerprintApplies searches for section-generically (internal/engine/compute.go), because a real
+// content rewrite gives BeforeHash and AfterHash that differ -- the engine's other, section-generic
+// fingerprint rule -- while a relabel gives equal hashes, which only markByHash's messages-only
+// search ever resolves.
 func (n naming) relabelOp(component string, at accountant.Position, before, after int, raw, ttl, changeID string) accountant.Operation {
 	op := n.opID(component, at, before, after, changeID)
 	if at.Section != accountant.SectionMessages {
 		return op
 	}
-	h := accountant.ItemHash(withoutCacheMarks([]byte(raw), gjson.Parse(raw), true))
+	h := itemHash(raw, true)
 	op.BeforeHash, op.AfterHash = h, h
 	op.SetsTTL = ttl
 	return op
+}
+
+// fingerprinted sets op's BeforeHash and AfterHash from before and after, an item's own bytes
+// before and after an in-place content rewrite (never a relabel, which keeps equal hashes and
+// goes through relabelOp instead). isMessage is the hashed item's own kind, as withoutCacheMarks
+// needs it: false for a tools declaration or a system block, true for a message. Every call in
+// this file today passes false (only toolsOps and systemOps call it); the parameter stays for
+// symmetry with itemHash's other caller, relabelOp, which passes true, and so a message-level
+// in-place rewrite reporter added later needs no change here.
+//
+// Unlike relabelOp's SectionMessages gate (see its comment), this applies in every section: a
+// content rewrite gives hashes that differ, which the engine's fingerprintApplies resolves by
+// searching the rewrite's own section, not messages only.
+func fingerprinted(op accountant.Operation, before, after string, isMessage bool) accountant.Operation {
+	op.BeforeHash, op.AfterHash = itemHash(before, isMessage), itemHash(after, isMessage)
+	return op
+}
+
+// itemHash is the fingerprint hash of one item's own bytes (design Q12), with its own cache marks
+// stripped first, with withoutCacheMarks, so a relabel on top of unchanged content does not move
+// it.
+func itemHash(raw string, isMessage bool) uint64 {
+	return accountant.ItemHash(withoutCacheMarks([]byte(raw), gjson.Parse(raw), isMessage))
 }
