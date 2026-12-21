@@ -60,10 +60,12 @@ type SweepFacts struct {
 }
 
 // ExpandFacts holds cg.expand.* (docs/events/events.md §6.9.1). nil when no expand was possible.
+//
+// cg.expand.reverts (docs/events/events.md §6.9.1) was removed: no host implementation or review
+// thread ever defined what it should count, distinct from Calls, and nothing should guess.
 type ExpandFacts struct {
 	Calls      int            // expand calls
 	Tokens     int            // tokens they restored
-	Reverts    int            //
 	Mismatches *int           // expand calls whose returned bytes do not match the stored original; should be 0
 	ByOrigin   []ExpandOrigin // cg.expand.by_origin
 }
@@ -188,7 +190,6 @@ func (e *Emitter) expandAttrs(x *ExpandFacts) []attribute.KeyValue {
 	attrs := []attribute.KeyValue{
 		attribute.Int("cg.expand.calls", x.Calls),
 		attribute.Int("cg.expand.tokens", x.Tokens),
-		attribute.Int("cg.expand.reverts", x.Reverts),
 	}
 	attrs = appendIntPtr(attrs, "cg.expand.mismatches", x.Mismatches)
 	if len(x.ByOrigin) > 0 {
