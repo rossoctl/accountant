@@ -139,11 +139,43 @@ func TestEnvelopeOpsRewrittenInPlace(t *testing.T) {
 		BeforeHash: itemHash(clDecl, false),
 		AfterHash:  itemHash(fwDecl, false),
 	}
+	if want.BeforeHash == 0 || want.AfterHash == 0 || want.BeforeHash == want.AfterHash {
+		t.Fatalf("test setup gave a degenerate hash pair: before=%d after=%d", want.BeforeHash, want.AfterHash)
+	}
 	if !reflect.DeepEqual(op, want) {
 		t.Errorf("rewrite in place:\n got %+v\nwant %+v", op, want)
 	}
-	if want.BeforeHash == 0 || want.AfterHash == 0 || want.BeforeHash == want.AfterHash {
-		t.Fatalf("test setup gave a degenerate hash pair: before=%d after=%d", want.BeforeHash, want.AfterHash)
+}
+
+// The AfterHash of a tools rewrite in place must be the SAME hash Parse itself would give the
+// forwarded declaration's own position (PosHash.Item, design Q12) -- not just a hash this package
+// computed consistently with itself. A host that fingerprints with a different hash than Parse's own
+// would never see fingerprintApplies resolve anything, since it compares against PosHash.Item exactly.
+func TestEnvelopeOpsRewrittenInPlaceFingerprintMatchesParse(t *testing.T) {
+	clDecl := `{"name":"a","description":"old"}`
+	fwDecl := `{"name":"a","description":"new text"}`
+	cl := `{"tools":[` + clDecl + `],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"tools":[` + fwDecl + `],"messages":[{"role":"user","content":"hi"}]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+
+	clBody, _, err := Parse([]byte(cl))
+	if err != nil {
+		t.Fatalf("Parse(client): %v", err)
+	}
+	fwBody, _, err := Parse([]byte(fw))
+	if err != nil {
+		t.Fatalf("Parse(forwarded): %v", err)
+	}
+	// Tools is the first section Parse/NewBody hashes (Body.Start[0]), so op.At.Index maps straight
+	// in; op.At.Section confirms this test did not drift onto another section.
+	if op.At.Section != accountant.SectionTools {
+		t.Fatalf("op.At.Section = %q, want tools", op.At.Section)
+	}
+	wantBefore := clBody.Pos[clBody.Start[0]+op.At.Index].Item
+	wantAfter := fwBody.Pos[fwBody.Start[0]+op.At.Index].Item
+	if op.BeforeHash != wantBefore || op.AfterHash != wantAfter {
+		t.Errorf("fingerprint = {before:%d after:%d}, want Parse's own PosHash.Item {before:%d after:%d}",
+			op.BeforeHash, op.AfterHash, wantBefore, wantAfter)
 	}
 }
 
@@ -261,12 +293,42 @@ func TestEnvelopeOpsSystemRewrite(t *testing.T) {
 	// declaration rewrite: relabelOp's SectionMessages gate is about the equal-hash relabel rule
 	// only, not about this section.
 	wantBefore, wantAfter := itemHash(clBlk, false), itemHash(fwBlk, false)
+	if wantBefore == 0 || wantAfter == 0 || wantBefore == wantAfter {
+		t.Fatalf("test setup gave a degenerate hash pair: before=%d after=%d", wantBefore, wantAfter)
+	}
 	if op.BeforeHash != wantBefore || op.AfterHash != wantAfter {
 		t.Errorf("system rewrite fingerprint = {before:%d after:%d}, want {before:%d after:%d}",
 			op.BeforeHash, op.AfterHash, wantBefore, wantAfter)
 	}
-	if wantBefore == 0 || wantAfter == 0 || wantBefore == wantAfter {
-		t.Fatalf("test setup gave a degenerate hash pair: before=%d after=%d", wantBefore, wantAfter)
+}
+
+// The system rewrite's AfterHash must be the SAME hash Parse itself gives the forwarded block's own
+// position (PosHash.Item, design Q12): see TestEnvelopeOpsRewrittenInPlaceFingerprintMatchesParse for
+// why this is a separate check from pinning itemHash's own output against itself.
+func TestEnvelopeOpsSystemRewriteFingerprintMatchesParse(t *testing.T) {
+	clBlk := `{"type":"text","text":"sys one"}`
+	fwBlk := `{"type":"text","text":"sys two now"}`
+	cl := `{"system":[` + clBlk + `],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"system":[` + fwBlk + `],"messages":[{"role":"user","content":"hi"}]}`
+	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+
+	clBody, _, err := Parse([]byte(cl))
+	if err != nil {
+		t.Fatalf("Parse(client): %v", err)
+	}
+	fwBody, _, err := Parse([]byte(fw))
+	if err != nil {
+		t.Fatalf("Parse(forwarded): %v", err)
+	}
+	if op.At.Section != accountant.SectionSystem {
+		t.Fatalf("op.At.Section = %q, want system", op.At.Section)
+	}
+	// System is the second section Parse/NewBody hashes (Body.Start[1]).
+	wantBefore := clBody.Pos[clBody.Start[1]+op.At.Index].Item
+	wantAfter := fwBody.Pos[fwBody.Start[1]+op.At.Index].Item
+	if op.BeforeHash != wantBefore || op.AfterHash != wantAfter {
+		t.Errorf("fingerprint = {before:%d after:%d}, want Parse's own PosHash.Item {before:%d after:%d}",
+			op.BeforeHash, op.AfterHash, wantBefore, wantAfter)
 	}
 }
 

@@ -499,7 +499,10 @@ func (n naming) relabelOp(component string, at accountant.Position, before, afte
 // fingerprinted sets op's BeforeHash and AfterHash from before and after, an item's own bytes
 // before and after an in-place content rewrite (never a relabel, which keeps equal hashes and
 // goes through relabelOp instead). isMessage is the hashed item's own kind, as withoutCacheMarks
-// needs it: false for a tools declaration or a system block, true for a message.
+// needs it: false for a tools declaration or a system block, true for a message. Every call in
+// this file today passes false (only toolsOps and systemOps call it); the parameter stays for
+// symmetry with itemHash's other caller, relabelOp, which passes true, and so a message-level
+// in-place rewrite reporter added later needs no change here.
 //
 // Unlike relabelOp's SectionMessages gate (see its comment), this applies in every section: a
 // content rewrite gives hashes that differ, which the engine's fingerprintApplies resolves by
