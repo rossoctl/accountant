@@ -53,8 +53,9 @@ func (r *Request) Compute(usage Usage) Result {
 }
 
 // warnChecks logs each failed check (§6.5) at warning level, once for each request: Compute calls it
-// after the replace succeeded, so a retry does not log twice, and Preview never logs. It is the only
-// output of the package. Detail holds numbers only, so no content is logged.
+// after the replace succeeded, so a retry does not log twice, and Preview never logs. Detail holds
+// numbers only, so no content is logged. The warnings (this and warnMeta) are the only output of
+// the package.
 func (r *Request) warnChecks(res Result) {
 	for _, f := range res.Checks {
 		slog.Warn("accountant check failed", "check", f.Check, "operator", f.Operator,
