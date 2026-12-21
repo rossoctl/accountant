@@ -2142,6 +2142,15 @@ vendor prefix, no Bedrock version, no date) and never a prefix. It lists claude-
 at 200k: the smaller value can only lower a saving. A host that runs the larger window passes it in `Window`. No OpenAI model is
 listed. A model that is not listed has no point, nothing in this section applies, and every figure is as before.
 
+**The warning (accountant#231).** With `Window` and `CompactionPoint` both 0 and the model not listed, `compactionPoint`
+returns 0 and `Result.BaselineCompaction` is nil: the baseline never compacts, so a saving the host reports against it
+grows without a cap on a long session. `Compute` logs one `slog` WARN for this, the same R26 exception as the failed-check
+warning (§6.5): message `accountant requestmeta unset`, with the field, the effect, the model, and the request, session
+and thread IDs. `Preview` never logs, and a retry does not log twice, exactly like the check warning. It changes no
+figure. The live byte-to-token ratio and the thinking-token count (also raised by accountant#231, from
+context-guru#1616's audit) stay documented-only for now: both depend on the host wiring a `Recorder`, not just a
+`RequestMeta` field left at its zero value, so they need their own design before a check can fire.
+
 **The rule.**
 
 1. The baseline size is the client body in tokens (the request's own byte ratio), less the tokens that the spans at or
