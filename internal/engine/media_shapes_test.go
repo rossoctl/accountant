@@ -186,8 +186,8 @@ func TestConservationHoldsWhenMediaOperationIsUnpricedOnHotRequest(t *testing.T)
 	if got := checkNames(res); len(got) != 1 || got[0] != "media_tokens" {
 		t.Fatalf("Checks = %v, want only media_tokens (no conservation)", got)
 	}
-	if warns != 1 { // the media_tokens warning only
-		t.Fatalf("%d warnings, want 1", warns)
+	if warns != 2 { // the media_tokens warning, and the no-default-window warning (no Model is set)
+		t.Fatalf("%d warnings, want 2", warns)
 	}
 }
 

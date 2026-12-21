@@ -203,6 +203,7 @@ func TestAFailedCheckIsLoggedAsAWarning(t *testing.T) {
 	ts := NewTrackers()
 	rs := ex2Requests()
 	rs[0].run(ts)
+	buf.Reset() // rs[0]'s own Compute call warns too (no Model and no default window): not under test here
 	q := rs[1]
 	q.fwd = mk(nil, ex2Sys, with(ex2Msgs, b("f9", 900))) // 100 bytes smaller than the operation reports
 	r := q.begin(ts)
@@ -216,5 +217,43 @@ func TestAFailedCheckIsLoggedAsAWarning(t *testing.T) {
 	}
 	if got := strings.Count(buf.String(), "level=WARN msg=\"accountant check failed\""); got != len(res.Checks) {
 		t.Fatalf("%d warnings for %d failed checks:\n%s", got, len(res.Checks), buf.String())
+	}
+}
+
+// With no Window, no CompactionPoint and a model the library does not list (or none at all), the
+// baseline never compacts (§6.9, R58): Compute warns once for each request, Preview never warns, and
+// a model the library does list gets no warning at all.
+func TestNoDefaultWindowIsLoggedAsAWarning(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	ts := NewTrackers()
+	q := req{at: t0, client: mk(nil, ex2Sys, ex2Msgs), clientBPs: bps5(sys(0), msg(8)), facts: exact5m,
+		usage: Usage{CacheWrite: 30000}}
+	r := q.begin(ts)
+
+	if res := r.Preview(q.usage); res.BaselineCompaction != nil || buf.Len() != 0 {
+		t.Fatalf("Preview: BaselineCompaction=%+v, log %q, want nil and no log", res.BaselineCompaction, buf.String())
+	}
+	res := r.Compute(q.usage)
+	if res.BaselineCompaction != nil {
+		t.Fatalf("BaselineCompaction = %+v, want nil: the scenario is wrong", res.BaselineCompaction)
+	}
+	if got := strings.Count(buf.String(), "level=WARN msg=\"accountant requestmeta unset\""); got != 1 {
+		t.Fatalf("%d warnings, want 1:\n%s", got, buf.String())
+	}
+
+	buf.Reset()
+	ts2 := NewTrackers()
+	q2 := req{at: t0, client: mk(nil, ex2Sys, ex2Msgs), clientBPs: bps5(sys(0), msg(8)), facts: exact5m,
+		usage: Usage{CacheWrite: 30000}, model: "claude-opus-5"}
+	r2 := q2.begin(ts2)
+	if res := r2.Compute(q2.usage); res.BaselineCompaction == nil {
+		t.Fatalf("BaselineCompaction = nil, want a point: claude-opus-5 has a default window")
+	}
+	if got := strings.Count(buf.String(), "level=WARN msg=\"accountant requestmeta unset\""); got != 0 {
+		t.Fatalf("%d warnings for a model with a default window, want 0:\n%s", got, buf.String())
 	}
 }

@@ -46,19 +46,37 @@ func (r *Request) Compute(usage Usage) Result {
 		res, next := r.calc(s, usage)
 		if t.replace(s.Version, next) {
 			r.warnChecks(res)
+			r.warnMeta(res)
 			return res
 		}
 	}
 }
 
 // warnChecks logs each failed check (§6.5) at warning level, once for each request: Compute calls it
-// after the replace succeeded, so a retry does not log twice, and Preview never logs. It is the only
-// output of the package. Detail holds numbers only, so no content is logged.
+// after the replace succeeded, so a retry does not log twice, and Preview never logs. Detail holds
+// numbers only, so no content is logged. The warnings (this and warnMeta) are the only output of
+// the package.
 func (r *Request) warnChecks(res Result) {
 	for _, f := range res.Checks {
 		slog.Warn("accountant check failed", "check", f.Check, "operator", f.Operator,
 			"detail", f.Detail, "request", r.meta.RequestID, "session", r.meta.Session, "thread", r.thread.ID)
 	}
+}
+
+// warnMeta logs one WARN (R26's exception, like warnChecks) when res.BaselineCompaction is nil: the
+// host left RequestMeta.Window and CompactionPoint both at their zero value, and the model has no
+// accountant-known default window (modelwindow.go), so compactionPoint returned 0 (§6.9, R58). The
+// baseline then never compacts for this model, so a saving the host reports against it grows without
+// a cap on a long session: nothing bounds what the client would have paid. Compute calls this after
+// the replace succeeded, exactly where it calls warnChecks, so a retry does not log twice and Preview
+// never logs. It changes no figure.
+func (r *Request) warnMeta(res Result) {
+	if res.BaselineCompaction != nil {
+		return
+	}
+	slog.Warn("accountant requestmeta unset", "field", "Window/CompactionPoint",
+		"effect", "no model default window: the baseline never compacts, so the saving is overstated on long sessions",
+		"model", r.meta.modelID(), "request", r.meta.RequestID, "session", r.meta.Session, "thread", r.thread.ID)
 }
 
 // Preview does the same calculation as Compute and stores nothing (§6.1).

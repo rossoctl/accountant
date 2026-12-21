@@ -1364,7 +1364,8 @@ func (r *Request) Add(op Operation)
 func (r *Request) EndRequest(thread Thread, forwarded Body, breakpoints []Breakpoint, facts EntryFacts)
 
 // 4. After the response. The billed usage is the only input that arrives late.
-//    Compute is deterministic and does no I/O (R26), except a slog warning for each failed check (§6.5). It prices the request, then replaces the
+//    Compute is deterministic and does no I/O (R26), except slog warnings: one for each failed check
+//    (§6.5), and one for a RequestMeta left unset (§6.9). It prices the request, then replaces the
 //    thread's ThreadState with the new one as its last step. If Compute fails or panics, the
 //    ThreadState is unchanged.
 func (r *Request) Compute(usage Usage) Result
@@ -2141,6 +2142,15 @@ vendor prefix, no Bedrock version, no date) and never a prefix. It lists claude-
 1,000,000, and claude-opus-4-5, claude-sonnet-4-5 and claude-haiku-4-5 at 200,000. A model with a 200k window and a larger one behind a flag is listed
 at 200k: the smaller value can only lower a saving. A host that runs the larger window passes it in `Window`. No OpenAI model is
 listed. A model that is not listed has no point, nothing in this section applies, and every figure is as before.
+
+**The warning (accountant#231).** With `Window` and `CompactionPoint` both 0 or negative and the model not listed,
+`compactionPoint` returns 0 and `Result.BaselineCompaction` is nil: the baseline never compacts, so a saving the host
+reports against it grows without a cap on a long session. `Compute` logs one `slog` WARN for this, the same R26 exception as the failed-check
+warning (§6.5): message `accountant requestmeta unset`, with the field, the effect, the model, and the request, session
+and thread IDs. `Preview` never logs, and a retry does not log twice, exactly like the check warning. It changes no
+figure. The live byte-to-token ratio and the thinking-token count (also raised by accountant#231, from
+context-guru#1616's audit) stay documented-only for now: both depend on the host wiring a `Recorder`, not just a
+`RequestMeta` field left at its zero value, so they need their own design before a check can fire.
 
 **The rule.**
 

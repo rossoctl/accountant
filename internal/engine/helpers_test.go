@@ -75,10 +75,12 @@ type req struct {
 	thread    Thread // zero value = the main thread
 	window    int    // RequestMeta.Window
 	point     int    // RequestMeta.CompactionPoint
+	model     string // RequestMeta.Model
 }
 
 func (q req) begin(ts *Trackers) *Request {
-	r := ts.BeginRequest(RequestMeta{RequestID: "r", Session: "s1", At: q.at, Window: q.window, CompactionPoint: q.point}, q.client, q.clientBPs)
+	r := ts.BeginRequest(RequestMeta{RequestID: "r", Session: "s1", At: q.at, Window: q.window,
+		CompactionPoint: q.point, Model: q.model}, q.client, q.clientBPs)
 	for _, op := range q.ops {
 		r.Add(op)
 	}
