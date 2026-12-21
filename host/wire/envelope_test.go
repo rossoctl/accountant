@@ -135,8 +135,7 @@ func TestEnvelopeOpsRewrittenInPlace(t *testing.T) {
 		SizeAfter:  accountant.Size{Bytes: rawLen(t, fw, "tools.0")},
 		ChangeID:   testNS + OpToolSchema + ":" + TextChangeID("decl-rewritten:", "a"),
 		// A tools rewrite in place IS fingerprinted (unlike a relabel, see relabelOp's comment):
-		// the engine's fingerprintApplies searches the rewrite's own section, not messages only
-		// (accountant#231).
+		// the engine's fingerprintApplies searches the rewrite's own section, not messages only.
 		BeforeHash: itemHash(clDecl, false),
 		AfterHash:  itemHash(fwDecl, false),
 	}
@@ -192,7 +191,7 @@ func TestEnvelopeOpsHeadTTLRelabelMidRewrite(t *testing.T) {
 		t.Errorf("rewrite ChangeID = %q", rewrite.ChangeID)
 	}
 	// The rewrite half (everything but the relabel) IS fingerprinted: it is a content change, not a
-	// relabel, so relabelOp's SectionMessages gate does not apply to it (accountant#231).
+	// relabel, so relabelOp's SectionMessages gate does not apply to it.
 	wantBefore, wantAfter := itemHash(clDecl, false), itemHash(mid, false)
 	if rewrite.BeforeHash != wantBefore || rewrite.AfterHash != wantAfter {
 		t.Errorf("rewrite fingerprint = {before:%d after:%d}, want {before:%d after:%d}",
@@ -260,7 +259,7 @@ func TestEnvelopeOpsSystemRewrite(t *testing.T) {
 	}
 	// A system block rewritten in place (not a relabel) IS fingerprinted, the same as a tools
 	// declaration rewrite: relabelOp's SectionMessages gate is about the equal-hash relabel rule
-	// only, not about this section (accountant#231).
+	// only, not about this section.
 	wantBefore, wantAfter := itemHash(clBlk, false), itemHash(fwBlk, false)
 	if op.BeforeHash != wantBefore || op.AfterHash != wantAfter {
 		t.Errorf("system rewrite fingerprint = {before:%d after:%d}, want {before:%d after:%d}",
