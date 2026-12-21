@@ -122,8 +122,10 @@ func TestEnvelopeOpsRepeatedNameRemovalIsUnplaceable(t *testing.T) {
 }
 
 func TestEnvelopeOpsRewrittenInPlace(t *testing.T) {
-	cl := `{"tools":[{"name":"a","description":"old"}],"messages":[{"role":"user","content":"hi"}]}`
-	fw := `{"tools":[{"name":"a","description":"new text"}],"messages":[{"role":"user","content":"hi"}]}`
+	clDecl := `{"name":"a","description":"old"}`
+	fwDecl := `{"name":"a","description":"new text"}`
+	cl := `{"tools":[` + clDecl + `],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"tools":[` + fwDecl + `],"messages":[{"role":"user","content":"hi"}]}`
 	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
 	want := accountant.Operation{
 		Kind:       accountant.KindRewrite,
@@ -132,9 +134,17 @@ func TestEnvelopeOpsRewrittenInPlace(t *testing.T) {
 		SizeBefore: accountant.Size{Bytes: rawLen(t, cl, "tools.0")},
 		SizeAfter:  accountant.Size{Bytes: rawLen(t, fw, "tools.0")},
 		ChangeID:   testNS + OpToolSchema + ":" + TextChangeID("decl-rewritten:", "a"),
+		// A tools rewrite in place IS fingerprinted (unlike a relabel, see relabelOp's comment):
+		// the engine's fingerprintApplies searches the rewrite's own section, not messages only
+		// (accountant#231).
+		BeforeHash: itemHash(clDecl, false),
+		AfterHash:  itemHash(fwDecl, false),
 	}
 	if !reflect.DeepEqual(op, want) {
 		t.Errorf("rewrite in place:\n got %+v\nwant %+v", op, want)
+	}
+	if want.BeforeHash == 0 || want.AfterHash == 0 || want.BeforeHash == want.AfterHash {
+		t.Fatalf("test setup gave a degenerate hash pair: before=%d after=%d", want.BeforeHash, want.AfterHash)
 	}
 }
 
@@ -180,6 +190,13 @@ func TestEnvelopeOpsHeadTTLRelabelMidRewrite(t *testing.T) {
 	}
 	if rewrite.ChangeID != testNS+OpToolSchema+":"+TextChangeID("decl-rewritten:", "t") {
 		t.Errorf("rewrite ChangeID = %q", rewrite.ChangeID)
+	}
+	// The rewrite half (everything but the relabel) IS fingerprinted: it is a content change, not a
+	// relabel, so relabelOp's SectionMessages gate does not apply to it (accountant#231).
+	wantBefore, wantAfter := itemHash(clDecl, false), itemHash(mid, false)
+	if rewrite.BeforeHash != wantBefore || rewrite.AfterHash != wantAfter {
+		t.Errorf("rewrite fingerprint = {before:%d after:%d}, want {before:%d after:%d}",
+			rewrite.BeforeHash, rewrite.AfterHash, wantBefore, wantAfter)
 	}
 	if head.Operator != testPrefix+OpHeadTTL || head.SizeBefore.Bytes != len(mid) || head.SizeAfter.Bytes != len(fwDecl) {
 		t.Errorf("head op = %+v, want %s %d->%d", head, testPrefix+OpHeadTTL, len(mid), len(fwDecl))
@@ -230,14 +247,27 @@ func TestEnvelopeOpsSystemRelabelTwoBlocksSameTextGetTwoChangeIDs(t *testing.T) 
 }
 
 func TestEnvelopeOpsSystemRewrite(t *testing.T) {
-	cl := `{"system":[{"type":"text","text":"sys one"}],"messages":[{"role":"user","content":"hi"}]}`
-	fw := `{"system":[{"type":"text","text":"sys two now"}],"messages":[{"role":"user","content":"hi"}]}`
+	clBlk := `{"type":"text","text":"sys one"}`
+	fwBlk := `{"type":"text","text":"sys two now"}`
+	cl := `{"system":[` + clBlk + `],"messages":[{"role":"user","content":"hi"}]}`
+	fw := `{"system":[` + fwBlk + `],"messages":[{"role":"user","content":"hi"}]}`
 	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
 	if op.Operator != testPrefix+OpToolFilter || op.At.Section != accountant.SectionSystem {
 		t.Errorf("system rewrite op = %+v", op)
 	}
 	if op.ChangeID != testNS+OpToolFilter+":"+TextChangeID("system-rewritten:0:", "sys one") {
 		t.Errorf("system rewrite ChangeID = %q", op.ChangeID)
+	}
+	// A system block rewritten in place (not a relabel) IS fingerprinted, the same as a tools
+	// declaration rewrite: relabelOp's SectionMessages gate is about the equal-hash relabel rule
+	// only, not about this section (accountant#231).
+	wantBefore, wantAfter := itemHash(clBlk, false), itemHash(fwBlk, false)
+	if op.BeforeHash != wantBefore || op.AfterHash != wantAfter {
+		t.Errorf("system rewrite fingerprint = {before:%d after:%d}, want {before:%d after:%d}",
+			op.BeforeHash, op.AfterHash, wantBefore, wantAfter)
+	}
+	if wantBefore == 0 || wantAfter == 0 || wantBefore == wantAfter {
+		t.Fatalf("test setup gave a degenerate hash pair: before=%d after=%d", wantBefore, wantAfter)
 	}
 }
 
