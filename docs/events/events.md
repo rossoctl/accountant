@@ -720,9 +720,6 @@ Component groups:
 | `cg.sweep.warm_gate` | enum? | The gate that decided a warm rewrite. |
 | `cg.sweep.warm_rewrite_tokens` | int? | |
 | `cg.expand.calls`, `.tokens` | int | Expand calls, and the tokens they restored. |
-<!-- cg.expand.reverts removed: no host implementation, or review thread, ever defined what this
-     should count, distinct from cg.expand.calls. Re-add only with a real definition and a host
-     that can measure it. -->
 | `cg.expand.mismatches` | int? | Expand calls whose returned bytes do not match the stored original: the hash of what `expand` returned differs from the hash of the original. Should be 0. Absent until the host's `expand` checks the hash. No other field can give it. |
 | `cg.expand.by_origin` | list | `{origin, calls, tokens, first}`: `origin` (enum) is the operator that made the marker, from the operator allowlist; `first` is a first expand of that marker. |
 | `cg.defer.list_tokens` | int | Tokens of the list of deferred tools. |
@@ -736,6 +733,10 @@ Component groups:
 | `cg.summary.reserve_written`, `.reserve_used` | int? | Tokens of the summary reserve. |
 | `cg.summary.reserve_age_s` | int? | |
 | `cg.summary.refresh` | enum? | `paid` \| `not_worth_it` \| `other`. |
+
+Note: `cg.expand.reverts` was removed. No host implementation, or review thread, ever defined what
+it should count, distinct from `cg.expand.calls`. Re-add it only with a real definition and a host
+that can measure it.
 
 ### 6.9.2 Context-guru components (request)
 
