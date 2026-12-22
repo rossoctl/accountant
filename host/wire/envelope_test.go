@@ -185,6 +185,7 @@ func TestEnvelopeOpsHeadTTLRelabelAlone(t *testing.T) {
 	cl := `{"tools":[` + clDecl + `],"messages":[{"role":"user","content":"hi"}]}`
 	fw := `{"tools":[` + fwDecl + `],"messages":[{"role":"user","content":"hi"}]}`
 	op := one(t, EnvelopeOps([]byte(cl), []byte(fw), testPrefix, testNS, nil))
+	h := itemHash(clDecl, false)
 	want := accountant.Operation{
 		Kind:       accountant.KindRewrite,
 		Operator:   testPrefix + OpHeadTTL,
@@ -192,8 +193,11 @@ func TestEnvelopeOpsHeadTTLRelabelAlone(t *testing.T) {
 		SizeBefore: accountant.Size{Bytes: len(clDecl)},
 		SizeAfter:  accountant.Size{Bytes: len(fwDecl)},
 		ChangeID:   TextChangeID("headttl:", "t"), // no host namespace; design §4.4 keys on "headttl:"
-		// No fingerprint: the engine's hash-based end rule only searches the messages section, so a
-		// tools relabel must keep deciding by size (accountant#228 review round 1).
+		// A relabel keeps equal BeforeHash/AfterHash; the engine's position rule, not its hash-based
+		// end rule, decides a tools/system one (markByHash is messages-only, accountant#233).
+		BeforeHash: h,
+		AfterHash:  h,
+		SetsTTL:    "1h",
 	}
 	if !reflect.DeepEqual(op, want) {
 		t.Errorf("head-TTL relabel alone:\n got %+v\nwant %+v", op, want)
@@ -235,9 +239,12 @@ func TestEnvelopeOpsHeadTTLRelabelMidRewrite(t *testing.T) {
 	if head.ChangeID != TextChangeID("headttl:", "t") {
 		t.Errorf("head ChangeID = %q, want the bare headttl: form", head.ChangeID)
 	}
-	// No fingerprint: a tools relabel keeps deciding by size (accountant#228 review round 1).
-	if head.BeforeHash != 0 || head.AfterHash != 0 || head.SetsTTL != "" {
-		t.Errorf("head fingerprint = {before:%d after:%d ttl:%q}, want none", head.BeforeHash, head.AfterHash, head.SetsTTL)
+	// A relabel keeps equal BeforeHash/AfterHash; the engine's position rule, not its hash-based end
+	// rule, decides a tools/system one (markByHash is messages-only, accountant#233).
+	wantHeadHash := itemHash(mid, false)
+	if head.BeforeHash != wantHeadHash || head.AfterHash != wantHeadHash || head.SetsTTL != "1h" {
+		t.Errorf("head fingerprint = {before:%d after:%d ttl:%q}, want {before:%d after:%d ttl:\"1h\"}",
+			head.BeforeHash, head.AfterHash, head.SetsTTL, wantHeadHash, wantHeadHash)
 	}
 }
 
@@ -253,9 +260,12 @@ func TestEnvelopeOpsSystemRelabel(t *testing.T) {
 	if op.ChangeID != TextChangeID("headttl:0:", textOf(clBlk)) {
 		t.Errorf("system relabel ChangeID = %q", op.ChangeID)
 	}
-	// No fingerprint: a system relabel keeps deciding by size (accountant#228 review round 1).
-	if op.BeforeHash != 0 || op.AfterHash != 0 || op.SetsTTL != "" {
-		t.Errorf("system relabel fingerprint = {before:%d after:%d ttl:%q}, want none", op.BeforeHash, op.AfterHash, op.SetsTTL)
+	// A relabel keeps equal BeforeHash/AfterHash; the engine's position rule, not its hash-based end
+	// rule, decides a tools/system one (markByHash is messages-only, accountant#233).
+	wantHash := itemHash(clBlk, false)
+	if op.BeforeHash != wantHash || op.AfterHash != wantHash || op.SetsTTL != "1h" {
+		t.Errorf("system relabel fingerprint = {before:%d after:%d ttl:%q}, want {before:%d after:%d ttl:\"1h\"}",
+			op.BeforeHash, op.AfterHash, op.SetsTTL, wantHash, wantHash)
 	}
 }
 
@@ -454,6 +464,13 @@ func TestEnvelopeOpsRootTTLRelabelAnchorsOnToolsWithNoSystemOrMessages(t *testin
 	if op.At != (accountant.Position{Section: accountant.SectionTools, Index: 0}) {
 		t.Errorf("root TTL relabel, tools anchor: At = %+v, want tools index 0", op.At)
 	}
+	// The fingerprint and SetsTTL do not depend on the anchor's section (accountant#233): only the
+	// engine's hash-based end rule is messages-only, the position rule decides a tools/system anchor.
+	wantHash := itemHash(toolBlk, false)
+	if op.BeforeHash != wantHash || op.AfterHash != wantHash || op.SetsTTL != "1h" {
+		t.Errorf("root TTL relabel, tools anchor: fingerprint = {before:%d after:%d ttl:%q}, want {before:%d after:%d ttl:\"1h\"}",
+			op.BeforeHash, op.AfterHash, op.SetsTTL, wantHash, wantHash)
+	}
 }
 
 func TestEnvelopeOpsRootTTLRelabelAnchorsOnMessagesWithNoSystemOrTools(t *testing.T) {
@@ -617,6 +634,7 @@ func TestEnvelopeOpsStandaloneCachePointRelabelBooksHeadTTL(t *testing.T) {
 	scl := `{"system":[` + anchor + `,{"cachePoint":{"type":"default"}}],` + msgs + `}`
 	sfw := `{"system":[` + anchor + `,{"cachePoint":{"type":"default","ttl":"1h"}}],` + msgs + `}`
 	op := one(t, EnvelopeOps([]byte(scl), []byte(sfw), testPrefix, testNS, nil))
+	anchorHash := itemHash(anchor, false)
 	want := accountant.Operation{
 		Kind:       accountant.KindRewrite,
 		Operator:   testPrefix + OpHeadTTL,
@@ -624,8 +642,11 @@ func TestEnvelopeOpsStandaloneCachePointRelabelBooksHeadTTL(t *testing.T) {
 		SizeBefore: accountant.Size{Bytes: len(anchor)},
 		SizeAfter:  accountant.Size{Bytes: len(anchor)},
 		ChangeID:   ContentChangeID("headttl:cachepoint:system:0:0:", json.RawMessage(anchor)),
-		// No fingerprint: a standalone cachePoint relabel keeps deciding by size, the same as a
-		// tools or system relabel (accountant#228 review round 1).
+		// A relabel keeps equal BeforeHash/AfterHash; the engine's position rule, not its hash-based
+		// end rule, decides a standalone cachePoint one (markByHash is messages-only, accountant#233).
+		BeforeHash: anchorHash,
+		AfterHash:  anchorHash,
+		SetsTTL:    "1h",
 	}
 	if !reflect.DeepEqual(op, want) {
 		t.Errorf("standalone system relabel:\n got %+v\nwant %+v", op, want)

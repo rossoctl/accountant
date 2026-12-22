@@ -783,8 +783,15 @@ func (c *calcState) mayBeConsumedByLists(k int, it *item, sp span) bool {
 // otherwise. It needs a splice list in the request (a host that sends none keeps the position rule), item hashes
 // in the forwarded body, and exactly one such item: no copy of the hash, and the item not read by a splice.
 // known is false when it cannot tell. (spliceLists is set only when both bodies have item hashes.)
+//
+// This rule exists for a splice, which only ever touches messages: it reasons about an item moving or
+// disappearing under an insertion or removal, with messageItems and itemGone searching the messages
+// section only. A relabel anchored in tools or system never meets a splice (accountant#233), so this
+// rule has nothing to add there; known stays false and the position rule below (compute.go) decides it
+// instead, the same way it already decides a messages relabel when the host sends no splice lists.
 func (c *calcState) markByHash(k int, it *item) (applied, known bool) {
-	if it.noLists || !c.spliceLists || !c.fwdItems || it.op.BeforeHash == 0 || it.op.BeforeHash != it.op.AfterHash {
+	if it.spans[0].from.Section != SectionMessages ||
+		it.noLists || !c.spliceLists || !c.fwdItems || it.op.BeforeHash == 0 || it.op.BeforeHash != it.op.AfterHash {
 		return false, false
 	}
 	hs := c.chainFrom(it.op.BeforeHash)
