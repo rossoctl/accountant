@@ -68,11 +68,13 @@ func BilledTTL(tiers *TierStore, key string, f accountant.EntryFacts, cacheWrite
 	}
 	if f.TTL <= BaseTTL {
 		// The ask was already at or below the 5-minute tier, so there is no 1-hour TTL to lower: lower
-		// stays false, as it always has here. But a write here can only bill 5m (a gateway never bills
-		// above what was asked), and that still has to reach tiers: without this, a later 1h-ask
-		// read-only turn on the same thread keeps reading a stale 1h from an earlier write (accountant#234).
+		// stays false, as it always has here. But the entry TTL is 5m even for a mixed write (a 1h
+		// head, a 5m tail: providerfacts.For gives TTL 1h only when every breakpoint asks it), so a
+		// write here can still bill its HEAD at 1h, and that still has to reach tiers: without this,
+		// a later 1h-ask read-only turn on the same thread keeps reading a stale tier from an earlier
+		// write (accountant#234). cacheWrite1h > 0 is HeadLifetimeOneHour's own write-side test.
 		if cacheWrite > 0 {
-			tiers.Set(key, false, at)
+			tiers.Set(key, cacheWrite1h > 0, at)
 		}
 		return false
 	}

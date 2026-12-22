@@ -281,6 +281,32 @@ func TestLowerTTLLearnsA5MinuteWriteBelowAnAlreadyLowTTL(t *testing.T) {
 	}
 }
 
+// accountant#234 (round-1 review): a write whose entry TTL is 5m can still bill its HEAD at 1h --
+// providerfacts.For gives TTL 1h only when every breakpoint of the write asks for it, so a mixed
+// write (a 1h head, a 5m tail) has a 5m entry TTL but a 1h head. The tier store must remember 1h
+// for it, the same as HeadLifetimeOneHour does, not a hardcoded 5m.
+func TestLowerTTLLearnsTheHeadTierOfAMixedWriteBelowAnAlreadyLowTTL(t *testing.T) {
+	r := tracking()
+	req := recOneRequest(r, 1, ThreadOf("main", "", false))
+	key := PingKey("s", "main")
+	asked1h := accountant.EntryFacts{TTL: time.Hour, Lifetime: accountant.LifetimeExact}
+	// A mixed write: the entry TTL is 5m (not every breakpoint asked 1h), but the gateway billed
+	// the head at 1h (cacheWrite1h > 0).
+	mixed5mEntry := accountant.EntryFacts{TTL: BaseTTL, Lifetime: accountant.LifetimeExact}
+
+	if got := r.LowerTTL(req, key, mixed5mEntry, 300, 200); got.TTL != BaseTTL {
+		t.Fatalf("mixed write: TTL = %v, want %v (the ask was already 5m)", got.TTL, BaseTTL)
+	}
+	if oneHour, ok := r.Tiers.Get(key); !ok || !oneHour {
+		t.Fatalf("after the mixed write, tier store holds oneHour=%v ok=%v, want (true, true): the head billed 1h", oneHour, ok)
+	}
+	// A later 1h-ask, read-only turn on the same thread must keep the asked tier: the last write's
+	// head is still alive at 1h.
+	if got := r.LowerTTL(req, key, asked1h, 0, 0); got.TTL != time.Hour {
+		t.Fatalf("1h-ask read-only turn: TTL = %v, want 1h (the remembered head tier)", got.TTL)
+	}
+}
+
 // A downgraded request must also lower its own sibling entry, so a later sibling does not credit an
 // hour the entry never got.
 func TestLowerTTLLowersTheSiblingEntry(t *testing.T) {
