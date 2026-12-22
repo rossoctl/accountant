@@ -297,6 +297,13 @@ type PriceOut struct {
 	Result   accountant.Result
 	Priced   bool // Result is set
 	NoResult string
+	// SharedWarmOverruled is true when the request's own usage disproved a SharedWarm credit End
+	// gave it (overruleSibling): the request wrote part of the prefix a sibling claimed to have kept
+	// warm for it, so Price cleared the credit before Compute priced the request. A host that
+	// captured EndRecord.Facts at End time -- for example to report cache.shared_warm.* in an event
+	// -- must clear SharedWarm in its own copy when this is true, because Compute did not price that
+	// credit (accountant#235).
+	SharedWarmOverruled bool
 }
 
 // Price prices one finished request, or says why it books no figure. It gates on the structural
@@ -317,7 +324,7 @@ func (s *Recorder) Price(req *accountant.Request, in PriceIn) PriceOut {
 		return out
 	}
 	if tracked {
-		s.overruleSibling(req, open.(openRequest), in.Usage)
+		out.SharedWarmOverruled = s.overruleSibling(req, open.(openRequest), in.Usage)
 	}
 	if in.BeforeCompute != nil {
 		in.BeforeCompute()

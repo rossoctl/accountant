@@ -529,7 +529,10 @@ opt-in:
   body, thread, breakpoints, facts and sibling ref until `Price` or `Drop`. `Drop`, and `Price` with a
   rejected status, call `Siblings.Forget` for the request, so a failed request leaves no sibling entry.
   `Price` runs the overrule before `BeforeCompute`: when the usage shows that the request wrote the
-  shared prefix itself, it clears `SharedWarm` and calls `EndRequest` again.
+  shared prefix itself, it clears `SharedWarm` and calls `EndRequest` again, and reports this on
+  `PriceOut.SharedWarmOverruled`. A host that captured `EndRecord.Facts.SharedWarm` at `End` time (for
+  example to report `cache.shared_warm.*` in an event) must clear it in its own copy when
+  `SharedWarmOverruled` is true -- `Compute` did not price that credit (accountant#235).
 - **`RatioFor(req, usage)` and `RatioTextFor(req, usage, status, rounds)`** give the live request ratio
   before `Compute`. They need `TrackRequests`; without it they return nil and 0, 0.
 - **`LowerTTL(req, key, facts, cacheWrite, cacheWrite1h)` and `BilledTTL(tiers, key, facts, cacheWrite,

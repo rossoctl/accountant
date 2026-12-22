@@ -103,9 +103,9 @@ func TestPriceWithARejectedStatusForgetsTheSiblingEntry(t *testing.T) {
 	}
 }
 
-// overruleResult prices a request with a sibling credit, with the usage u, and returns its result.
-// withSibling false builds the ground truth: the same request with no sibling at all.
-func overruleResult(t *testing.T, track, withSibling bool, u Usage) accountant.Result {
+// overruleResult prices a request with a sibling credit, with the usage u, and returns what Price
+// decided. withSibling false builds the ground truth: the same request with no sibling at all.
+func overruleResult(t *testing.T, track, withSibling bool, u Usage) PriceOut {
 	t.Helper()
 	meta := func(id string, at time.Time) accountant.RequestMeta {
 		return accountant.RequestMeta{RequestID: id, Session: "s", At: at, Billing: accountant.Billing{Mode: accountant.BillingAPI}}
@@ -135,31 +135,43 @@ func overruleResult(t *testing.T, track, withSibling bool, u Usage) accountant.R
 	if !out.Priced {
 		t.Fatalf("not priced: %q", out.NoResult)
 	}
-	return out.Result
+	return out
 }
 
 func TestPriceLetsTheUsageOverruleASiblingCredit(t *testing.T) {
 	// The request read little and wrote much: the sibling's write was not readable to it.
 	wrote := Usage{FreshInput: 10, CacheRead: 100, CacheWrite: 10400}
 	truth := overruleResult(t, true, false, wrote)
-	if len(truth.CacheEffects) == 0 {
+	if len(truth.Result.CacheEffects) == 0 {
 		t.Fatal("setup: the ground truth must have a cache effect")
 	}
-	if got := overruleResult(t, true, true, wrote); !reflect.DeepEqual(got.CacheEffects, truth.CacheEffects) {
-		t.Fatalf("overruled: %+v, want the no-sibling effects %+v", got.CacheEffects, truth.CacheEffects)
+	if got := overruleResult(t, true, true, wrote); !reflect.DeepEqual(got.Result.CacheEffects, truth.Result.CacheEffects) {
+		t.Fatalf("overruled: %+v, want the no-sibling effects %+v", got.Result.CacheEffects, truth.Result.CacheEffects)
+	} else if !got.SharedWarmOverruled {
+		t.Error("overruled: PriceOut.SharedWarmOverruled must be true")
 	}
-	if got := overruleResult(t, false, true, wrote); reflect.DeepEqual(got.CacheEffects, truth.CacheEffects) {
+	if got := overruleResult(t, false, true, wrote); reflect.DeepEqual(got.Result.CacheEffects, truth.Result.CacheEffects) {
 		t.Fatal("setup: without TrackRequests the credit must stay, so this case must differ from the ground truth")
+	} else if got.SharedWarmOverruled {
+		t.Error("without TrackRequests, overruleSibling never runs: SharedWarmOverruled must be false")
 	}
 	// The request read the whole shared prefix: the sibling counts, the credit stays.
 	read := Usage{FreshInput: 10, CacheRead: 10400, CacheWrite: 100}
-	if got, want := overruleResult(t, true, true, read), overruleResult(t, false, true, read); !reflect.DeepEqual(got.CacheEffects, want.CacheEffects) {
-		t.Fatalf("a full read must keep the credit: %+v, want %+v", got.CacheEffects, want.CacheEffects)
+	got, want := overruleResult(t, true, true, read), overruleResult(t, false, true, read)
+	if !reflect.DeepEqual(got.Result.CacheEffects, want.Result.CacheEffects) {
+		t.Fatalf("a full read must keep the credit: %+v, want %+v", got.Result.CacheEffects, want.Result.CacheEffects)
+	}
+	if got.SharedWarmOverruled {
+		t.Error("a full read must not overrule the credit: SharedWarmOverruled must be false")
 	}
 	// A request that wrote nothing is never overruled.
 	none := Usage{FreshInput: 10, CacheRead: 100}
-	if got, want := overruleResult(t, true, true, none), overruleResult(t, false, true, none); !reflect.DeepEqual(got.CacheEffects, want.CacheEffects) {
-		t.Fatalf("no write: %+v, want %+v", got.CacheEffects, want.CacheEffects)
+	got, want = overruleResult(t, true, true, none), overruleResult(t, false, true, none)
+	if !reflect.DeepEqual(got.Result.CacheEffects, want.Result.CacheEffects) {
+		t.Fatalf("no write: %+v, want %+v", got.Result.CacheEffects, want.Result.CacheEffects)
+	}
+	if got.SharedWarmOverruled {
+		t.Error("no write: SharedWarmOverruled must be false")
 	}
 }
 
