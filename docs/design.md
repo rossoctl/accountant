@@ -2531,18 +2531,22 @@ Where a question has test cases, a host that compares them with its own code mar
       such a hash is not placed by its hash.
     - **A splice that ended is not counted** when the reported changes are placed in client space, so a change that the
       host adds in the request where it stops a splice is placed as the host ran it.
-    - **A relabel is placed by the hash of its item.** A change of the cache mark only (`BeforeHash` equals `AfterHash`,
-      `SetsTTL` set) is placed with no position. It needs a splice list in the request, and item hashes in the client
-      body and in the forwarded body. The item is the one forwarded message with the hash before the change, or a hash
-      that a later change gave it. The change applies while the forwarded mark at that item has the TTL it sets, and
-      it ended otherwise. When no forwarded message has the hash, the change ended only if the item is certainly gone:
-      no client message has the hash, and every applied splice that removes items has its `RemovedHashes` with none
-      of the item's hashes. With 2 or more forwarded messages with the hash, there is no verdict. A hash that is also in
-      the client's messages is no verdict either, except for the item of the change itself (the client message at its
-      mapped position): a relabel on an inserted copy of a client message gets no verdict. This rule runs before the
-      position rule of the TTL rule and its exceptions (a change in a removed range, a change at the slot of an
-      insertion), and a verdict ends the check of that change. Without a list in the request, or without item hashes, the
-      TTL rule of step 1b decides as before.
+    - **A relabel anchored in messages is placed by the hash of its item (accountant#233: every other section's
+      relabel keeps the position rule below instead).** A change of the cache mark only (`BeforeHash` equals
+      `AfterHash`, `SetsTTL` set), anchored at a message, is placed with no position. It needs a splice list in the
+      request, and item hashes in the client body and in the forwarded body. The item is the one forwarded message
+      with the hash before the change, or a hash that a later change gave it. The change applies while the forwarded
+      mark at that item has the TTL it sets, and it ended otherwise. When no forwarded message has the hash, the
+      change ended only if the item is certainly gone: no client message has the hash, and every applied splice that
+      removes items has its `RemovedHashes` with none of the item's hashes. With 2 or more forwarded messages with
+      the hash, there is no verdict. A hash that is also in the client's messages is no verdict either, except for
+      the item of the change itself (the client message at its mapped position): a relabel on an inserted copy of a
+      client message gets no verdict. This rule runs before the position rule of the TTL rule and its exceptions (a
+      change in a removed range, a change at the slot of an insertion), and a verdict ends the check of that change.
+      Without a list in the request, or without item hashes, the TTL rule of step 1b decides as before. A relabel
+      anchored in tools or system never meets a splice (a splice only ever touches messages), so this hash rule has
+      nothing to add there: it always defers, and the position rule of step 1b decides it, the same way it already
+      decides a messages relabel when the host sends no splice list.
     - **Who read whom (replaces the size guess `sawOriginal`).** A splice read the client's own items when each hash in
       its `RemovedHashes` and each size in its `RemovedSizes` is the client's, and both lists are there. It read the output of another
       operator otherwise. The size guess compared only the total.
