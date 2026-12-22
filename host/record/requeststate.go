@@ -158,16 +158,21 @@ func (s *Recorder) RatioTextFor(req *accountant.Request, u Usage, status, rounds
 // library gets the request again, with the same thread, body, breakpoints and facts. It runs before
 // the host's BeforeCompute, which lowers the TTL on the record. EndRequest takes a new copy of the
 // thread's state, which is the state at this call, and the replace is guarded by its version as before.
-func (s *Recorder) overruleSibling(req *accountant.Request, o openRequest, u Usage) {
+// fired is true when the credit was cleared this way: Price passes it on as PriceOut.SharedWarmOverruled,
+// because the open state this clears is the only place SharedWarm's correction is visible -- a host
+// that captured EndRecord.Facts at End time has no other way to learn its own copy is now stale
+// (accountant#235).
+func (s *Recorder) overruleSibling(req *accountant.Request, o openRequest, u Usage) (fired bool) {
 	if o.facts.SharedWarm == nil || u.CacheWrite <= 0 {
-		return
+		return false
 	}
 	shared, ok := sharedTokens(o, u)
 	if !ok || u.CacheRead >= shared-shared/sharedWriteMargin {
-		return
+		return false
 	}
 	o.facts.SharedWarm = nil
 	req.EndRequest(o.thread, o.forwarded, o.bps, o.facts)
+	return true
 }
 
 // sharedTokens is the size, in billed tokens, of the prefix the sibling credit covers. ok is false
