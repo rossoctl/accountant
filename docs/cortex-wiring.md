@@ -934,6 +934,11 @@ the host still decides, and why each shared call behaves as it does:
   2. A response that wrote nothing keeps the thread's last billed tier. Without this step, the read-only turn
      after a downgraded write is priced at 1h again, and a `rescue` on it is too high.
   3. A thread with no write yet keeps the asked tier.
+  4. A write whose own ask is already at or below the 5-minute tier still teaches step 2's memory that it
+     billed 5m, even though there is no 1-hour TTL to lower on this turn. Before accountant#234's fix,
+     `BilledTTL` returned early in this case without a `Tiers.Set` call, so a later 1h-ask read-only turn
+     on the same thread kept reading a stale 1h tier from an earlier write, instead of the 5m tier the
+     thread's last write actually billed.
 
   **Cortex** applies the same rule in `Host.Compute` (`core/accounting/host.go`, `billedOneHour`, cortex#2142).
   It keeps the tier in its per-thread `threadBilling` entry, with the 10,000-thread bound, and counts each

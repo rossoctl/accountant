@@ -253,6 +253,34 @@ func TestLowerTTLLowersTheFactsToTheBilledTier(t *testing.T) {
 	}
 }
 
+// accountant#234: a write whose own ask is already at or below the 5-minute tier must still teach
+// tiers that it billed 5m, so a later 1h-ask read-only turn on the same thread downgrades instead of
+// keeping a stale 1h from an earlier write.
+func TestLowerTTLLearnsA5MinuteWriteBelowAnAlreadyLowTTL(t *testing.T) {
+	r := tracking()
+	req := recOneRequest(r, 1, ThreadOf("main", "", false))
+	key := PingKey("s", "main")
+	asked1h := accountant.EntryFacts{TTL: time.Hour, Lifetime: accountant.LifetimeExact}
+	asked5m := accountant.EntryFacts{TTL: BaseTTL, Lifetime: accountant.LifetimeExact}
+
+	// 1h-ask write, billed 1h.
+	if got := r.LowerTTL(req, key, asked1h, 300, 300); got.TTL != time.Hour {
+		t.Fatalf("setup: TTL = %v, want 1h", got.TTL)
+	}
+	// 5m-ask write, billed 5m. Nothing to lower (the ask is already 5m), but the tier store must
+	// still learn it billed 5m.
+	if got := r.LowerTTL(req, key, asked5m, 300, 0); got.TTL != BaseTTL {
+		t.Fatalf("5m-ask write: TTL = %v, want %v", got.TTL, BaseTTL)
+	}
+	if oneHour, ok := r.Tiers.Get(key); !ok || oneHour {
+		t.Fatalf("after the 5m-ask write, tier store holds oneHour=%v ok=%v, want (false, true)", oneHour, ok)
+	}
+	// A later 1h-ask, read-only turn on the same thread must now downgrade: the last write billed 5m.
+	if got := r.LowerTTL(req, key, asked1h, 0, 0); got.TTL != BaseTTL {
+		t.Fatalf("1h-ask read-only turn: TTL = %v, want the remembered %v", got.TTL, BaseTTL)
+	}
+}
+
 // A downgraded request must also lower its own sibling entry, so a later sibling does not credit an
 // hour the entry never got.
 func TestLowerTTLLowersTheSiblingEntry(t *testing.T) {

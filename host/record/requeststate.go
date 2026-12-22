@@ -63,7 +63,17 @@ func (s *Recorder) release(req *accountant.Request) (openRequest, bool) {
 // with no earlier write has none to keep, so the asked tier stands. Only an exact lifetime has a TTL
 // that can be lowered. key is the thread's PingKey. at is the request's own time: tiers trims by it.
 func BilledTTL(tiers *TierStore, key string, f accountant.EntryFacts, cacheWrite, cacheWrite1h int64, at time.Time) (lower bool) {
-	if f.Lifetime != accountant.LifetimeExact || f.TTL <= BaseTTL {
+	if f.Lifetime != accountant.LifetimeExact {
+		return false
+	}
+	if f.TTL <= BaseTTL {
+		// The ask was already at or below the 5-minute tier, so there is no 1-hour TTL to lower: lower
+		// stays false, as it always has here. But a write here can only bill 5m (a gateway never bills
+		// above what was asked), and that still has to reach tiers: without this, a later 1h-ask
+		// read-only turn on the same thread keeps reading a stale 1h from an earlier write (accountant#234).
+		if cacheWrite > 0 {
+			tiers.Set(key, false, at)
+		}
 		return false
 	}
 	prev, known := tiers.Get(key)
