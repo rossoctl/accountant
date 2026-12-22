@@ -51,3 +51,35 @@ func TestRelabelTTLOnToolsSurvivesAMessageSplice(t *testing.T) {
 		t.Fatalf("Active = %v, want ch:rl kept across the message splice (accountant#233)", got)
 	}
 }
+
+// TestRelabelTTLOnToolsEndsWhenTheMarkLosesItsTTL is the other half of the position rule that
+// decides a tools or system relabel (review round 1 on accountant#233's own PR): the rule must also
+// END a relabel, not just keep it. The host stops the relabel, and the forwarded tools mark is back
+// at 5m.
+func TestRelabelTTLOnToolsEndsWhenTheMarkLosesItsTTL(t *testing.T) {
+	quiet(t)
+	toolA := b("toolA", 200)
+	client := mk([]blk{toolA}, nil, msgs(3, 1000))
+
+	rl := rewrite("rl", "headttl", "ch:rl", tool(0), 200, 200)
+	rl.BeforeHash, rl.AfterHash = fpHash(toolA), fpHash(toolA)
+	rl.SetsTTL = "1h"
+
+	ts := NewTrackers()
+	r0 := req{at: t0, client: client, clientBPs: []Breakpoint{{Pos: tool(0), TTL: "5m"}, {Pos: msg(2), TTL: "5m"}},
+		ops: []Operation{rl}, fwd: client, fwdBPs: []Breakpoint{{Pos: tool(0), TTL: "1h"}, {Pos: msg(2), TTL: "5m"}},
+		facts: EntryFacts{TTL: time.Hour, Lifetime: LifetimeExact}, usage: Usage{Input: 3200}}.run(ts)
+	noChecks(t, r0)
+	if got := activeIDs(ts); !slices.Equal(got, []string{"ch:rl"}) {
+		t.Fatalf("Active = %v, want ch:rl kept", got)
+	}
+
+	r1 := req{at: t0.Add(10 * time.Second), client: client,
+		clientBPs: []Breakpoint{{Pos: tool(0), TTL: "5m"}, {Pos: msg(2), TTL: "5m"}},
+		fwd:       client, fwdBPs: []Breakpoint{{Pos: tool(0), TTL: "5m"}, {Pos: msg(2), TTL: "5m"}}, // the host stopped it
+		facts: exact5m, usage: Usage{Input: 3200}}.run(ts)
+	noChecks(t, r1)
+	if got := activeIDs(ts); len(got) != 0 {
+		t.Fatalf("Active = %v, want none (the tools mark lost its 1h TTL)", got)
+	}
+}

@@ -473,9 +473,9 @@ func (n naming) opID(component string, at accountant.Position, before, after int
 // WITHOUT the item's cache marks (design Q12). relabelOp strips them the same way before it
 // hashes, with itemHash, so the two sides agree.
 //
-// The engine's hash-based end rule for a relabel (markByHash, equal BeforeHash/AfterHash) now
-// decides only a relabel anchored in messages; it leaves every other section's relabel to the
-// position rule (internal/engine/compute.go, markByHash's own comment), so a tools or system
+// The engine's hash-based end rule for a relabel (markByHash, equal BeforeHash/AfterHash;
+// internal/engine/splice_fp.go) now decides only a relabel anchored in messages; it leaves every
+// other section's relabel to the position rule (internal/engine/compute.go), so a tools or system
 // relabel gets a real fingerprint here in every section, the same as a differing-hash content
 // rewrite already does via fingerprinted below (accountant#233; accountant#223 is where the
 // SectionMessages gate this removes was first added, before markByHash itself was section-aware).
@@ -492,12 +492,12 @@ func (n naming) relabelOp(component string, at accountant.Position, before, afte
 // goes through relabelOp instead). isMessage is the hashed item's own kind, as withoutCacheMarks
 // needs it: false for a tools declaration or a system block, true for a message. Every call in
 // this file today passes false (only toolsOps and systemOps call it); the parameter stays for
-// symmetry with itemHash's other caller, relabelOp, which passes true, and so a message-level
-// in-place rewrite reporter added later needs no change here.
+// symmetry with itemHash's other caller, relabelOp, which passes at.Section == SectionMessages,
+// and so a message-level in-place rewrite reporter added later needs no change here.
 //
-// Unlike relabelOp's SectionMessages gate (see its comment), this applies in every section: a
-// content rewrite gives hashes that differ, which the engine's fingerprintApplies resolves by
-// searching the rewrite's own section, not messages only.
+// Like relabelOp, this applies in every section: a content rewrite gives hashes that differ,
+// which the engine's fingerprintApplies resolves by searching the rewrite's own section, not
+// messages only.
 func fingerprinted(op accountant.Operation, before, after string, isMessage bool) accountant.Operation {
 	op.BeforeHash, op.AfterHash = itemHash(before, isMessage), itemHash(after, isMessage)
 	return op
