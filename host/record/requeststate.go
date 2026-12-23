@@ -155,7 +155,20 @@ func (s *Recorder) RatioTextFor(req *accountant.Request, u Usage, status, rounds
 	if _, compute := gate(status, rounds, ""); !compute {
 		return 0, 0
 	}
-	r := s.RatioFor(req, u)
+	return ratioTextOf(s.RatioFor(req, u))
+}
+
+// RatioTextOf is the text counts of the request ratio res was priced with: the provider's billed
+// tokens of the forwarded text, and its bytes. It returns 0, 0 when res has no ratio (nothing was
+// priced, or the ratio was out of range) or the ratio is capped (its text ratio is then only a
+// floor). It applies none of RatioTextFor's own status/rounds gate: a caller that computes outside
+// Price checks that itself. A host that keeps no Recorder with TrackRequests calls it directly on
+// the Result Compute returned, instead of RatioTextFor's own open-request lookup.
+func RatioTextOf(res accountant.Result) (tokens, bytes int) {
+	return ratioTextOf(res.Ratio)
+}
+
+func ratioTextOf(r *accountant.Ratio) (tokens, bytes int) {
 	if r == nil || r.Capped() {
 		return 0, 0
 	}
