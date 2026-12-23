@@ -236,6 +236,17 @@ func TestRatioTextOfMirrorsRatioTextFor(t *testing.T) {
 	if tok, by := RatioTextOf(accountant.Result{}); tok != 0 || by != 0 {
 		t.Errorf("no ratio: %d, %d, want none", tok, by)
 	}
+	// A media price above the bill gives a capped Ratio (accountant's own rule, §5.3): RatioTextOf
+	// then keeps none, the same as the Capped check inside RatioTextFor.
+	image := []byte(`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` +
+		strings.Repeat("A", 400000) + `"}}`)
+	capped := accountant.NewRatio(100, accountant.NewBody(nil, nil, [][]byte{image, []byte("t")}))
+	if !capped.Capped() {
+		t.Fatal("setup: fixture is not capped")
+	}
+	if tok, by := RatioTextOf(accountant.Result{Ratio: &capped}); tok != 0 || by != 0 {
+		t.Errorf("capped ratio: %d, %d, want none", tok, by)
+	}
 }
 
 func TestLowerTTLIsNilSafe(t *testing.T) {

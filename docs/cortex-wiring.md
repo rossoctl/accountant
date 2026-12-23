@@ -535,8 +535,10 @@ opt-in:
   `SharedWarmOverruled` is true -- `Compute` did not price that credit (accountant#235).
 - **`RatioFor(req, usage)` and `RatioTextFor(req, usage, status, rounds)`** give the live request ratio
   before `Compute`. They need `TrackRequests`; without it they return nil and 0, 0.
-- **`RatioTextOf(result)`** gives the same text ratio as `RatioTextFor`, after `Compute`, from its
-  `Result` directly. A host with no `Recorder.TrackRequests` (Cortex's `core/accounting`) calls this
+- **`RatioTextOf(result)`** gives the same text ratio as `RatioTextFor` on a priced request, after
+  `Compute`, from its `Result` directly. The caller keeps `RatioTextFor`'s own status/rounds gate:
+  `RatioTextOf` applies only the nil/capped guard. A host with no `Recorder.TrackRequests`
+  (Cortex's `core/accounting`) calls this
   instead of keeping its own copy of the nil/capped guard (accountant#240).
 - **`LowerTTL(req, key, facts, cacheWrite, cacheWrite1h)` and `BilledTTL(tiers, key, facts, cacheWrite,
   cacheWrite1h, at)`** apply the downgraded-tier rule to `TierStore` and `Request.LowerTTL`. With
