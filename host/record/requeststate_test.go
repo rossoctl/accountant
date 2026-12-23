@@ -224,6 +224,20 @@ func TestRatioTextForKeepsOnlyARatioThatBooksAFigure(t *testing.T) {
 	}
 }
 
+func TestRatioTextOfMirrorsRatioTextFor(t *testing.T) {
+	r := tracking()
+	req := recOneRequest(r, 1, ThreadOf("main", "", false))
+	u := Usage{FreshInput: 10, CacheRead: 100}
+	res := r.Compute(req, u)
+	wantTok, wantBy := r.RatioTextFor(req, u, 200, 1)
+	if tok, by := RatioTextOf(res); tok != wantTok || by != wantBy || tok <= 0 || by <= 0 {
+		t.Fatalf("RatioTextOf = %d, %d, want %d, %d", tok, by, wantTok, wantBy)
+	}
+	if tok, by := RatioTextOf(accountant.Result{}); tok != 0 || by != 0 {
+		t.Errorf("no ratio: %d, %d, want none", tok, by)
+	}
+}
+
 func TestLowerTTLIsNilSafe(t *testing.T) {
 	r := NewRecorder()
 	f := accountant.EntryFacts{TTL: time.Hour}
