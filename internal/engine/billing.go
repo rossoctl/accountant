@@ -24,6 +24,7 @@ import (
 //     [BillingSubscription].
 //     - an OpenAI or Anthropic API key ("sk-...", including "sk-proj-..." and "sk-ant-api...")
 //     -> [BillingAPI].
+//     - a Google API key ("AIza...", as Gemini's OpenAI-compatible endpoint takes) -> [BillingAPI].
 //     - a Google OAuth access token ("ya29...", as Vertex AI takes) -> [BillingAPI].
 //     - a JWT access token, as a ChatGPT login sends (three dot-separated base64url segments,
 //     RFC 7519 §3) -> [BillingSubscription].
@@ -38,8 +39,8 @@ import (
 //
 // Prefix sources: "sk-ant-api" and "sk-ant-oat" are Anthropic's own credential prefixes (the
 // first for an API key, the second for Claude Code's OAuth access token on a subscription
-// login); the bare "sk-" and "sk-proj-" prefixes are OpenAI's API key formats. "ya29." is the
-// prefix of a Google OAuth 2.0 access token. "AWS4-HMAC-SHA256" is the SigV4 scheme name. None
+// login); the bare "sk-" and "sk-proj-" prefixes are OpenAI's API key formats. "AIza" is the
+// prefix of a Google API key, and "ya29." of a Google OAuth 2.0 access token. "AWS4-HMAC-SHA256" is the SigV4 scheme name. None
 // of this is read from the token's payload — only its prefix, scheme or gross shape.
 func BillingFrom(h http.Header) Billing {
 	for _, name := range apiKeyHeaders {
@@ -65,7 +66,7 @@ func BillingFrom(h http.Header) Billing {
 	switch {
 	case strings.HasPrefix(token, "sk-ant-oat"):
 		return Billing{Mode: BillingSubscription}
-	case strings.HasPrefix(token, "sk-"), strings.HasPrefix(token, "ya29."):
+	case strings.HasPrefix(token, "sk-"), strings.HasPrefix(token, "AIza"), strings.HasPrefix(token, "ya29."):
 		return Billing{Mode: BillingAPI}
 	case isJWTShape(token):
 		return Billing{Mode: BillingSubscription}

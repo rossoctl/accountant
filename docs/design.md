@@ -2233,8 +2233,9 @@ part of the credential ([R2](spec.md#r2)):
   `api`. AWS has no subscription login.
 - Otherwise, `Authorization: Bearer <token>` (the scheme matched case-insensitively, with any run
   of whitespace between scheme and token): an Anthropic API key (`sk-ant-api...`), an OpenAI API
-  key (`sk-...`, including the project-scoped `sk-proj-...`) or a Google OAuth access token
-  (`ya29....`, as Vertex AI takes) means `api`. An Anthropic OAuth token from a subscription login
+  key (`sk-...`, including the project-scoped `sk-proj-...`), a Google API key (`AIza...`, as
+  Gemini's OpenAI-compatible endpoint takes) or a Google OAuth access token (`ya29....`, as Vertex
+  AI takes) means `api`. An Anthropic OAuth token from a subscription login
   (`sk-ant-oat...`) or a JWT access token, as a ChatGPT login sends (three dot-separated base64url
   segments), means `subscription`. A JWT from a gateway or an identity provider also reads as
   `subscription`: the rule reads only the shape, so it cannot tell the two apart.
@@ -2242,8 +2243,8 @@ part of the credential ([R2](spec.md#r2)):
     `unknown`.
 - Header names are matched case-insensitively.
 
-Both hosts must call it on the **client's** upstream credential header (`x-api-key` or
-`Authorization`) before anything rewrites it — not on the proxy's control-plane login
+Both hosts must call it on the **client's** upstream credential header (`x-api-key`,
+`x-goog-api-key`, `api-key` or `Authorization`) before anything rewrites it — not on the proxy's control-plane login
 (`proxy/authmode.go`), which is a different credential. A contract test in each host feeds the same
 captured headers and expects the same `Billing.Mode`.
 

@@ -149,6 +149,16 @@ func TestBillingFrom(t *testing.T) {
 			want: BillingAPI,
 		},
 		{
+			name: "Authorization scheme is lowercase \"aws4-hmac-sha256\" -> api",
+			h:    http.Header{"Authorization": []string{"aws4-hmac-sha256 Credential=AKIDEXAMPLE/x, Signature=abc"}},
+			want: BillingAPI,
+		},
+		{
+			name: "Authorization Bearer Gemini API key (OpenAI-compatible endpoint) -> api",
+			h:    http.Header{"Authorization": []string{"Bearer AIzaSyabcdef"}},
+			want: BillingAPI,
+		},
+		{
 			name: "Authorization Bearer Google OAuth access token (Vertex) -> api",
 			h:    http.Header{"Authorization": []string{"Bearer ya29.a0AfH6SMabcdef"}},
 			want: BillingAPI,
@@ -180,6 +190,11 @@ func TestBillingFrom_NeverReturnsCredential(t *testing.T) {
 		{"Authorization", "Bearer sk-ant-oat01-SECRET-OAUTH-VALUE"},
 		{"Authorization", "Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJTRUNSRVRfU1VCIn0.c2lnbmF0dXJl"},
 		{"Authorization", "Basic U0VDUkVUX0JBU0ljCg=="},
+		{"X-Goog-Api-Key", "AIzaSECRET-GEMINI-KEY"},
+		{"Api-Key", "SECRET-AZURE-KEY"},
+		{"Authorization", "AWS4-HMAC-SHA256 Credential=SECRETAKID/20261224/us-east-1/bedrock/aws4_request, Signature=SECRETSIG"},
+		{"Authorization", "Bearer ya29.SECRET-GOOGLE-TOKEN"},
+		{"Authorization", "Bearer AIzaSECRET-GEMINI-KEY"},
 	}
 
 	for _, tok := range tokens {
