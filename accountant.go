@@ -133,9 +133,9 @@ const PingOperator = engine.PingOperator
 // "ka:<thread>:0001-01-01T00:00:00Z".
 func PingWindowID(thread string, start time.Time) string { return engine.PingWindowID(thread, start) }
 
-// BillingFrom reads the client's upstream credential header (x-api-key or Authorization, as the
-// request arrived, before any plugin rewrites it) and returns the [Billing] it implies: an API key
-// gives [BillingAPI]; an OAuth token from a subscription login gives [BillingSubscription]; anything
+// BillingFrom reads the client's upstream credential header (x-api-key, x-goog-api-key, api-key or
+// Authorization, as the request arrived, before any plugin rewrites it) and returns the [Billing]
+// it implies: an API key, an AWS SigV4 signature or a Google OAuth access token gives [BillingAPI]; an OAuth token from a subscription login gives [BillingSubscription]; anything
 // else, or no credential, gives [BillingUnknown]. It reads only the credential's type and returns no
 // part of the credential (R2). Every host calls this, so the hosts share one rule (design §7.1).
 func BillingFrom(h http.Header) Billing { return engine.BillingFrom(h) }

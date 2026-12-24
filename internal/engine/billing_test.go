@@ -115,6 +115,59 @@ func TestBillingFrom(t *testing.T) {
 			},
 			want: BillingAPI,
 		},
+		{
+			name: "x-goog-api-key present (Gemini) -> api",
+			h:    http.Header{"X-Goog-Api-Key": []string{"AIzaSyabcdef"}},
+			want: BillingAPI,
+		},
+		{
+			name: "api-key present (Azure OpenAI) -> api",
+			h:    http.Header{"Api-Key": []string{"0123456789abcdef"}},
+			want: BillingAPI,
+		},
+		{
+			name: "x-goog-api-key wins over a subscription Authorization header",
+			h: http.Header{
+				"x-goog-api-key": []string{"AIzaSyabcdef"},
+				"Authorization":  []string{"Bearer " + jwt},
+			},
+			want: BillingAPI,
+		},
+		{
+			name: "empty api-key value is treated as absent, falls through to Authorization",
+			h: http.Header{
+				"Api-Key":       []string{""},
+				"Authorization": []string{"Bearer " + jwt},
+			},
+			want: BillingSubscription,
+		},
+		{
+			name: "Authorization AWS SigV4 (Bedrock) -> api",
+			h: http.Header{"Authorization": []string{"AWS4-HMAC-SHA256 " +
+				"Credential=AKIDEXAMPLE/20261224/us-east-1/bedrock/aws4_request, " +
+				"SignedHeaders=host;x-amz-date, Signature=abcdef"}},
+			want: BillingAPI,
+		},
+		{
+			name: "Authorization scheme is lowercase \"aws4-hmac-sha256\" -> api",
+			h:    http.Header{"Authorization": []string{"aws4-hmac-sha256 Credential=AKIDEXAMPLE/x, Signature=abc"}},
+			want: BillingAPI,
+		},
+		{
+			name: "Authorization Bearer Gemini API key (OpenAI-compatible endpoint) -> api",
+			h:    http.Header{"Authorization": []string{"Bearer AIzaSyabcdef"}},
+			want: BillingAPI,
+		},
+		{
+			name: "Authorization Bearer Google OAuth access token (Vertex) -> api",
+			h:    http.Header{"Authorization": []string{"Bearer ya29.a0AfH6SMabcdef"}},
+			want: BillingAPI,
+		},
+		{
+			name: "Authorization Bearer opaque key -> unknown",
+			h:    http.Header{"Authorization": []string{"Bearer gsk_abcdef123456"}},
+			want: BillingUnknown,
+		},
 	}
 
 	for _, c := range cases {
@@ -137,6 +190,11 @@ func TestBillingFrom_NeverReturnsCredential(t *testing.T) {
 		{"Authorization", "Bearer sk-ant-oat01-SECRET-OAUTH-VALUE"},
 		{"Authorization", "Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJTRUNSRVRfU1VCIn0.c2lnbmF0dXJl"},
 		{"Authorization", "Basic U0VDUkVUX0JBU0ljCg=="},
+		{"X-Goog-Api-Key", "AIzaSECRET-GEMINI-KEY"},
+		{"Api-Key", "SECRET-AZURE-KEY"},
+		{"Authorization", "AWS4-HMAC-SHA256 Credential=SECRETAKID/20261224/us-east-1/bedrock/aws4_request, Signature=SECRETSIG"},
+		{"Authorization", "Bearer ya29.SECRET-GOOGLE-TOKEN"},
+		{"Authorization", "Bearer AIzaSECRET-GEMINI-KEY"},
 	}
 
 	for _, tok := range tokens {
