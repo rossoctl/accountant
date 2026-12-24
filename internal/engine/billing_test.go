@@ -115,6 +115,49 @@ func TestBillingFrom(t *testing.T) {
 			},
 			want: BillingAPI,
 		},
+		{
+			name: "x-goog-api-key present (Gemini) -> api",
+			h:    http.Header{"X-Goog-Api-Key": []string{"AIzaSyabcdef"}},
+			want: BillingAPI,
+		},
+		{
+			name: "api-key present (Azure OpenAI) -> api",
+			h:    http.Header{"Api-Key": []string{"0123456789abcdef"}},
+			want: BillingAPI,
+		},
+		{
+			name: "x-goog-api-key wins over a subscription Authorization header",
+			h: http.Header{
+				"x-goog-api-key": []string{"AIzaSyabcdef"},
+				"Authorization":  []string{"Bearer " + jwt},
+			},
+			want: BillingAPI,
+		},
+		{
+			name: "empty api-key value is treated as absent, falls through to Authorization",
+			h: http.Header{
+				"Api-Key":       []string{""},
+				"Authorization": []string{"Bearer " + jwt},
+			},
+			want: BillingSubscription,
+		},
+		{
+			name: "Authorization AWS SigV4 (Bedrock) -> api",
+			h: http.Header{"Authorization": []string{"AWS4-HMAC-SHA256 " +
+				"Credential=AKIDEXAMPLE/20261224/us-east-1/bedrock/aws4_request, " +
+				"SignedHeaders=host;x-amz-date, Signature=abcdef"}},
+			want: BillingAPI,
+		},
+		{
+			name: "Authorization Bearer Google OAuth access token (Vertex) -> api",
+			h:    http.Header{"Authorization": []string{"Bearer ya29.a0AfH6SMabcdef"}},
+			want: BillingAPI,
+		},
+		{
+			name: "Authorization Bearer opaque key -> unknown",
+			h:    http.Header{"Authorization": []string{"Bearer gsk_abcdef123456"}},
+			want: BillingUnknown,
+		},
 	}
 
 	for _, c := range cases {

@@ -10,22 +10,25 @@ import (
 // never returns, stores or logs any part of the credential itself (R2).
 //
 // Rule, in order:
-//  1. "x-api-key" present with a non-empty value -> [BillingAPI]. An API key on this header is
+//  1. An API-key header present with a non-empty value -> [BillingAPI]: "x-api-key" (Anthropic),
+//     "x-goog-api-key" (Gemini) or "api-key" (Azure OpenAI). A key on one of these headers is
 //     always an API key, whatever it contains. An empty value is treated the same as an absent
-//     header (falls through to rule 2) rather than as a credential of unknown type, because an
-//     empty string carries no credential to classify. When both "x-api-key" and "Authorization"
-//     are present and non-empty, "x-api-key" wins and "Authorization" is not read at all.
-//  2. "Authorization: Bearer <token>" (the scheme matched case-insensitively, and the two
+//     header (falls through to the next rule), because an empty string carries no credential to
+//     classify. When one of these headers is present and non-empty, "Authorization" is not read.
+//  2. "Authorization: AWS4-HMAC-SHA256 ..." (an AWS SigV4 signature, as Bedrock takes) ->
+//     [BillingAPI]. AWS bills a signed request per token; it has no subscription login.
+//  3. "Authorization: Bearer <token>" (the scheme matched case-insensitively, and the two
 //     separated by any run of whitespace — a client or intermediary may send more than one
 //     space or a tab):
-//     - an OpenAI API key ("sk-..." that is not an Anthropic OAuth token and is not a JWT,
-//     including the project-scoped "sk-proj-..." and Anthropic's own "sk-ant-api..." shape,
-//     which is a case of the same "sk-" prefix) -> [BillingAPI].
-//     - an Anthropic OAuth token from a subscription login ("sk-ant-oat...") or a JWT access
-//     token, as a ChatGPT login sends (three dot-separated base64url segments, RFC 7519 §3)
-//     -> [BillingSubscription].
+//     - an Anthropic OAuth token from a subscription login ("sk-ant-oat...") ->
+//     [BillingSubscription].
+//     - an OpenAI or Anthropic API key ("sk-...", including "sk-proj-..." and "sk-ant-api...")
+//     -> [BillingAPI].
+//     - a Google OAuth access token ("ya29...", as Vertex AI takes) -> [BillingAPI].
+//     - a JWT access token, as a ChatGPT login sends (three dot-separated base64url segments,
+//     RFC 7519 §3) -> [BillingSubscription].
 //     - anything else -> [BillingUnknown].
-//  3. Any other scheme (for example "Authorization: Basic ..."), or no credential at all
+//  4. Any other scheme (for example "Authorization: Basic ..."), or no credential at all
 //     -> [BillingUnknown].
 //
 // Header names are matched case-insensitively, as HTTP requires. [http.Header.Get] only
@@ -35,14 +38,14 @@ import (
 //
 // Prefix sources: "sk-ant-api" and "sk-ant-oat" are Anthropic's own credential prefixes (the
 // first for an API key, the second for Claude Code's OAuth access token on a subscription
-// login); the bare "sk-" and "sk-proj-" prefixes are OpenAI's API key formats — "sk-ant-api..."
-// is itself an "sk-..." string, so one prefix check covers both API-key shapes. A ChatGPT login
-// sends a JWT, which carries none of those prefixes and is instead recognized by its three-part
-// base64url shape (RFC 7519 §3). None of this is read from the token's payload — only its
-// prefix or gross shape.
+// login); the bare "sk-" and "sk-proj-" prefixes are OpenAI's API key formats. "ya29." is the
+// prefix of a Google OAuth 2.0 access token. "AWS4-HMAC-SHA256" is the SigV4 scheme name. None
+// of this is read from the token's payload — only its prefix, scheme or gross shape.
 func BillingFrom(h http.Header) Billing {
-	if headerGet(h, "X-Api-Key") != "" {
-		return Billing{Mode: BillingAPI}
+	for _, name := range apiKeyHeaders {
+		if headerGet(h, name) != "" {
+			return Billing{Mode: BillingAPI}
+		}
 	}
 
 	auth := headerGet(h, "Authorization")
@@ -51,6 +54,9 @@ func BillingFrom(h http.Header) Billing {
 	}
 
 	fields := strings.Fields(auth)
+	if len(fields) > 0 && strings.EqualFold(fields[0], sigV4Scheme) {
+		return Billing{Mode: BillingAPI}
+	}
 	if len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
 		return Billing{Mode: BillingUnknown}
 	}
@@ -59,7 +65,7 @@ func BillingFrom(h http.Header) Billing {
 	switch {
 	case strings.HasPrefix(token, "sk-ant-oat"):
 		return Billing{Mode: BillingSubscription}
-	case strings.HasPrefix(token, "sk-"):
+	case strings.HasPrefix(token, "sk-"), strings.HasPrefix(token, "ya29."):
 		return Billing{Mode: BillingAPI}
 	case isJWTShape(token):
 		return Billing{Mode: BillingSubscription}
@@ -67,6 +73,11 @@ func BillingFrom(h http.Header) Billing {
 		return Billing{Mode: BillingUnknown}
 	}
 }
+
+// apiKeyHeaders are the headers that carry only an API key, never a subscription login.
+var apiKeyHeaders = []string{"X-Api-Key", "X-Goog-Api-Key", "Api-Key"}
+
+const sigV4Scheme = "AWS4-HMAC-SHA256"
 
 // headerGet returns the first value of the named header, matching the name case-insensitively
 // against every key already in h (see the case-insensitivity note on BillingFrom).
