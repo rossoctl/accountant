@@ -367,6 +367,7 @@ Cache structure:
 |---|---|---|---|
 | `<copy>.breakpoints` | list of `{section, index, ttl}` | A | `Breakpoint` values. Positions only. |
 | `<copy>.prefix_at_breakpoints` | list of string | A→M | `id_hash("prefix", PosHash.Hash)` at each breakpoint. Equal values mean an equal prefix, across requests and users of the deployment. |
+| `<copy>.prefix_at_messages` | list of `{hash, bytes}` | A→M | At every position of the `messages` section: `hash` is `id_hash("prefix", PosHash.Hash)` at that position (same hashing as `prefix_at_breakpoints`); `bytes` is the cumulative byte count of the whole body (`tools`, `system` and `messages`) from position 0 up to and including it. Equal hashes mean an equal prefix up to that message, at message granularity rather than only at breakpoints. `body.out` only; sent only when the host turns this on (off by default, since a long thread's full list adds noticeably to every request). |
 | `<copy>.common_prefix` | `{section, index, bytes}`? | M | Longest prefix shared with the previous forwarded body of the thread, from the cumulative hashes. Absent on the first request. |
 
 ### 6.5.1 Trigger (request)
@@ -1061,6 +1062,7 @@ func WithStatsInterval(d time.Duration) Option
 func WithExtra(key string, t ExtraType) Option          // §6.12; New returns its error
 func WithStatsExtras(f func() map[string]any) Option    // §6.12; called at each stats snapshot
 func WithMaxThreads(n int) Option                       // bound of the per-thread state; default 1024
+func WithPrefixAtMessages() Option                      // §6.5; turns on body.out.prefix_at_messages, off by default
 
 type ExtraType struct{ /* kind, enum values */ }
 var Int, Float, Bool, Duration, Hashed ExtraType
