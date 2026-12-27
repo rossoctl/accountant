@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"go.opentelemetry.io/otel/log"
 )
 
 // TestRefusedPingFillsIdentityButNotUsage is the §11 checklist fixture "refused ping": a ping that
@@ -238,4 +239,140 @@ func TestThreadOfThreeRequestsWithPingAndRescue(t *testing.T) {
 	if got := int64Attr(rec3, "thread.turn"); got != 3 {
 		t.Errorf("request 3: thread.turn = %d, want 3", got)
 	}
+}
+
+// TestPrefixAtMessagesAbsentWithoutOption checks that body.out.prefix_at_messages is not sent at all
+// when the Emitter was built without WithPrefixAtMessages: not even an empty list (docs/events/events.md
+// §6.5, prefix_at_messages is off by default).
+func TestPrefixAtMessagesAbsentWithoutOption(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l) // no WithPrefixAtMessages
+
+	e.Request(Request{
+		Meta:      accountant.RequestMeta{Session: "s1"},
+		Thread:    accountant.Thread{ID: "main"},
+		Forwarded: accountant.NewBody(nil, nil, [][]byte{[]byte("hello"), []byte("world")}),
+	})
+
+	rec := l.records[0]
+	if hasAttr(rec, "body.out.prefix_at_messages") {
+		t.Errorf("body.out.prefix_at_messages present, want absent (WithPrefixAtMessages not set)")
+	}
+}
+
+// TestPrefixAtMessagesOnlyOnBodyOut checks that prefix_at_messages, when turned on, is sent only on
+// body.out, never on body.in: the field's use case (cache replay against what the provider actually
+// cached) only needs the forwarded body (docs/events/events.md §6.5).
+func TestPrefixAtMessagesOnlyOnBodyOut(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l, WithPrefixAtMessages())
+
+	e.Request(Request{
+		Meta:      accountant.RequestMeta{Session: "s1"},
+		Thread:    accountant.Thread{ID: "main"},
+		Client:    accountant.NewBody(nil, nil, [][]byte{[]byte("hello"), []byte("world")}),
+		Forwarded: accountant.NewBody(nil, nil, [][]byte{[]byte("hello"), []byte("world")}),
+	})
+
+	rec := l.records[0]
+	if hasAttr(rec, "body.in.prefix_at_messages") {
+		t.Errorf("body.in.prefix_at_messages present, want absent (body.out only)")
+	}
+	if !hasAttr(rec, "body.out.prefix_at_messages") {
+		t.Errorf("body.out.prefix_at_messages absent, want present (WithPrefixAtMessages set)")
+	}
+}
+
+// TestPrefixAtMessagesAbsentOnDeniedResponse checks that body.out.prefix_at_messages, like the rest of
+// body.out, is skipped on a denied response: the request never went upstream (docs/events/events.md
+// §6.5, §6.6).
+func TestPrefixAtMessagesAbsentOnDeniedResponse(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l, WithPrefixAtMessages())
+
+	denied := "denied"
+	e.Request(Request{
+		Meta:      accountant.RequestMeta{Session: "s1"},
+		Thread:    accountant.Thread{ID: "main"},
+		Forwarded: accountant.NewBody(nil, nil, [][]byte{[]byte("would have been forwarded")}),
+		Host:      HostFacts{Response: ResponseFacts{ErrorKind: &denied}},
+	})
+
+	rec := l.records[0]
+	if hasAttr(rec, "body.out.prefix_at_messages") {
+		t.Errorf("body.out.prefix_at_messages present on a denied request, want absent")
+	}
+}
+
+// TestPrefixAtMessagesSharedPrefixDivergesAtMessageGranularity is the new field's own worked case: two
+// requests of a thread share messages 1 and 2 but diverge at message 3. prefix_at_messages must report
+// equal hashes for the shared messages and a different hash from message 3 on -- something
+// common_prefix alone (end-to-end against only the previous request) also shows here, but
+// prefix_at_messages exposes it at every message, not only at the end of the shared run, and its bytes
+// must be the cumulative total across all three sections, not just the messages seen so far.
+func TestPrefixAtMessagesSharedPrefixDivergesAtMessageGranularity(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l, WithPrefixAtMessages())
+
+	tool := [][]byte{[]byte("tool-decl")}
+	sys := [][]byte{[]byte("system-prompt")}
+	m1, m2 := []byte("message one"), []byte("message two")
+
+	req1 := accountant.NewBody(tool, sys, [][]byte{m1, m2, []byte("message three A")})
+	req2 := accountant.NewBody(tool, sys, [][]byte{m1, m2, []byte("message three B")})
+
+	e.Request(Request{
+		Meta:      accountant.RequestMeta{Session: "s1"},
+		Thread:    accountant.Thread{ID: "main"},
+		Forwarded: req1,
+	})
+	e.Request(Request{
+		Meta:      accountant.RequestMeta{Session: "s1"},
+		Thread:    accountant.Thread{ID: "main"},
+		Forwarded: req2,
+	})
+
+	list1 := prefixAtMessagesList(t, l.records[0])
+	list2 := prefixAtMessagesList(t, l.records[1])
+	if len(list1) != 3 || len(list2) != 3 {
+		t.Fatalf("got %d/%d entries, want 3/3 (one per message)", len(list1), len(list2))
+	}
+
+	if list1[0].Hash != list2[0].Hash {
+		t.Errorf("message 1 hash differs across requests, want equal (shared prefix)")
+	}
+	if list1[1].Hash != list2[1].Hash {
+		t.Errorf("message 2 hash differs across requests, want equal (shared prefix)")
+	}
+	if list1[2].Hash == list2[2].Hash {
+		t.Errorf("message 3 hash equal across requests, want different (bodies diverge there)")
+	}
+
+	// bytes is the cumulative total across tools, system and messages, not only the messages section:
+	// it must be at least the tool+system bytes (9 + 13) plus the messages summed so far.
+	minBytes := len(tool[0]) + len(sys[0]) + len(m1)
+	if list1[0].Bytes < minBytes {
+		t.Errorf("entry 0 bytes = %d, want >= %d (cumulative across tools+system+messages)", list1[0].Bytes, minBytes)
+	}
+	if list1[1].Bytes <= list1[0].Bytes {
+		t.Errorf("entry 1 bytes = %d, want > entry 0 bytes %d", list1[1].Bytes, list1[0].Bytes)
+	}
+	if list1[2].Bytes <= list1[1].Bytes {
+		t.Errorf("entry 2 bytes = %d, want > entry 1 bytes %d", list1[2].Bytes, list1[1].Bytes)
+	}
+}
+
+// prefixAtMessagesList unmarshals body.out.prefix_at_messages from r, failing the test if it is absent
+// or not valid JSON.
+func prefixAtMessagesList(t *testing.T, r log.Record) []prefixAtMessagesEntry {
+	t.Helper()
+	s, ok := stringAttr(r, "body.out.prefix_at_messages")
+	if !ok {
+		t.Fatalf("body.out.prefix_at_messages absent")
+	}
+	var list []prefixAtMessagesEntry
+	if err := unmarshalString(s, &list); err != nil {
+		t.Fatalf("body.out.prefix_at_messages is not valid JSON: %v (%q)", err, s)
+	}
+	return list
 }

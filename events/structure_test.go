@@ -246,3 +246,64 @@ func TestEncodePrefixAtBreakpoints(t *testing.T) {
 		t.Errorf("prefix hash = %q, want %q", list[0], want)
 	}
 }
+
+// prefixAtMessagesEntry mirrors the {hash, bytes} shape encodePrefixAtMessages marshals, for tests.
+type prefixAtMessagesEntry struct {
+	Hash  string `json:"hash"`
+	Bytes int    `json:"bytes"`
+}
+
+// TestEncodePrefixAtMessages checks that encodePrefixAtMessages emits one {hash, bytes} entry per
+// message position, with hash equal to the direct id_hash of that position's cumulative prefix hash
+// (same as encodePrefixAtBreakpoints), and bytes equal to the cumulative byte count of the whole body
+// -- tools, then system, then messages -- not only of the messages seen so far.
+func TestEncodePrefixAtMessages(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l)
+
+	tool, sys := filled('t', 4), filled('s', 4)
+	m0, m1 := filled('a', 10), filled('b', 10)
+	b := accountant.NewBody([][]byte{tool}, [][]byte{sys}, [][]byte{m0, m1})
+
+	kv := e.encodePrefixAtMessages("body.out", b)
+	if len(kv) != 1 {
+		t.Fatalf("got %d attributes, want 1", len(kv))
+	}
+	var list []prefixAtMessagesEntry
+	if err := unmarshalString(kv[0].Value.AsString(), &list); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("got %d entries, want 2 (one per message)", len(list))
+	}
+
+	messagesStart, _ := sectionBounds(b, 2)
+	wantHash0 := e.hasher.idHash("prefix", strconv.FormatUint(b.Pos[messagesStart].Hash, 16))
+	wantHash1 := e.hasher.idHash("prefix", strconv.FormatUint(b.Pos[messagesStart+1].Hash, 16))
+	if list[0].Hash != wantHash0 {
+		t.Errorf("entry 0 hash = %q, want %q", list[0].Hash, wantHash0)
+	}
+	if list[1].Hash != wantHash1 {
+		t.Errorf("entry 1 hash = %q, want %q", list[1].Hash, wantHash1)
+	}
+
+	// bytes is cumulative across all three sections: tool (4) + system (4) + message 0 (10) = 18;
+	// then + message 1 (10) = 28.
+	if list[0].Bytes != 18 {
+		t.Errorf("entry 0 bytes = %d, want 18", list[0].Bytes)
+	}
+	if list[1].Bytes != 28 {
+		t.Errorf("entry 1 bytes = %d, want 28", list[1].Bytes)
+	}
+}
+
+// TestEncodePrefixAtMessagesEmptyMessages checks that a body with no messages emits nothing.
+func TestEncodePrefixAtMessagesEmptyMessages(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l)
+
+	b := accountant.NewBody([][]byte{filled('t', 4)}, [][]byte{filled('s', 4)}, nil)
+	if kv := e.encodePrefixAtMessages("body.out", b); len(kv) != 0 {
+		t.Errorf("got %d attributes, want 0 (no messages)", len(kv))
+	}
+}

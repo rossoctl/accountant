@@ -225,6 +225,44 @@ func (e *Emitter) encodePrefixAtBreakpoints(prefix string, b accountant.Body, bp
 	return nil
 }
 
+// encodePrefixAtMessages encodes <copy>.prefix_at_messages under prefix: for every position of b's
+// messages section, {hash, bytes} where hash is id_hash("prefix", PosHash.Hash) at that position (the
+// same hashing as encodePrefixAtBreakpoints) and bytes is the cumulative byte count of the whole body
+// -- tools, system and messages, in that order -- from position 0 up to and including that position
+// (docs/events/events.md §6.5, prefix_at_messages). Unlike encodePrefixAtBreakpoints this is message
+// granularity, not only at breakpoints, so a reader can find where two requests stop matching anywhere
+// in the messages section. It sums over the whole of b.Pos and only appends an entry once the running
+// index reaches the messages section, so bytes always counts the full prefix, not only the messages
+// seen so far. An empty messages section emits nothing.
+func (e *Emitter) encodePrefixAtMessages(prefix string, b accountant.Body) []attribute.KeyValue {
+	start, end := sectionBounds(b, 2) // 2 = messages (bodySections)
+	if start >= end {
+		return nil
+	}
+	list := make([]map[string]any, 0, end-start)
+	cumBytes := 0
+	for i := 0; i < len(b.Pos); i++ {
+		cumBytes += int(b.Pos[i].Bytes)
+		if i < start {
+			continue
+		}
+		if i >= end {
+			break
+		}
+		list = append(list, map[string]any{
+			"hash":  e.hasher.idHash("prefix", strconv.FormatUint(b.Pos[i].Hash, 16)),
+			"bytes": cumBytes,
+		})
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	if a, ok := jsonStringAttr(prefix+".prefix_at_messages", list); ok {
+		return []attribute.KeyValue{a}
+	}
+	return nil
+}
+
 // encodeCommonPrefix encodes <copy>.common_prefix under prefix as one attribute per member (section,
 // index, bytes), matching the per-member Nullable columns of storage (docs/events/events.md §6.5, §9.1).
 // A nil cp emits nothing: common_prefix is absent on the first request of a thread.

@@ -105,6 +105,9 @@ the root module (R3, `boundary_test.go`). Precedent: `metrics/` already does thi
       uses a generic one instead — same shape, no Cortex-specific fields to assert.
 - [x] `docs/events/events.md`: flip §8 from "proposed" to implemented; record the left-to-builder
       decisions actually made. Done in PR #171 (`docs/events-flip-s8`, merged `46f45a8`).
+- [x] `body.out.prefix_at_messages` (§6.5): a `{hash, bytes}` entry at every position of the messages
+      section, not only at breakpoints, gated behind the off-by-default `WithPrefixAtMessages` option
+      (`structure.go`'s `encodePrefixAtMessages`, `emitter.go`).
 
 ## Phase 2 — `cortex` repo (blocked on `cortex-wiring.md` landing + accountant import)
 

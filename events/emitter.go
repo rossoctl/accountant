@@ -58,6 +58,10 @@ type Emitter struct {
 	// and is set by WithMaxThreads.
 	maxThreads int
 	threads    *threadState
+
+	// prefixAtMessages gates body.out.prefix_at_messages (§6.5). Off by default: WithPrefixAtMessages
+	// turns it on.
+	prefixAtMessages bool
 }
 
 // Option configures an Emitter at New.
@@ -84,6 +88,16 @@ func WithStatsInterval(d time.Duration) Option {
 			return fmt.Errorf("events: stats interval must be positive, got %s", d)
 		}
 		e.statsInterval = d
+		return nil
+	}
+}
+
+// WithPrefixAtMessages turns on body.out.prefix_at_messages (docs/events/events.md §6.5): a {hash,
+// bytes} entry at every position of the messages section, not only at breakpoints. Off by default,
+// because a long thread's full list adds noticeably to every request's payload.
+func WithPrefixAtMessages() Option {
+	return func(e *Emitter) error {
+		e.prefixAtMessages = true
 		return nil
 	}
 }
@@ -234,6 +248,9 @@ func (e *Emitter) Request(r Request) {
 			attrs = append(attrs, encodeStructureFacts("body.out", r.Host.StructureOut)...)
 			attrs = append(attrs, encodeBreakpoints("body.out", r.ForwardBP)...)
 			attrs = append(attrs, e.encodePrefixAtBreakpoints("body.out", r.Forwarded, r.ForwardBP)...)
+			if e.prefixAtMessages {
+				attrs = append(attrs, e.encodePrefixAtMessages("body.out", r.Forwarded)...)
+			}
 
 			key := threadKey(r.Meta.Session, r.Thread.ID)
 			prev := e.threads.get(key)
