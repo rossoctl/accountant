@@ -1062,6 +1062,7 @@ func WithStatsInterval(d time.Duration) Option
 func WithExtra(key string, t ExtraType) Option          // §6.12; New returns its error
 func WithStatsExtras(f func() map[string]any) Option    // §6.12; called at each stats snapshot
 func WithMaxThreads(n int) Option                       // bound of the per-thread state; default 1024
+func WithPrefixAtMessages() Option                      // §6.5; turns on body.out.prefix_at_messages, off by default
 
 type ExtraType struct{ /* kind, enum values */ }
 var Int, Float, Bool, Duration, Hashed ExtraType

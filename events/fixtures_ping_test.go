@@ -349,13 +349,14 @@ func TestPrefixAtMessagesSharedPrefixDivergesAtMessageGranularity(t *testing.T) 
 	}
 
 	// bytes is the cumulative total across tools, system and messages, not only the messages section:
-	// it must be at least the tool+system bytes (9 + 13) plus the messages summed so far.
-	minBytes := len(tool[0]) + len(sys[0]) + len(m1)
-	if list1[0].Bytes < minBytes {
-		t.Errorf("entry 0 bytes = %d, want >= %d (cumulative across tools+system+messages)", list1[0].Bytes, minBytes)
+	// tool (9) + system (13) + message 1 (11) = 33; + message 2 (11) = 44; + message three A (15) = 59.
+	wantBytes0 := len(tool[0]) + len(sys[0]) + len(m1)
+	if list1[0].Bytes != wantBytes0 {
+		t.Errorf("entry 0 bytes = %d, want %d (cumulative across tools+system+messages)", list1[0].Bytes, wantBytes0)
 	}
-	if list1[1].Bytes <= list1[0].Bytes {
-		t.Errorf("entry 1 bytes = %d, want > entry 0 bytes %d", list1[1].Bytes, list1[0].Bytes)
+	wantBytes1 := wantBytes0 + len(m2)
+	if list1[1].Bytes != wantBytes1 {
+		t.Errorf("entry 1 bytes = %d, want %d", list1[1].Bytes, wantBytes1)
 	}
 	if list1[2].Bytes <= list1[1].Bytes {
 		t.Errorf("entry 2 bytes = %d, want > entry 1 bytes %d", list1[2].Bytes, list1[1].Bytes)
