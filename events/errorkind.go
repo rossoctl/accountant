@@ -29,6 +29,7 @@ const (
 	// FailureUpstreamTLS: the TLS handshake with upstream failed, or the certificate did not verify.
 	FailureUpstreamTLS Failure = "upstream_tls"
 	// FailureUpstream: the upstream call failed for another cause, or the upstream answer broke off.
+	// ErrorKind also gives this kind for an upstream status of 400 or above with FailureNone.
 	FailureUpstream Failure = "upstream_error"
 	// FailureClientCanceled: the client left before the response ended.
 	FailureClientCanceled Failure = "client_canceled"

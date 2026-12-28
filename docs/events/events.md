@@ -500,7 +500,7 @@ The request uses the prefix `resp.error.`. The call event (§6.15) uses `call.er
 | `resp.error.max_tokens` | int? | H | The `max_tokens` that the message states. |
 | `resp.error.limit_tokens` | int? | H | The limit that the message states, in tokens (for example the context window). |
 
-`resp.error_kind` (§6.6) stays a closed list of transport kinds. `resp.error.*` adds the class beside it. A
+`resp.error_kind` (§6.6) stays a closed list of kinds: transport failures, host failures and the upstream error status (`rate_limited`, `overloaded`, `upstream_error`). `resp.error.*` adds the class beside it. A
 mid-stream error on a 200 stream is out of scope in this version.
 
 ### 6.7 Tokens and cost (request)
