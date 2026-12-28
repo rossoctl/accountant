@@ -101,6 +101,7 @@ type RequestOps struct {
 // Billing is a fact the host reads from the request's credential, not a price.
 type Billing struct {
     Mode    BillingMode // api | subscription | unknown
+    Rule    string      // the name of the rule that decided Mode (§7.1)
 }
 
 // ModelCall is one upstream call an operator or the keeper made. The host's model client fills it
@@ -2220,35 +2221,91 @@ its config ([§11, question 2](spec.md#q2)).
 **Keep-alive on a subscription.** A ping on the user's own credential uses the user's usage limit,
 not money. The keep-alive window still adds up (§4.4), in usage-limit units.
 
-**Detection.** The host reads `Billing.Mode` from the credential type on the request: an API key
-means `api`; an OAuth token from a subscription login means `subscription`. If it cannot tell, it
-uses `unknown`. Cortex and the proxy must use one rule, so the rule is a function in `accountant`:
-`accountant.BillingFrom(h http.Header) Billing`. It reads only the credential's type and returns no
-part of the credential ([R2](spec.md#r2)):
+**Detection.** The credential's *shape* alone is not enough: a gateway JWT (Keycloak, Entra ID, a
+Vertex service account) and a ChatGPT login JWT look identical, and an opaque bearer token (a Groq
+or LiteLLM key) has no recognizable shape at all. So the host also reads the request's
+**destination** -- the host and path the client addressed -- and the rule recognizes a
+subscription login by a positive match on host, path or a specific header, not by the credential's
+shape alone. Every other credential defaults to `api`; the host does not need to list every
+provider's API key format.
 
-- An API-key header present with a non-empty value means `api`: `x-api-key` (Anthropic),
-  `x-goog-api-key` (Gemini) or `api-key` (Azure OpenAI). An empty value is treated as absent (the
-  rule falls through to `Authorization`), not as a credential of unknown type.
-- If one of these headers is present and non-empty, it wins: `Authorization` is not read at all,
-  even when both headers are present.
-- Otherwise, `Authorization: AWS4-HMAC-SHA256 ...` (an AWS SigV4 signature, as Bedrock takes) means
-  `api`. AWS has no subscription login.
-- Otherwise, `Authorization: Bearer <token>` (the scheme matched case-insensitively, with any run
-  of whitespace between scheme and token): an Anthropic API key (`sk-ant-api...`), an OpenAI API
-  key (`sk-...`, including the project-scoped `sk-proj-...`), a Google API key (`AIza...`, as
-  Gemini's OpenAI-compatible endpoint takes) or a Google OAuth access token (`ya29....`, as Vertex
-  AI takes) means `api`. An Anthropic OAuth token from a subscription login
-  (`sk-ant-oat...`) or a JWT access token, as a ChatGPT login sends (three dot-separated base64url
-  segments), means `subscription`. A JWT from a gateway or an identity provider also reads as
-  `subscription`: the rule reads only the shape, so it cannot tell the two apart.
-  - Anything else — `Authorization: Basic ...`, another scheme, or no credential at all — means
-    `unknown`.
-- Header names are matched case-insensitively.
+Cortex and the proxy must use one rule, so the rule lives in `accountant` as a
+`BillingClassifier`:
 
-Both hosts must call it on the **client's** upstream credential header (`x-api-key`,
-`x-goog-api-key`, `api-key` or `Authorization`) before anything rewrites it — not on the proxy's control-plane login
+```go
+type BillingRequest struct {
+    Header http.Header
+    Host   string // destination host as the client addressed it; a port is ignored; case-insensitive
+    Path   string // URL path
+}
+
+// BillingRule: an empty match field matches anything; every field the host sets must match.
+type BillingRule struct {
+    Name       string      // required; returned in Billing.Rule
+    Host       string      // exact host, or "*.suffix" (subdomains of suffix only, not the bare suffix)
+    PathPrefix string      // prefix of the path
+    Header     string      // a header name that must be present with a non-empty value
+    Credential string      // prefix of the credential: x-api-key / x-goog-api-key / api-key; the Bearer
+                            // token; or, for any other Authorization scheme, the whole Authorization value
+    Mode       BillingMode
+}
+
+func NewBillingClassifier(rules ...BillingRule) (*BillingClassifier, error)
+func (c *BillingClassifier) Classify(r BillingRequest) Billing
+```
+
+`Classify` runs, in order:
+
+1. **The host's own rules**, in the order given. The first match wins. A host adds a rule for a
+   credential shape accountant does not recognize (for example, a Copilot or a coding-plan token,
+   which no release has verified yet) or to override the fixed list for its own gateway.
+2. **accountant's fixed list.** The first match wins; `Billing.Rule` carries the matching rule's
+   name:
+   - an `x-api-key`, `x-goog-api-key` or `api-key` header with a non-empty value -> `api`
+     (`api-key-header`). An empty value is treated as absent, not as a credential of unknown type.
+     When one of these headers is present and non-empty, `Authorization` is not read at all.
+   - `Authorization: AWS4-HMAC-SHA256 ...` (an AWS SigV4 signature, as Bedrock takes) -> `api`
+     (`sigv4`). AWS has no subscription login.
+   - `Authorization: Basic ...` -> `unknown` (`basic-auth`). Basic auth names no LLM provider's own
+     credential shape; until a host shows otherwise, it stays unknown rather than defaulting to
+     `api`.
+   - `Authorization: Bearer sk-ant-oat...` (Claude Code's OAuth token from a subscription login) ->
+     `subscription` (`anthropic-oauth`).
+   - the header `chatgpt-account-id` is present with a non-empty value, OR the host is
+     `chatgpt.com` with the path prefix `/backend-api/codex/` -> `subscription` (`chatgpt-codex`).
+     This is what tells a ChatGPT login apart from any other JWT.
+   - the host is `cloudcode-pa.googleapis.com` with the path prefix `/v1internal:` -> `subscription`
+     (`gemini-code-assist`, Gemini CLI's Google-login endpoint). This rule runs before the next one,
+     because the same `ya29....` token also reaches Vertex AI as a plain API credential.
+   - `Authorization: Bearer sk-...` (including `sk-proj-...`), `Bearer AIza...` or `Bearer ya29....`
+     -> `api` (`bearer-api-key`).
+3. **The default.** Any other credential -- another `Authorization` scheme or bearer, a JWT
+   included -- means `api` (`default-credential`): the credential exists, so something is paying
+   for the request, and nothing it reads says "subscription". No credential at all means `unknown`
+   (`no-credential`): the host does not know who is paying.
+   - The scheme and `Bearer`/header matching are case-insensitive, and any run of whitespace is
+     allowed between the `Bearer` scheme and its token, exactly as before.
+   - An `Authorization` header that is present but holds only whitespace carries no credential, the
+     same as an absent header: it means `unknown` (`no-credential`), never `api`. A bare
+     `Authorization: Bearer` with no token (the scheme alone, no second field) is the same case.
+
+`accountant.BillingFrom(h http.Header) Billing` still exists, for a host that only has the headers
+(for example, a plugin that rewrote a credential before the pipeline saw the destination): it is
+`Classify` with the fixed list only, no host rules, no host or path. A nil or zero-value
+`*BillingClassifier` runs the fixed list and the default the same way.
+
+**Behavior change.** Before this classifier, `BillingFrom` read a JWT's shape as `subscription`
+and an unrecognized bearer token as `unknown`. Both now default to `api`, unless the request
+matches the ChatGPT or Gemini Code Assist rule above. A gateway JWT (Keycloak, Entra ID, a Vertex
+service account) and an opaque bearer (Groq, LiteLLM) were billed wrong before this change; they
+bill correctly as `api` now. A ChatGPT login is still recognized, by its `chatgpt-account-id`
+header or its host and path, not by its JWT shape.
+
+Both hosts must call `Classify` (or `BillingFrom`, if they cannot read the destination) on the
+**client's** upstream credential header (`x-api-key`, `x-goog-api-key`, `api-key` or
+`Authorization`) before anything rewrites it — not on the proxy's control-plane login
 (`proxy/authmode.go`), which is a different credential. A contract test in each host feeds the same
-captured headers and expects the same `Billing.Mode`.
+captured headers and destination and expects the same `Billing.Mode` and `Billing.Rule`.
 
 **Recording.** `event.Saving` and `SpendRecord` gain `Basis`: `usd`, `subscriptionEquivalent` or
 `unknown`. `TotalAvoidedUSD` and the cost ledger count only `Basis = usd`. A subscription saving goes

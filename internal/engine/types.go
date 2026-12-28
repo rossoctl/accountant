@@ -74,6 +74,10 @@ const (
 // Billing is a fact the host reads from the request's credential, not a price.
 type Billing struct {
 	Mode BillingMode `json:"mode"`
+	// Rule is the Name of the [BillingRule], or of one of [BillingFrom]'s own fixed rules, that
+	// decided Mode. Empty only when Billing is the caller's own zero value, never after a
+	// [BillingClassifier] or [BillingFrom] call.
+	Rule string `json:"rule,omitempty"`
 }
 
 // ModelCall is one upstream call an operator or the keeper made. The host's model client fills it
