@@ -1099,7 +1099,7 @@ held until the response, runs in the background, or retries after an upstream er
 
 **The calls.** For each late call, the host makes these calls, in this order:
 
-1. `price := accountant.CallCost(accountant.CallPriceInput{Call: call, Model: reqModel, At: start, Endpoint: ep}, pricer)`.
+1. `price := accountant.CallCost(accountant.CallPriceInput{Call: call, Model: reqModel, At: reqAt, Endpoint: ep}, pricer)`. `reqAt` and `ep` are the parent request's `At` and endpoint, so the call gets the same rates as an inline call.
    - `pricer` is the host's `SizedPricer`, the one it gives `accountant.Figure`.
    - `ep` is the value the parent request gives `FigureInput.Endpoint`.
 2. `c := events.BuildLateCall(events.LateCall{...})`, with:

@@ -2111,14 +2111,15 @@ formula itself. All of them are pure and do no I/O. The rate table is the host's
 | `CallCost(CallPriceInput, p)` | One model call that the host made, inline or late, by the rule that `Figure` uses for the call of a `spend` (its `CallUSD`): `Input x input + CacheRead x read + (CacheWrite - CacheWrite1h) x write5m + CacheWrite1h x write1h + Output x output`. Every rate is at the call's own model (`Call.Model`, else `Model`) and at the call's own prompt size `Input + CacheRead + CacheWrite`, with `Endpoint`. Each product is rounded on its own, and `Figure` reads the same products, so a late call and an inline call of the same usage have the same bits. `CostUSD` is not read. `CallPrice.Unpriced` is `ping_result_unknown` for a call with no usage, `bad_usage` for a usage that fails check 8, and `no_rate` when every rate the pricer gave was 0 and estimated (an unknown model). `CallPrice.Cost()` is nil when the call is unpriced. |
 
 - **Unknown rate.** A model that the pricer does not know gives the pricer's dollars (0 for an unknown model) and `estimated` true. A write
-  rate of 0 or less in `MissCost` is unknown too. A host reads that as "unknown", never as "free". A guard that uses the result then
+  rate of 0 or less in `MissCost` is unknown too. `CallCost` reports an unknown model as `no_rate`, with no
+  cost (`CallPrice.Cost()` is nil). A host reads that as "unknown", never as "free". A guard that uses the result then
   fails open.
 - **The floor.** A miss never costs less than 0. A write rate at or below the read rate gives 0.
 - **What the host owns.** The size of the ping body (`FreshInput`), its output budget, and the prompt size
   that picks the tier (`PromptTokens`, when it is not `Prefix + FreshInput`) are facts about
   the host's own request. The host gives them. The library only prices them.
-- **Endpoint.** Each input struct (`PingInput`, `MissInput`, `RequestCostInput`, and `LatePingInput` through
-  its embedded `PingInput`) has an `Endpoint` field, passed to the pricer as `RequestContext.Endpoint`, for a
+- **Endpoint.** Each input struct (`PingInput`, `MissInput`, `RequestCostInput`, `CallPriceInput`, and
+  `LatePingInput` through its embedded `PingInput`) has an `Endpoint` field, passed to the pricer as `RequestContext.Endpoint`, for a
   host whose rates are keyed by endpoint. `""` (the default) means the model alone decides the rate.
 
 ### 6.9 The compaction point of the baseline

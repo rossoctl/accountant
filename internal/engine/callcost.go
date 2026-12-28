@@ -14,7 +14,8 @@ type CallPriceInput struct {
 	// Model is the model to price at when Call.Model is "". It is the same fallback as
 	// [FigureInput].Model gives a spend operation of a request.
 	Model string
-	// At is the time of the call, for a rate that changes with time.
+	// At is the time that picks the rate, for a rate that changes with time. [Figure] prices an inline
+	// call at its request's At, so give the parent request's At for the same bits as an inline call.
 	At time.Time
 	// Endpoint is the endpoint key the host passes to the pricer, as [FigureInput].Endpoint. For a call
 	// that a request started, give the endpoint that request gives [Figure], so an inline call and a late

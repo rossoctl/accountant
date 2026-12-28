@@ -695,7 +695,7 @@ operations that the accountant applied again.
 | `latency_ms` | int? | H | |
 | `id` | string? | H→M | `id_hash("call", CallFacts.ID)`. Equals the `call.id` of the call's own event (§6.15). The double-count rule (§6.15.2) needs it. |
 | `reason` | enum? | H | Why the host made the call, as `call.reason` (§6.15). |
-| `cost` | float? | H | What the call cost, in `cost.currency`: the provider's or the gateway's own figure (`CallUsage.CostUSD`, in US dollars) when it reports one and `cost.currency` is `usd`, else the host's price in `cost.currency` (`accountant.CallCost`). `events.CallCostOf` applies this rule (§6.15.4). The host never sends a dollar figure under another currency. The sum over a request is the cost of the inline host calls of that request. The full cost of the host's own model calls is counted from the `accountant.call` events (§6.15.2), because a late call is in no request's `acct.ops`. |
+| `cost` | float? | H | What the call cost, in `cost.currency`: the provider's or the gateway's own figure (`CallUsage.CostUSD`, in US dollars) when it reports one (a finite value above 0) and `cost.currency` is `usd`, else the host's price in `cost.currency` (`accountant.CallCost`). `events.CallCostOf` applies this rule (§6.15.4). The host never sends a dollar figure under another currency. The sum over a request is the cost of the inline host calls of that request. The full cost of the host's own model calls is counted from the `accountant.call` events (§6.15.2), because a late call is in no request's `acct.ops`. |
 
 The host gives the H fields for each spend operation in `HostFacts.Calls`, keyed by the operation's `ID`.
 
@@ -1106,6 +1106,9 @@ and `OpsHostFacts.AppliedCalls` on a later rewrite that applies a call's result.
 A late call has no request event to carry it. So the host sends it with two shared calls. The host does not
 price the call or set the `call.*` fields itself.
 
+`BuildLateCall` is for a call that the host sent. Its `call.outcome` is `sent` or `failed`, never `refused`.
+For a call that the host decided not to send, the host builds the `Call` itself with outcome `refused`.
+
 1. Price the call: `price := accountant.CallCost(accountant.CallPriceInput{Call, Model, At, Endpoint}, pricer)`.
    - `CallCost` uses the rule that `accountant.Figure` uses for the call of a spend operation. So an inline
      call and a late call of the same usage cost the same.
@@ -1128,7 +1131,7 @@ price the call or set the `call.*` fields itself.
 | `call.outcome` | `failed` when `Failure` is not `FailureNone` or `Status` is 400 or above, else `sent`. |
 | `call.status` | `Status`, when it is above 0. |
 | `call.error_kind` | `ErrorKind(Status, Failure)` (§10.1). |
-| `call.cost` | `CallCostOf(Call, Cost, Currency)`: the cost the response stated (`CallUsage.CostUSD`) when it states one and `Currency` is `usd`, else `Cost`. Absent when both are unknown. |
+| `call.cost` | `CallCostOf(Call, Cost, Currency)`: the cost the response stated (`CallUsage.CostUSD`) when it states one (a finite value above 0) and `Currency` is `usd`, else `Cost`. Absent when both are unknown. |
 | `call.currency` | `Currency`, when `call.cost` is present. |
 
 An inline call uses the same two price steps for `acct.ops[].call.cost`: `CallFacts.Cost =
