@@ -83,8 +83,12 @@ func TestErrorKindRules(t *testing.T) {
 		want   string
 	}{
 		{"ok", 200, FailureNone, ""},
-		{"bad request has no kind", 400, FailureNone, ""},
-		{"server error has no kind", 500, FailureNone, ""},
+		{"redirect has no kind", 302, FailureNone, ""},
+		{"bad request is an upstream error", 400, FailureNone, "upstream_error"},
+		{"not found is an upstream error", 404, FailureNone, "upstream_error"},
+		{"server error is an upstream error", 500, FailureNone, "upstream_error"},
+		{"gateway timeout status is an upstream error", 504, FailureNone, "upstream_error"},
+		{"host failure wins over a 4xx", 403, FailureDenied, "denied"},
 		{"rate limited", 429, FailureNone, "rate_limited"},
 		{"overloaded", 529, FailureNone, "overloaded"},
 		{"failure wins over status", 429, FailureClientCanceled, "client_canceled"},

@@ -114,7 +114,8 @@ func TestBuildLateCallFailure(t *testing.T) {
 		wantKind  string
 		wantState string
 	}{
-		{"400", 400, FailureNone, "", "failed"},
+		{"400", 400, FailureNone, "upstream_error", "failed"},
+		{"500", 500, FailureNone, "upstream_error", "failed"},
 		{"429", 429, FailureNone, "rate_limited", "failed"},
 		{"timeout", 0, FailureUpstreamTimeout, "upstream_timeout", "failed"},
 		{"200", 200, FailureNone, "", "sent"},
