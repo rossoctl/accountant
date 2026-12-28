@@ -26,7 +26,9 @@
 // (providerfacts.For): Anthropic's two breakpoint tiers, and OpenAI's documented GPT-5.6+ minimum
 // retention. A host's own provider classification (an endpoint path's wire dialect, or a provider
 // value its own request pipeline set) stays with the host: For only needs the dialect, not which
-// company serves it.
+// company serves it. providerfacts.ClassifyProviderError reads a provider's 4xx error body into a fixed
+// class and its numbers (for example prompt_too_long with the prompt tokens and the limit), and never
+// keeps the message text.
 //
 // sse/ reads the payload of a Server-Sent Events stream (sse.Data, sse.EventData, sse.DataLine),
 // the framing a provider's streamed response uses.

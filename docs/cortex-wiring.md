@@ -1054,6 +1054,34 @@ What stays with the host, by one decision each:
   that needs a cap trims its own blobs before it builds the `Payload`. The package stays small and
   truly opaque.
 
+### W6.9 Event facts: the shared builder, the error kind and the provider error class
+
+**The calls.** A host does not map its own timing, route, status and errors to `events.HostFacts` by
+hand. It calls these:
+
+- **Builder:** `events.BuildHostFacts(route, resp, timing)` fills identity, route, timing and response.
+  `events.TimingFromPoints` and `events.ResponseFromInput` give the two parts alone.
+- **Error kind:** `events.ErrorKind(status, failure)` gives `resp.error_kind`. `events.FailureOf(err,
+  clientGone)` classifies a Go transport error into a `Failure`. `ResponseFromInput` calls `ErrorKind`, so
+  a host that sets `ResponseInput.Failure` always gets the field.
+- **Provider error class:** `providerfacts.ClassifyProviderError(status, body)` (`host/providerfacts`)
+  reads a 4xx error body into a fixed class and its numbers. It never keeps the message text.
+
+**What the host still decides.**
+
+1. Map each of its own errors to one `events.Failure`. Examples:
+   - A gate refusal is `FailureDenied`.
+   - A body read limit or an internal error of the host is `FailureProxy`.
+   - A host error kind with no generic class (for example a refused upgrade) stays `FailureNone`, or
+     becomes "other" if the host passes it as is.
+2. Measure the timing points. If the host reads the whole body before its clock starts, set
+   `LastRequestByte` to `Start`.
+3. Set the fields the builder does not set: `resp.bytes`, `resp.tool_use_by`, the structure, the cost,
+   `time.tz_offset_min` and `time.cg_engine_ms`.
+
+**Why.** Each host had its own copy of this mapping. One copy never set `resp.error_kind`, so its failed
+requests had no error kind. One shared rule gives the same field for the same failure on every host.
+
 ## W7. Recording and totals
 
 ### W7.1 From `Result` to `event.Saving`
