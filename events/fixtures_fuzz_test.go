@@ -37,7 +37,7 @@ func FuzzAttributeStringHelpers(f *testing.F) {
 	if err != nil {
 		f.Fatalf("NewHasher: %v", err)
 	}
-	e := &Emitter{hasher: h, names: Names{BuiltinTools: []string{"Read"}}}
+	e := &Emitter{hasher: h, names: Names{BuiltinTools: []string{"Read"}, Enums: map[string][]string{"call.reason": {"alpha"}}}}
 	decls := []ToolDecl{
 		{Name: "Read", Kind: "builtin", SchemaJSON: `{"type":"object"}`},
 		{Name: "mcp__secret__search", Kind: "mcp", SchemaJSON: `{"type":"object"}`},
@@ -64,6 +64,10 @@ func FuzzAttributeStringHelpers(f *testing.F) {
 		}
 		if got := resolveEnum(s, allowed...); s != "" && !isSafeEnum(got, s, allowed) {
 			t.Errorf("resolveEnum(%q) = %q, want %q (not in the allowlist)", s, got, otherValue)
+		}
+		// callReason allows the declared "call.reason" values plus the built-in keepalive (§6.15).
+		if got := e.callReason(s); !isSafeEnum(got, s, []string{"alpha", ReasonKeepAlive}) {
+			t.Errorf("callReason(%q) = %q, want %q (not declared and not keepalive)", s, got, otherValue)
 		}
 		checkAllowed := make([]string, 0, len(checkNames))
 		for name := range checkNames {

@@ -18,7 +18,8 @@ import (
 // Event names (docs/events/events.md §6).
 const (
 	eventRequest = "accountant.request"
-	eventPing    = "accountant.ping"
+	eventPing    = "accountant.ping" // deprecated: a keep-alive is an accountant.call with reason keepalive (§6.15)
+	eventCall    = "accountant.call"
 	eventSignal  = "accountant.signal"
 	eventStats   = "accountant.stats"
 )
@@ -39,7 +40,7 @@ type Emitter struct {
 	statsExtras   func() map[string]any
 
 	seq          atomic.Uint64
-	refused      atomic.Uint64 // a validation rule in §7 failed (E7/E8); counted as a record
+	refused      atomic.Uint64 // a validation rule in §7 failed (E7/E8), or a keepalive Call in the default mode (§6.15.3); counted as a record
 	exportErrors atomic.Uint64 // the OTel export path failed, after a record was already emitted (§6.11: a count of errors, not of records)
 	emitted      atomic.Uint64 // records handed to the OTel logger (§6.11 stats.emitted); counted in emit
 	extraDropped atomic.Uint64 // a §6.12 extra value dropped (undeclared key, type mismatch, not finite, over the per-event limit); §6.11 stats.extra_dropped
@@ -62,6 +63,10 @@ type Emitter struct {
 	// prefixAtMessages gates body.out.prefix_at_messages (§6.5). Off by default: WithPrefixAtMessages
 	// turns it on.
 	prefixAtMessages bool
+
+	// keepAliveCalls is the keep-alive mode of §6.15. Off by default: Ping emits accountant.ping, and a
+	// Call with reason keepalive is refused. WithKeepAliveCalls turns it on: Ping emits accountant.call.
+	keepAliveCalls bool
 }
 
 // Option configures an Emitter at New.
@@ -98,6 +103,17 @@ func WithStatsInterval(d time.Duration) Option {
 func WithPrefixAtMessages() Option {
 	return func(e *Emitter) error {
 		e.prefixAtMessages = true
+		return nil
+	}
+}
+
+// WithKeepAliveCalls sends every keep-alive as an accountant.call event with reason "keepalive"
+// (docs/events/events.md §6.15), not as the deprecated accountant.ping. With it, Ping emits an
+// accountant.call record, and Call accepts reason "keepalive". Without it, Ping emits accountant.ping, and
+// Call refuses reason "keepalive". So one run sends each keep-alive under one event name only.
+func WithKeepAliveCalls() Option {
+	return func(e *Emitter) error {
+		e.keepAliveCalls = true
 		return nil
 	}
 }
@@ -293,7 +309,14 @@ func (e *Emitter) encodeConfigHash(rec *log.Record, configJSON string) {
 
 // Ping emits one accountant.ping event: the envelope plus §6.2 identity (without request_hash and
 // thread.turn) and the §6.10 cg.ping.* fields.
+//
+// Deprecated: accountant.ping stays for one deprecation period (§6.15). With WithKeepAliveCalls, Ping
+// emits the ping as an accountant.call event with reason "keepalive" instead. A new host calls Call.
 func (e *Emitter) Ping(p Ping) {
+	if e.keepAliveCalls {
+		e.emitCall(pingAsCall(p))
+		return
+	}
 	e.emit(eventPing, p.Ping.At, func(rec *log.Record) {
 		thread := &accountant.Thread{ID: p.Ping.ThreadID, Parent: p.ParentThreadID}
 		ident := p.Host.Identity

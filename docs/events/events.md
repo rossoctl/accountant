@@ -1,9 +1,9 @@
-# The events module: one structural record for each request and each ping
+# The events module: one structural record for each request, each host call and each ping
 
 Status: design, not implemented. Epic: [rossoctl/accountant#85](https://github.com/rossoctl/accountant/issues/85).
 
-`accountant/events` turns each request, each keep-alive ping decision and each client lifecycle signal that a
-proxy handles into one **structural event**. Each proxy exports its events to **one central collector**. Researchers read the
+`accountant/events` turns each request, each model call that the proxy makes itself (a host call, §6.15), each
+keep-alive ping decision and each client lifecycle signal that a proxy handles into one **structural event**. Each proxy exports its events to **one central collector**. Researchers read the
 collected events to study usage patterns, find bottlenecks, and compare caching strategies.
 
 It is a nested Go module, like [`metrics`](../metrics/metrics.md). The root module keeps importing only the standard
@@ -30,8 +30,8 @@ Researchers query that database with SQL (§9).
 
 Goals:
 
-1. One event for each inference request, one for each keep-alive ping decision (sent, refused, failed), and one
-   for each client lifecycle signal.
+1. One event for each inference request, one for each model call that the host makes itself (including each
+   keep-alive ping decision: sent, refused, failed), and one for each client lifecycle signal.
 2. The same schema from Cortex and from the context-guru proxy.
 3. A researcher can find every gap in the data: a lost event, a restart, a dropped batch.
 4. A researcher can rebuild one thread's sequence of requests and pings, in order, with the idle gaps.
@@ -56,7 +56,7 @@ Anti-goals (a failure even if the code works):
 
 ## 3. Constraints
 
-- The host calls an **emit method** (`Request`, `Ping`, `Signal`, §8) after the response is finished, never on
+- The host calls an **emit method** (`Request`, `Call`, `Ping`, `Signal`, §8) after the response is finished, never on
   the request path, like `metrics.Observe`.
 - An emit method returns fast: no network call, and no lock held across I/O. The OpenTelemetry batch
   processor does the export.
@@ -88,7 +88,7 @@ id_hash(kind, value) = hex(HMAC-SHA256(key, kind + "\x00" + value)[:16])
 ```
 
 - `kind` names what the value is: `user`, `session`, `thread`, `request`, `provider_request`, `tenant`,
-  `project`, `workload`, `host`, `tool`, `prefix`, `change`, `config`, or `x.<key>` for a hashed extra. So
+  `project`, `workload`, `host`, `tool`, `prefix`, `change`, `config`, `call`, or `x.<key>` for a hashed extra. So
   equal values of different kinds do not collide.
 - `key` is one secret for each **deployment** (one research study). Every proxy in the deployment has the same
   key, so one user hashes to the same value on every machine. Researchers never get the key.
@@ -113,9 +113,11 @@ two different threads. A researcher joins one conversation across a restart on `
 
 Each event is one OTel log record:
 
-- `EventName` is `accountant.request`, `accountant.ping`, `accountant.signal` or `accountant.stats`.
+- `EventName` is `accountant.request`, `accountant.call`, `accountant.ping` (deprecated, §6.15.3),
+  `accountant.signal` or `accountant.stats`.
 - `Timestamp` is the wall time the event describes:
   - request: the receive time, at `t0` (§6.4);
+  - call: the start time of the call; for a refused keep-alive, the decision time;
   - ping: the decision time, which is also the send time of a sent ping;
   - signal: the time the host accepted the signal;
   - stats: the time of the snapshot.
@@ -148,6 +150,7 @@ Every field has one prefix, and one prefix is one concern:
 | `tokens.`, `cost.` | Billed tokens and cost | §6.7 |
 | `cache.`, `acct.` | Cache state and the accountant result | §6.8, §6.9 |
 | `cg.` | The context-guru engine, its components, the keeper and the keep-alive ping | §6.9.1–§6.10 |
+| `call.` | A model call that the host makes itself | §6.15 |
 | `plugins` | The Cortex plugins | §6.9.4 |
 | `stats.`, `extras` | Producer stats | §6.11 |
 | `x.` | Host extras | §6.12 |
@@ -171,7 +174,7 @@ Fields on every record:
 | `event_id` | string | M | Random 128-bit id, hex. Unique for each record. A researcher uses it to remove a record that the exporter sent twice. |
 | `hash_key_id` | string | H | The name of the HMAC key that made the hashes of this record (§5). Not unique: every record of a deployment has the same `hash_key_id` until the key is rotated. Two hashes join only if their `hash_key_id` is equal. `NewHasher` accepts only `^[a-z0-9][a-z0-9_.-]{0,31}$`. |
 | `producer.seq` | int | M | Starts at 1 for each `producer.run_id`, plus 1 for each event the module receives, all event kinds, before validation (E7). A gap in `seq` is a lost or refused event. |
-| `cg.engine.config_hash` | string? | H→M | `id_hash("config", canonical JSON of the engine config)`. Same config, same value. On each record, because a hosted proxy can change a tenant's config inside one run: the host gives the config JSON in `HostFacts` and `PingHostFacts` (§8). Absent on a host with no engine, and on stats and signal records. |
+| `cg.engine.config_hash` | string? | H→M | `id_hash("config", canonical JSON of the engine config)`. Same config, same value. On each record, because a hosted proxy can change a tenant's config inside one run: the host gives the config JSON in `HostFacts`, `CallHostFacts` and `PingHostFacts` (§8). Absent on a host with no engine, and on stats and signal records. |
 
 Fields that do not change inside one run are **OTel resource attributes**, not record attributes. The host
 puts them on the `LoggerProvider`'s resource (§9), so they are sent once for each export batch. The collector
@@ -188,7 +191,7 @@ stores them in the `ResourceAttributes` column, and the typed tables copy them t
 
 The OTel names `service.*` are used where OTel defines one, so other OTel tools read them too.
 
-### 6.2 Identity (request, ping and signal)
+### 6.2 Identity (request, call, ping and signal)
 
 | Field | Type | Source | Meaning |
 |---|---|---|---|
@@ -215,7 +218,8 @@ literal `main`.
   holder can compute it from a provider log or a support ticket, and so find the request in the data.
 
 A ping carries the identity fields and `thread.*` without `request_hash` and `thread.turn`. A sent ping has its
-own `provider_request_hash`; a refused ping has none. A signal carries the identity fields without
+own `provider_request_hash`; a refused ping has none. A call carries the same fields as a ping: its own
+`provider_request_hash`, and no `request_hash`. Its parent request is `call.parent_request_hash` (§6.15). A signal carries the identity fields without
 `request_hash`, and no `thread.*` (§6.13).
 
 ### 6.3 Client and route (request)
@@ -480,6 +484,25 @@ Headroom at the response. The host reads it from the provider's response headers
 On a subscription, a saving matters most near the plan limit. So `limit.sub.*` sets the value of every lever
 there.
 
+### 6.6.2 Provider error class (request and call)
+
+An upstream error has a class. The host reads it from the error response with its own classifier. The class has
+no text: the error message can quote tool names, field paths and parts of the input (anti-goal 1). So the host
+keeps only the provider's error type, a fixed class, and the numbers that the message states.
+
+The request uses the prefix `resp.error.`. The call event (§6.15) uses `call.error.` with the same members.
+
+| Field | Type | Source | Meaning |
+|---|---|---|---|
+| `resp.error.provider_type` | enum? | H | The provider's `error.type`: `invalid_request_error` \| `authentication_error` \| `permission_error` \| `not_found_error` \| `request_too_large` \| `rate_limit_error` \| `api_error` \| `overloaded_error` \| `billing_error` \| `timeout_error` \| `server_error` \| `insufficient_quota` \| `other`. |
+| `resp.error.class` | enum? | H | `prompt_too_long` (the prompt is over the model's limit) \| `max_tokens_too_large` (`max_tokens` is over the model's limit) \| `request_too_large` (the body is over the size limit) \| `other`. Absent when the host did not classify the error. |
+| `resp.error.prompt_tokens` | int? | H | The prompt size that the message states, in tokens. |
+| `resp.error.max_tokens` | int? | H | The `max_tokens` that the message states. |
+| `resp.error.limit_tokens` | int? | H | The limit that the message states, in tokens (for example the context window). |
+
+`resp.error_kind` (§6.6) stays a closed list of transport kinds. `resp.error.*` adds the class beside it. A
+mid-stream error on a 200 stream is out of scope in this version.
+
 ### 6.7 Tokens and cost (request)
 
 `tokens.*` are token counts that the provider reported in its usage. They are absent when the response has
@@ -652,6 +675,7 @@ operations that the accountant applied again.
 | `size_before`, `size_after` | `{bytes, tokens?, media_bytes}`? | A | From the input `Operation` with the same `ID` (`Request.Ops`). Absent when `reapplied`: a re-applied operation has no input in this request. |
 | `marker_bytes` | int? | H | Bytes of the marker the operation left in the body. Gross minus `marker_bytes` is the net removal. |
 | `at` | `{section, index}`? | A | First touched position, from the same `Operation`. Absent when `reapplied`. |
+| `applied_call` | string? | H→M | Rewrite only. `id_hash("call", id)` of the host call whose result this rewrite applied (`OpsHostFacts.AppliedCalls`). Equals the `call.id` of that call's event (§6.15). Absent when the rewrite applied no host call's result. |
 | `call` | map? | A, H | Spend only. See below. |
 
 `call`, for a spend operation (a model call that context-guru made, such as a summary or a sweep question):
@@ -669,17 +693,19 @@ operations that the accountant applied again.
 | `accepted` | bool? | H | The answer was used. |
 | `rejection` | enum? | H | Why the answer was not used. From `Names.Enums["acct.ops.call.rejection"]` (§8). |
 | `latency_ms` | int? | H | |
-| `cost` | float? | H | What the call cost, in `cost.currency`: the provider's or the gateway's own figure (`CallUsage.CostUSD`, in US dollars) when it reports one and `cost.currency` is `usd`, else the host's price in `cost.currency`. The host never sends a dollar figure under another currency. The sum over a request is the cost of Context Guru's own model calls (the dashboard's `cg_llm_cost_usd`). |
+| `id` | string? | H→M | `id_hash("call", CallFacts.ID)`. Equals the `call.id` of the call's own event (§6.15). The double-count rule (§6.15.2) needs it. |
+| `reason` | enum? | H | Why the host made the call, as `call.reason` (§6.15). |
+| `cost` | float? | H | What the call cost, in `cost.currency`: the provider's or the gateway's own figure (`CallUsage.CostUSD`, in US dollars) when it reports one and `cost.currency` is `usd`, else the host's price in `cost.currency`. The host never sends a dollar figure under another currency. The sum over a request is the cost of the inline host calls of that request. The full cost of the host's own model calls is counted from the `accountant.call` events (§6.15.2), because a late call is in no request's `acct.ops`. |
 
 The host gives the H fields for each spend operation in `HostFacts.Calls`, keyed by the operation's `ID`.
 
 A keep-alive ping is not a spend operation of a request. A ping of `cg.ping.kind` `sweep_question` or
-`summary` (§6.10) is priced by the accountant on its own, and its cost is `cg.ping.cost` on the ping event. A
-sweep question or a summary that is not sent as a ping is a spend operation (`call.purpose`). So the cost
-of a component's model calls is the `call.cost` of its spend operations (by `call.component`) plus the
-`cg.ping.cost` of its pings (by `cg.ping.kind`).
+`summary` (§6.10) is priced by the accountant on its own. A call that the host makes **during** a request is
+a spend operation of that request, also when its answer is not used. A **late** call (held until after the
+response, or run in the background) is in no request's `acct.ops`.
 
-Every model call costs money, so every call is a spend operation, also when its answer is not used.
+So the cost of the host's own model calls is counted from the `accountant.call` events (§6.15). Each host
+call has one such event, inline or late, and each keep-alive has one. The double-count rule is in §6.15.2.
 
 ### 6.9.1 Context-guru engine (request)
 
@@ -801,6 +827,10 @@ knows to schema fields (§10).
 
 ### 6.10 Keep-alive ping (`accountant.ping`)
 
+**Deprecated.** A keep-alive is now an `accountant.call` event with `call.reason` `keepalive` (§6.15). The
+module still sends `accountant.ping` for one deprecation period, so hosts that pin an older version and the
+`ping_events` table keep working. §6.15.3 gives the rules.
+
 One event for each ping **decision** the keeper reaches, so a refusal is visible too. It carries §6.1 and
 §6.2 (see §6.2 for what a ping leaves out), plus the fields below. The keeper's plan (`cg.ka.*`, §6.9.3) is
 on the request that opened the window, not on each ping, because it does not change between the pings of one
@@ -843,7 +873,7 @@ Every 60 seconds, and at shutdown. It carries §6.1 plus counters since `run_id`
 | Field | Meaning |
 |---|---|
 | `stats.emitted` | Events handed to the OTel logger. |
-| `stats.refused` | Events the module refused (a validation rule in §7 failed). |
+| `stats.refused` | Events the module refused. There are two causes: a validation rule in §7 failed, or a `Call` with reason `keepalive` came in the default mode (§6.15.3). |
 | `stats.export_errors` | Export errors reported to `events.ExportErrorHandler`, when the host wires it. A count of errors, not of records: one error can stand for a whole batch. The OTel error handler is global, so it can also count errors of the host's other telemetry. Read it as a signal, not as a loss figure. |
 | `stats.uptime_s` | |
 | `stats.extra_dropped` | Extra values the module dropped (§6.12): an undeclared key, a wrong type, or a value out of range. |
@@ -863,7 +893,7 @@ Three things have similar names:
 
 ### 6.12 Host extras
 
-A host can add its own fields to a request, ping or stats event, without a change to this schema. These
+A host can add its own fields to a request, call, ping or stats event, without a change to this schema. These
 fields are **extras**. They follow the same "structure only" rule as every other field.
 
 1. **The host declares each extra once, at `New`.** A declaration has a key, a type and, optionally, a unit:
@@ -874,7 +904,7 @@ fields are **extras**. They follow the same "structure only" rule as every other
    events.WithExtra("tenant", events.Hashed)
    ```
 
-2. **The host fills values for each event** in `Request.Extra` or `Ping.Extra`, a map from key to value. For
+2. **The host fills values for each event** in `Request.Extra`, `Call.Extra` or `Ping.Extra`, a map from key to value. For
    the stats event, the host gives a function at `New` (`WithStatsExtras`), which the module calls at each
    snapshot.
 3. **Types.** An extra is one of these:
@@ -961,7 +991,7 @@ These values are not sent, because other fields already give them. A host must n
 | Pings in a gap; a manual ping | The ping events of the window; `cg.ping.kind` `manual`. |
 | Tokens by cache effect kind (keep-alive, TTL, ended, total) | Sum of `cache.effects` by `kind`. |
 | Saved and caused tokens, and savings, for each component | Sum of `acct.ops` by `operator`. |
-| Cost of context-guru's own model calls | The `call.cost` of the spend operations, plus the `cg.ping.cost` of its pings (§6.9). |
+| Cost of the host's own model calls | The `calls` view (§9.1). It adds three terms (§6.15.2): the `call.cost` of the `accountant.call` events; the `cg.ping.cost` of the `accountant.ping` events of a run that still sends them; and the `acct.ops[].call.cost` of the spend entries with no `call.id`, from a host that sends no call events. |
 | Expands caused by the sweep | `cg.expand.by_origin` with `origin` `sweep`. |
 | Deferred and filtered tool counts and tokens | `tools.decl` by `state`. |
 | A digest of the tool declarations | `tools.decl[].id`. |
@@ -979,6 +1009,97 @@ These values are not sent, because other fields already give them. A host must n
 | Which usage tiers the provider reported | A tier the provider did not report is absent (E4). |
 | Message count, tool count, total tokens, bytes up | `body.*.S.count`, `tokens.*`, `body.out.*.S.bytes`. |
 | A hash of the whole body | Not sent: an unkeyed body hash is anti-goal 2. `body.*.prefix_at_breakpoints` covers equality. |
+
+### 6.15 Host call (`accountant.call`)
+
+One event for each model call that the **host itself** makes, not a request that a client sent through the
+host. Examples: a summary, a question to a model, a probe, a retry after an upstream error, and a keep-alive
+ping. The call can be:
+
+- **inline**: it runs during a request, and is a spend operation of that request (§6.9);
+- **late**: it runs after the response (the host holds it), or in the background. It is in no request's
+  `acct.ops`, so this event is its only record.
+
+The event carries §6.1 and §6.2 without `request_hash` and `thread.turn` (§6.2), plus the fields below. A
+keep-alive also has one event for each refused decision, as `accountant.ping` has (§6.10).
+
+| Field | Type | Source | Meaning |
+|---|---|---|---|
+| `call.id` | string? | H→M | `id_hash("call", Call.ID)`. The host's id of the call, unique in the session. Equals `acct.ops[].call.id` of the call's spend operation and `acct.ops[].applied_call` of a later rewrite that applied its result (§6.9). Absent on a converted ping (§6.15.3). |
+| `call.parent_request_hash` | string? | H→M | `id_hash("request", Call.ParentRequestID)`: the request that started the call. Equals that request's `request_hash`. Absent when no request started it. |
+| `call.reason` | enum? | H | Why the host made the call. The built-in value is `keepalive`. The host declares every other value in `Names.Enums["call.reason"]` (for example `inline`, `deferred`, `retry_after_error`), else `other`. |
+| `call.component` | enum? | H | As `acct.ops[].call.component` (§6.9.2). |
+| `call.purpose` | enum? | H | As `acct.ops[].call.purpose`: `summary` \| `sweep_question` \| `extract` \| `other`. |
+| `call.outcome` | enum? | H | `sent` \| `refused` \| `failed`. `refused`: the host decided not to send the call (a keep-alive decision); the event has no tokens and no cost. |
+| `call.model` | string? | A | `ModelCall.Model`. As in §6.3. |
+| `call.route.host_hash` | string? | A→M | `id_hash("host", ModelCall.Host)`. |
+| `call.tokens` | (tier map + `output`)? | A | `ModelCall.Usage`, as `acct.ops[].call.tokens`. Absent when the response had no usage (`Call.UsagePresent` false). |
+| `call.detached` | bool | A | `ModelCall.Detached`: the call finished after the request it served was answered. |
+| `call.status` | int? | H | Upstream status (sent and failed only). |
+| `call.error_kind` | enum? | H | As `resp.error_kind`, without `denied` and `client_canceled`. |
+| `call.error.*` | | H | The provider error class (§6.6.2). |
+| `call.latency_ms` | int? | H | Send to last byte. |
+| `call.cost` | float? | H | What the call cost, in `call.currency`, as `acct.ops[].call.cost`. |
+| `call.currency` | enum? | H | As `cost.currency`. Present whenever `call.cost` or `call.keepalive.projected_cost` is present. |
+
+`call.keepalive.*` holds the §6.10 fields that only a keep-alive has. The module sends the group only when
+`call.reason` is `keepalive`; for any other reason it does not apply.
+
+| Field | As in §6.10 |
+|---|---|
+| `call.keepalive.window` | `cg.ping.window` (the same hash, so the rescue join is unchanged) |
+| `call.keepalive.kind` | `cg.ping.kind` |
+| `call.keepalive.index` | `cg.ping.index` |
+| `call.keepalive.refuse_reason` | `cg.ping.refuse_reason` |
+| `call.keepalive.scheduled_offset_ms` | `cg.ping.scheduled_offset_ms` |
+| `call.keepalive.prefix_tokens` | `cg.ping.prefix_tokens` |
+| `call.keepalive.projected_cost` | `cg.ping.projected_cost`, in `call.currency` |
+
+`cg.ping.outcome`, `.status`, `.error_kind`, `.latency_ms`, `.tokens`, `.cost` and `.currency` become the
+generic `call.*` fields of the same meaning.
+
+#### 6.15.1 Why `keepalive` is built in
+
+The accountant already knows the keep-alive ping: `PingOps`, `PingWindowID` and the `rescue` effect are its
+own. The views need one fixed value to find a keep-alive call (`ping_windows`, `savings`), and the module needs
+it for the switch of §6.15.3. Every other reason names a host concept, so the host declares it.
+
+#### 6.15.2 The double-count rule
+
+**Count each host call once, from `call_events`.**
+
+1. A host that emits `accountant.call` emits one for **every** host call: inline, late and keep-alive.
+2. An inline call is also a spend operation of its parent request. The host sets `CallFacts.ID` to the
+   call's `Call.ID`, so `acct.ops[].call.id` equals `call.id`. The spend operation is a view of the same
+   call: a query never adds the `acct.ops[].call.cost` of an entry that has a `call.id`.
+3. A spend operation with no `call.id` comes from a host that sends no call events. A query counts it from
+   `acct.ops`. So the host cost is the sum of `call_events.call_cost`, plus the `acct.ops[].call.cost` of
+   the entries with no `call.id`, plus the `ping_events.cg_ping_cost` (§6.15.3). The `calls` view (§9.1)
+   does this sum once.
+4. Rule 3 is safe only if rule 2 holds: a host that emits a call event for an inline call and leaves
+   `CallFacts.ID` empty counts that call twice. A host must not do this.
+
+#### 6.15.3 The deprecation of `accountant.ping`
+
+**One run sends each keep-alive under one event name only.** The switch is the option `WithKeepAliveCalls`:
+
+| Mode | `Ping` emits | `Call` with reason `keepalive` |
+|---|---|---|
+| Default (no option) | `accountant.ping`, as before | refused: it takes a `producer.seq`, counts in `stats.refused`, and emits nothing |
+| `WithKeepAliveCalls` | `accountant.call` with reason `keepalive` | `accountant.call` |
+
+- So a run never sends one keep-alive as both a ping and a call, also when the host code calls both methods.
+- With `WithKeepAliveCalls`, the module cannot find a duplicate: a converted ping has no `call.id`. So a host calls only one of `Ping` and `Call` for one keep-alive decision.
+- A ping that the module converts has no `call.id` and no `call.parent_request_hash`: `accountant.Ping` has
+  neither. A `cg.ping.kind` that is also a purpose value (`summary`, `sweep_question`) sets `call.purpose`.
+- A consumer counts keep-alives from `ping_events` plus the `call_events` with `call_reason = 'keepalive'`.
+  Because of the switch, no keep-alive is in both.
+- After one deprecation period, `WithKeepAliveCalls` becomes the default, and `Ping` and `accountant.ping`
+  are removed. The `ping_events` table keeps its old rows.
+
+Host work: build `Call` for every host call. Set `CallFacts.ID` on the spend operation of an inline call,
+and `OpsHostFacts.AppliedCalls` on a later rewrite that applies a call's result. Turn on
+`WithKeepAliveCalls` when the keeper emits through `Call`.
 
 ## 7. Rules
 
@@ -1052,7 +1173,8 @@ type Names struct {
     Enums        map[string][]string // the values of every other host enum, keyed by field name:
                                      // "cg.sweep.warm_gate", "cg.defer.client_search_disabled",
                                      // "cg.defer.probe", "cg.ka.strategy", "cg.ka.skip_reason",
-                                     // "cache.host_miss_reason", "acct.ops.call.rejection"
+                                     // "cache.host_miss_reason", "acct.ops.call.rejection",
+                                     // "call.reason" (also acct.ops[].call.reason; "keepalive" is built in)
 }
 // A host enum field with no declared list is sent as "other". New returns an error for a value of
 // Reasons or Enums that does not match the enum-value format of §6.12. The other lists hold names
@@ -1063,6 +1185,7 @@ func WithExtra(key string, t ExtraType) Option          // §6.12; New returns i
 func WithStatsExtras(f func() map[string]any) Option    // §6.12; called at each stats snapshot
 func WithMaxThreads(n int) Option                       // bound of the per-thread state; default 1024
 func WithPrefixAtMessages() Option                      // §6.5; turns on body.out.prefix_at_messages, off by default
+func WithKeepAliveCalls() Option                        // §6.15.3; Ping emits accountant.call, and Call accepts reason keepalive
 
 type ExtraType struct{ /* kind, enum values */ }
 var Int, Float, Bool, Duration, Hashed ExtraType
@@ -1115,6 +1238,21 @@ type ResponseFacts struct {
     BlkThinking *int
     ToolUseBy   map[string]int // resp.tool_use_by (H→M, §6.5.2), by raw tool name; resolved to tool keys at encode
     SSEBuffered *bool
+    Error       *ErrorClassFacts // resp.error.* (§6.6.2); nil when the host has no class
+}
+
+// ErrorClassFacts is the class of one upstream error (§6.6.2). It never holds the error text.
+type ErrorClassFacts struct {
+    ProviderType string // allowlisted provider error.type, else "other"
+    Class        string // prompt_too_long | max_tokens_too_large | request_too_large | other
+    PromptTokens, MaxTokens, LimitTokens *int
+}
+
+// OpsHostFacts holds the §6.9 H fields, keyed by Operation.ID.
+type OpsHostFacts struct {
+    MarkerBytes  map[string]int
+    Calls        map[string]CallFacts // acct.ops[].call; CallFacts.ID and .Reason join to the call event (§6.15)
+    AppliedCalls map[string]string    // rewrite op ID -> Call.ID whose result it applied (acct.ops[].applied_call)
 }
 
 type Ping struct {
@@ -1129,13 +1267,47 @@ type Ping struct {
                            // the config JSON for cg.engine.config_hash
     Extra  map[string]any  // §6.12; declared keys only
 }
-func (e *Emitter) Ping(p Ping)
+func (e *Emitter) Ping(p Ping) // Deprecated (§6.15.3); with WithKeepAliveCalls it emits accountant.call
 
 // PingHostFacts holds everything a host gives for one accountant.ping event beyond the envelope.
 type PingHostFacts struct {
     Identity   IdentityFacts  // §6.2, without request_hash and thread.turn (a ping carries neither)
     Fields     PingHostFields // §6.10 cg.ping.* fields
     ConfigJSON string         // as HostFacts.ConfigJSON
+}
+
+// Call is one model call that the host makes itself (§6.15).
+type Call struct {
+    Session         string
+    Thread          accountant.Thread
+    ID              string    // the host's call id, unique in the session; hashed into call.id
+    ParentRequestID string    // RequestMeta.RequestID of the request that started it; hashed into call.parent_request_hash
+    At              time.Time // the start time of the call; the record Timestamp
+    Call            accountant.ModelCall // model, host, usage, Detached; Params is not sent
+    UsagePresent    bool                 // false: call.tokens is absent, not zero
+    Host            CallHostFacts
+    Extra           map[string]any
+}
+func (e *Emitter) Call(c Call) // refuses reason "keepalive" without WithKeepAliveCalls
+
+const ReasonKeepAlive = "keepalive" // the one built-in call.reason
+
+type CallHostFacts struct {
+    Identity   IdentityFacts   // §6.2, without request_hash and thread.turn
+    Fields     CallHostFields  // §6.15 call.* fields
+    KeepAlive  *KeepAliveFacts // call.keepalive.*; sent only for reason "keepalive"
+    ConfigJSON string
+}
+type CallHostFields struct {
+    Reason, Component, Purpose, Outcome, ErrorKind, Currency string
+    Status, LatencyMs *int
+    Error             *ErrorClassFacts
+    Cost              *float64
+}
+type KeepAliveFacts struct {
+    Window, Kind, RefuseReason              string
+    Index, ScheduledOffsetMs, PrefixTokens *int
+    ProjectedCost                          *float64
 }
 
 // Signal is one client lifecycle signal that the host accepted (§6.13).
@@ -1224,7 +1396,8 @@ groups arrive as JSON text. Researchers do not query this table.
 | Table | From | Sort key |
 |---|---|---|
 | `request_events` | `accountant.request` | `(session_hash, thread_id, at)` |
-| `ping_events` | `accountant.ping` | `(session_hash, thread_id, at)` |
+| `call_events` | `accountant.call` | `(session_hash, thread_id, at)` |
+| `ping_events` | `accountant.ping` (deprecated, §6.15.3) | `(session_hash, thread_id, at)` |
 | `signal_events` | `accountant.signal` | `(session_hash, at)` |
 | `stats_events` | `accountant.stats` | `(producer_id, producer_run_id, producer_seq)` |
 
@@ -1270,12 +1443,13 @@ groups arrive as JSON text. Researchers do not query this table.
 | `request_shape` | one request: `body.in.*`, `body.out.*`, `tools.decl_known`, `limit.*` |
 | `cg_requests` | one request: every `cg.*` column, including `cg.ka.*` |
 | `ops`, `failed_checks`, `cache_effects`, `components`, `plugin_calls`, `tool_decls` | one entry of the list of that name, with the request's `at`, identity and `thread_id`, so no query needs `ARRAY JOIN` |
+| `calls` | one host call: every `call_events` row, plus each `acct.ops` spend entry with no `call.id` (an older host; `reason` NULL, `parent_request_hash` = the request's `request_hash`), plus each `ping_events` row as a call with `reason` `keepalive`. So each host call is one row (the rule of §6.15.2), and a cost query sums one column by `currency`. |
 | `pings` | one ping decision, with `idle_ms` and the model and route of the request that opened its window |
-| `ping_windows` | one keep-alive window: its pings (sent, refused, failed), their total cost and its `currency`, the idle time of the last sent ping, and the next request of its thread joined on `cg.ping.window` = rescue `change`, with `rescued` (bool) and the rescued tokens. A window with no next request has `rescued` NULL. |
+| `ping_windows` | one keep-alive window (from `ping_events` and the `call_events` with `call_reason` `keepalive`; §6.15.3 keeps the two apart): its pings (sent, refused, failed), their total cost and its `currency`, the idle time of the last sent ping, and the next request of its thread joined on `cg.ping.window` = rescue `change`, with `rescued` (bool) and the rescued tokens. A window with no next request has `rescued` NULL. |
 | `threads` | one thread: request count, first and last time, tokens by tier, cache hit ratio, trigger counts |
 | `signals` | one client signal, with the session's next request, if there is one |
 | `gaps` | one gap in `producer.seq`: `producer_id`, `producer_run_id`, first missing seq, `missing` count |
-| `savings` | one `producer_id`, day and currency: the total saving, as the dashboard's `total_saved_usd`. It is `booked_preset` − the `call.cost` of the spend operations + (`booked_keepalive` − the `cg.ping.cost` of the sent pings whose `cg.ping.kind` is not `manual`) + `booked_manual` + `booked_defer`. `booked_manual` is net, so a manual ping's cost is not taken off a second time. A ping has no `cost.currency`, so its cost joins on `cg.ping.currency` = `cost.currency`. (X2, K5) |
+| `savings` | one `producer_id`, day and currency: the total saving, as the dashboard's `total_saved_usd`. It is `booked_preset` − the cost of the `calls` rows whose `reason` is not `keepalive` + (`booked_keepalive` − the cost of the sent `calls` rows with `reason` `keepalive` and a kind that is not `manual`) + `booked_manual` + `booked_defer`. `booked_manual` is net, so a manual ping's cost is not taken off a second time. A call has no `cost.currency`, so its cost joins on its `currency` = `cost.currency`. (X2, K5) |
 
 **Derived columns.** Some checks need a value that other fields give. The views compute each one once, so
 each monitor does not write it again, and no field sends it twice (§6.14). A column can read fields of

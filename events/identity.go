@@ -107,8 +107,9 @@ type RouteFacts struct {
 	Retry *int
 }
 
-// encodeIdentity encodes the §6.2 identity fields. It serves all three event kinds; the caller selects
-// which optional parts apply, because a ping and a signal carry less than a request (§6.2, the paragraph
+// encodeIdentity encodes the §6.2 identity fields. It serves the request, ping, call and signal events;
+// the caller selects which optional parts apply, because a ping, a call and a signal carry less than a
+// request (§6.2, the paragraph
 // after the table):
 //
 //   - session is hashed id_hash("session", session) into session_hash. For a request use
@@ -126,6 +127,7 @@ type RouteFacts struct {
 //
 //	request: e.encodeIdentity(rec, meta.Session, meta.RequestID, &thread, ident) // ident.ThreadTurn set
 //	ping:    e.encodeIdentity(rec, session, "", &thread, ident)                   // ident.ThreadTurn nil
+//	call:    e.encodeIdentity(rec, session, "", &thread, ident)                   // ident.ThreadTurn nil
 //	signal:  e.encodeIdentity(rec, session, "", nil, ident)                       // ident.ThreadTurn nil
 func (e *Emitter) encodeIdentity(rec *log.Record, session, requestID string, thread *accountant.Thread, ident IdentityFacts) {
 	e.appendHash(rec, "session_hash", "session", session)
@@ -251,9 +253,13 @@ func encodeModelID(rec *log.Record, key, value string) {
 	if value == "" {
 		return
 	}
+	rec.AddAttributes(attribute.String(key, modelIDOrOther(value)))
+}
+
+// modelIDOrOther returns value when it is a model id (modelIDPattern), else "other" (E1).
+func modelIDOrOther(value string) string {
 	if modelIDPattern.MatchString(value) {
-		rec.AddAttributes(attribute.String(key, value))
-		return
+		return value
 	}
-	rec.AddAttributes(attribute.String(key, "other"))
+	return otherValue
 }

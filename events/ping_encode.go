@@ -15,6 +15,10 @@ var pingRefuseReasons = []string{
 	"evicted_bytes", "evicted_count", "evicted", "shutdown",
 }
 
+// pingKinds is the closed list for cg.ping.kind and call.keepalive.kind (docs/events/events.md §6.10,
+// §6.15).
+var pingKinds = []string{"plain", "sweep_question", "summary", "extra_slot", "manual"}
+
 // pingErrorKinds is the closed list for cg.ping.error_kind: resp.error_kind (docs/events/events.md
 // §6.6) without "denied" and "client_canceled", which a ping cannot have (§6.10). It mirrors the §6.6
 // list, which another spec group owns; keep the two in sync if §6.6 changes.
@@ -70,7 +74,7 @@ func (e *Emitter) encodePing(window string, usage accountant.CallUsage, f PingHo
 	}
 	if f.Kind != "" {
 		attrs = append(attrs, attribute.String("cg.ping.kind",
-			enumOrOther(f.Kind, "plain", "sweep_question", "summary", "extra_slot", "manual")))
+			enumOrOther(f.Kind, pingKinds...)))
 	}
 	if f.Index != nil {
 		attrs = append(attrs, attribute.Int64("cg.ping.index", int64(*f.Index)))
