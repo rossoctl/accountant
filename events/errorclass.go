@@ -27,6 +27,40 @@ type ErrorClassFacts struct {
 	LimitTokens  *int   // the limit that the message states (for example the context window), in tokens
 }
 
+// ErrorClass gives the resp.error.* and call.error.* facts (docs/events/events.md §6.6.2) of one classified
+// 4xx answer. It is the one mapping from a host classifier's plain result to ErrorClassFacts, so that each
+// host fills the group the same way. The arguments are the provider's error type, the fixed class, and the
+// numbers that the message states (prompt tokens, max tokens, limit). The types match
+// providerfacts.ProviderError in the host module, field for field, so a host passes pe.Type, pe.Class,
+// pe.PromptTokens, pe.MaxTokens and pe.Limit unchanged.
+//
+// The rules:
+//   - If both strings are "" and no number is above 0, the result is nil: the group is absent, not empty.
+//     The zero ProviderError (no 4xx, or a body that is not an error document) is this case.
+//   - If a number is 0 or less (the message did not state it), that field is absent (nil).
+//   - Strings pass unchanged. encodeErrorClass applies the allowlists at encode time.
+func ErrorClass(providerType, class string, promptTokens, maxTokens, limitTokens int64) *ErrorClassFacts {
+	if providerType == "" && class == "" && promptTokens <= 0 && maxTokens <= 0 && limitTokens <= 0 {
+		return nil
+	}
+	return &ErrorClassFacts{
+		ProviderType: providerType,
+		Class:        class,
+		PromptTokens: positiveTokens(promptTokens),
+		MaxTokens:    positiveTokens(maxTokens),
+		LimitTokens:  positiveTokens(limitTokens),
+	}
+}
+
+// positiveTokens gives a pointer to n, or nil when n is 0 or less (absent: the message did not state it).
+func positiveTokens(n int64) *int {
+	if n <= 0 {
+		return nil
+	}
+	v := int(n)
+	return &v
+}
+
 // encodeErrorClass gives the attributes of f under prefix ("resp.error" or "call.error"). It returns nil
 // for a nil f.
 func encodeErrorClass(prefix string, f *ErrorClassFacts) []attribute.KeyValue {

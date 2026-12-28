@@ -1066,6 +1066,9 @@ hand. It calls these:
   a host that sets `ResponseInput.Failure` always gets the field.
 - **Provider error class:** `providerfacts.ClassifyProviderError(status, body)` (`host/providerfacts`)
   reads a 4xx error body into a fixed class and its numbers. It never keeps the message text.
+  `events.ErrorClass(pe.Type, pe.Class, pe.PromptTokens, pe.MaxTokens, pe.Limit)` maps that result to
+  the `resp.error.*` and `call.error.*` facts (`*events.ErrorClassFacts`). The host makes this call,
+  because `host` and `events` may not import each other. A host does not copy the mapping.
 
 **What the host still decides.**
 
@@ -1123,7 +1126,7 @@ the two forms of one call have the same cost and the same `call.id` (events.md Â
    other spend. The shared code books nothing.
 4. The unit of its rates (`usd`, `credits` or `other`). The accountant knows no currency.
 5. Where `Failure` comes from: `events.FailureOf(err, false)` for a Go error of the call, and
-   `providerfacts.ClassifyProviderError(status, body)` for `Error` on a 4xx.
+   `events.ErrorClass(...)` of `providerfacts.ClassifyProviderError(status, body)` for `Error` on a 4xx.
 
 **How each host priced a call before.** Three rules priced the same call, so the same usage could get three
 costs:
