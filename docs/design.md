@@ -2245,7 +2245,8 @@ type BillingRule struct {
     Host       string      // exact host, or "*.suffix" (subdomains of suffix only, not the bare suffix)
     PathPrefix string      // prefix of the path
     Header     string      // a header name that must be present with a non-empty value
-    Credential string      // prefix of the credential: the Bearer token, or x-api-key / x-goog-api-key / api-key
+    Credential string      // prefix of the credential: x-api-key / x-goog-api-key / api-key; the Bearer
+                            // token; or, for any other Authorization scheme, the whole Authorization value
     Mode       BillingMode
 }
 
@@ -2270,9 +2271,9 @@ func (c *BillingClassifier) Classify(r BillingRequest) Billing
      `api`.
    - `Authorization: Bearer sk-ant-oat...` (Claude Code's OAuth token from a subscription login) ->
      `subscription` (`anthropic-oauth`).
-   - the header `chatgpt-account-id` is present, OR the host is `chatgpt.com` with the path prefix
-     `/backend-api/codex/` -> `subscription` (`chatgpt-codex`). This is what tells a ChatGPT login
-     apart from any other JWT.
+   - the header `chatgpt-account-id` is present with a non-empty value, OR the host is
+     `chatgpt.com` with the path prefix `/backend-api/codex/` -> `subscription` (`chatgpt-codex`).
+     This is what tells a ChatGPT login apart from any other JWT.
    - the host is `cloudcode-pa.googleapis.com` with the path prefix `/v1internal:` -> `subscription`
      (`gemini-code-assist`, Gemini CLI's Google-login endpoint). This rule runs before the next one,
      because the same `ya29....` token also reaches Vertex AI as a plain API credential.
@@ -2284,6 +2285,9 @@ func (c *BillingClassifier) Classify(r BillingRequest) Billing
    (`no-credential`): the host does not know who is paying.
    - The scheme and `Bearer`/header matching are case-insensitive, and any run of whitespace is
      allowed between the `Bearer` scheme and its token, exactly as before.
+   - An `Authorization` header that is present but holds only whitespace carries no credential, the
+     same as an absent header: it means `unknown` (`no-credential`), never `api`. A bare
+     `Authorization: Bearer` with no token (the scheme alone, no second field) is the same case.
 
 `accountant.BillingFrom(h http.Header) Billing` still exists, for a host that only has the headers
 (for example, a plugin that rewrote a credential before the pipeline saw the destination): it is

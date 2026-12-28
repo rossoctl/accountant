@@ -2,9 +2,38 @@ package engine
 
 import (
 	"fmt"
+	netpkg "net"
 	"net/http"
 	"strings"
 )
+
+// Rule names accountant's fixed list and default use (design §7.1). A host's own [BillingRule]
+// may not reuse one of these, so [Billing.Rule] stays unambiguous between a host rule and one of
+// accountant's own.
+const (
+	ruleAPIKeyHeader      = "api-key-header"
+	ruleSigV4             = "sigv4"
+	ruleBasicAuth         = "basic-auth"
+	ruleAnthropicOAuth    = "anthropic-oauth"
+	ruleChatGPTCodex      = "chatgpt-codex"
+	ruleGeminiCodeAssist  = "gemini-code-assist"
+	ruleBearerAPIKey      = "bearer-api-key"
+	ruleDefaultCredential = "default-credential"
+	ruleNoCredential      = "no-credential"
+)
+
+// fixedBillingRuleNames is ruleAPIKeyHeader etc., as a set, for NewBillingClassifier's validation.
+var fixedBillingRuleNames = map[string]bool{
+	ruleAPIKeyHeader:      true,
+	ruleSigV4:             true,
+	ruleBasicAuth:         true,
+	ruleAnthropicOAuth:    true,
+	ruleChatGPTCodex:      true,
+	ruleGeminiCodeAssist:  true,
+	ruleBearerAPIKey:      true,
+	ruleDefaultCredential: true,
+	ruleNoCredential:      true,
+}
 
 // BillingRequest is what a [BillingClassifier] reads to tell an API credential from a
 // subscription login (accountant design §7.1): the request's headers, and the destination the
@@ -33,8 +62,10 @@ type BillingRule struct {
 	// Header names a header that must be present on [BillingRequest.Header] with a non-empty
 	// value. Matched case-insensitively, like [BillingFrom]'s own header scan.
 	Header string
-	// Credential matches a prefix of the request's credential: the Bearer token, or the value of
-	// x-api-key, x-goog-api-key or api-key, whichever the request carries. Empty when the request
+	// Credential matches a prefix of the request's credential: the value of x-api-key,
+	// x-goog-api-key or api-key, whichever the request carries; the Bearer token, for an
+	// Authorization header with the Bearer scheme; or, for any other Authorization scheme (for
+	// example Basic or AWS4-HMAC-SHA256), the whole Authorization value. Empty when the request
 	// carries none of these.
 	Credential string
 	// Mode is the [Billing.Mode] a match reports: [BillingAPI], [BillingSubscription] or
@@ -55,10 +86,12 @@ type BillingClassifier struct {
 // them (design §7.1), so a host rule only needs to cover what it wants to override; it does not
 // need to repeat the fixed list.
 //
-// An error reports: a rule with an empty Name; a Name repeated across rules; a rule with no match
-// field set (Host, PathPrefix, Header and Credential all empty would match every request, which
-// is never what a host means); an invalid Mode; or a Host that is not either an exact host or
-// "*.suffix".
+// An error reports: a rule with an empty Name; a Name repeated across rules, or equal to one of
+// accountant's own fixed or default rule names (so Billing.Rule stays unambiguous); a rule with
+// no match field set (Host, PathPrefix, Header and Credential all empty would match every
+// request, which is never what a host means); an invalid Mode; or a Host that is not either an
+// exact host or "*.suffix" with no port (a port in the request's own host is always stripped
+// before the match, so a port in the pattern could never match).
 func NewBillingClassifier(rules ...BillingRule) (*BillingClassifier, error) {
 	seen := make(map[string]bool, len(rules))
 	for _, r := range rules {
@@ -67,6 +100,9 @@ func NewBillingClassifier(rules ...BillingRule) (*BillingClassifier, error) {
 		}
 		if seen[r.Name] {
 			return nil, fmt.Errorf("accountant: billing rule name %q is repeated", r.Name)
+		}
+		if fixedBillingRuleNames[r.Name] {
+			return nil, fmt.Errorf("accountant: billing rule name %q reuses one of accountant's own rule names", r.Name)
 		}
 		seen[r.Name] = true
 
@@ -88,13 +124,15 @@ func NewBillingClassifier(rules ...BillingRule) (*BillingClassifier, error) {
 }
 
 // validBillingHost reports whether host is empty (no match required), an exact host with no
-// wildcard, or "*.suffix" with a non-empty suffix.
+// wildcard, or "*.suffix" with a non-empty suffix that carries no port -- billingHostMatches
+// strips a port from the request's own host before comparing, so a port in the pattern could
+// never match.
 func validBillingHost(host string) bool {
 	if host == "" || !strings.Contains(host, "*") {
 		return true
 	}
 	suffix, ok := strings.CutPrefix(host, "*.")
-	return ok && suffix != "" && !strings.Contains(suffix, "*")
+	return ok && suffix != "" && !strings.Contains(suffix, "*") && !strings.Contains(suffix, ":")
 }
 
 // Classify returns the [Billing] that r implies: the host's own rules (in order), then
@@ -119,9 +157,9 @@ func (c *BillingClassifier) Classify(r BillingRequest) Billing {
 	if hasCred {
 		// Any other credential -- another Authorization scheme or bearer, a JWT included -- is
 		// billed as api by default (design §7.1).
-		return Billing{Mode: BillingAPI, Rule: "default-credential"}
+		return Billing{Mode: BillingAPI, Rule: ruleDefaultCredential}
 	}
-	return Billing{Mode: BillingUnknown, Rule: "no-credential"}
+	return Billing{Mode: BillingUnknown, Rule: ruleNoCredential}
 }
 
 // billingRuleMatches reports whether rule matches r, whose credential credentialOf already
@@ -155,12 +193,15 @@ func billingHostMatches(pattern, host string) bool {
 	return strings.EqualFold(stripHostPort(pattern), host)
 }
 
-// stripHostPort removes a trailing ":port" from host, if present.
+// stripHostPort removes a port from host, if present: "example.com:443" and "[::1]:443" both
+// become their bare host. A host with no port -- including a bare IPv6 literal with no brackets,
+// such as "::1" -- comes back unchanged except for brackets, which are stripped from
+// "[::1]" too.
 func stripHostPort(host string) string {
-	if i := strings.LastIndex(host, ":"); i != -1 {
-		return host[:i]
+	if h, _, err := netpkg.SplitHostPort(host); err == nil {
+		return h
 	}
-	return host
+	return strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 }
 
 // fixedBilling applies accountant's fixed rule list (design §7.1) to r. ok is false when none of
@@ -168,22 +209,28 @@ func stripHostPort(host string) string {
 func fixedBilling(r BillingRequest) (Billing, bool) {
 	for _, name := range apiKeyHeaders {
 		if headerGet(r.Header, name) != "" {
-			return Billing{Mode: BillingAPI, Rule: "api-key-header"}, true
+			return Billing{Mode: BillingAPI, Rule: ruleAPIKeyHeader}, true
 		}
 	}
 
+	// A header that exists but holds only whitespace carries no credential, the same as an absent
+	// header: strings.Fields of it is empty, so it falls through every rule below.
 	auth := headerGet(r.Header, "Authorization")
+	if strings.TrimSpace(auth) == "" {
+		auth = ""
+	}
 	fields := strings.Fields(auth)
 
 	if len(fields) > 0 && strings.EqualFold(fields[0], sigV4Scheme) {
-		return Billing{Mode: BillingAPI, Rule: "sigv4"}, true
+		return Billing{Mode: BillingAPI, Rule: ruleSigV4}, true
 	}
 	// Basic auth names no LLM provider's own credential shape. Until a host shows otherwise, it
 	// stays unknown rather than defaulting to api (design §7.1).
 	if len(fields) > 0 && strings.EqualFold(fields[0], "Basic") {
-		return Billing{Mode: BillingUnknown, Rule: "basic-auth"}, true
+		return Billing{Mode: BillingUnknown, Rule: ruleBasicAuth}, true
 	}
 
+	// Bearer with no token (one field, just the scheme) carries no credential either.
 	isBearer := len(fields) == 2 && strings.EqualFold(fields[0], "Bearer")
 	var token string
 	if isBearer {
@@ -191,20 +238,20 @@ func fixedBilling(r BillingRequest) (Billing, bool) {
 	}
 
 	if isBearer && strings.HasPrefix(token, "sk-ant-oat") {
-		return Billing{Mode: BillingSubscription, Rule: "anthropic-oauth"}, true
+		return Billing{Mode: BillingSubscription, Rule: ruleAnthropicOAuth}, true
 	}
 
 	if headerGet(r.Header, "Chatgpt-Account-Id") != "" ||
 		(billingHostMatches("chatgpt.com", r.Host) && strings.HasPrefix(r.Path, "/backend-api/codex/")) {
-		return Billing{Mode: BillingSubscription, Rule: "chatgpt-codex"}, true
+		return Billing{Mode: BillingSubscription, Rule: ruleChatGPTCodex}, true
 	}
 
 	if billingHostMatches("cloudcode-pa.googleapis.com", r.Host) && strings.HasPrefix(r.Path, "/v1internal:") {
-		return Billing{Mode: BillingSubscription, Rule: "gemini-code-assist"}, true
+		return Billing{Mode: BillingSubscription, Rule: ruleGeminiCodeAssist}, true
 	}
 
 	if isBearer && (strings.HasPrefix(token, "sk-") || strings.HasPrefix(token, "AIza") || strings.HasPrefix(token, "ya29.")) {
-		return Billing{Mode: BillingAPI, Rule: "bearer-api-key"}, true
+		return Billing{Mode: BillingAPI, Rule: ruleBearerAPIKey}, true
 	}
 
 	return Billing{}, false
@@ -239,7 +286,8 @@ func headerGet(h http.Header, name string) string {
 
 // credentialOf returns the request's credential -- whichever of apiKeyHeaders is first non-empty,
 // else the Bearer token, else the Authorization header's whole value -- and whether h carried any
-// credential at all.
+// credential at all. An Authorization value that is empty after [strings.TrimSpace], or a bare
+// "Bearer" with no token, carries no credential either, the same as an absent header.
 func credentialOf(h http.Header) (cred string, present bool) {
 	for _, name := range apiKeyHeaders {
 		if v := headerGet(h, name); v != "" {
@@ -247,10 +295,13 @@ func credentialOf(h http.Header) (cred string, present bool) {
 		}
 	}
 	auth := headerGet(h, "Authorization")
-	if auth == "" {
+	if strings.TrimSpace(auth) == "" {
 		return "", false
 	}
 	fields := strings.Fields(auth)
+	if len(fields) == 1 && strings.EqualFold(fields[0], "Bearer") {
+		return "", false
+	}
 	if len(fields) == 2 && strings.EqualFold(fields[0], "Bearer") {
 		return fields[1], true
 	}

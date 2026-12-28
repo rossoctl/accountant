@@ -207,10 +207,16 @@ func TestBillingFrom(t *testing.T) {
 			wantRule: "default-credential",
 		},
 		{
-			name:     "malformed Bearer (no token) -> api by default",
+			name:     "Bearer with no token (one field, just the scheme) carries no credential -> unknown",
 			h:        http.Header{"Authorization": []string{"Bearer"}},
-			want:     BillingAPI,
-			wantRule: "default-credential",
+			want:     BillingUnknown,
+			wantRule: "no-credential",
+		},
+		{
+			name:     "Authorization present but whitespace-only carries no credential -> unknown",
+			h:        http.Header{"Authorization": []string{" "}},
+			want:     BillingUnknown,
+			wantRule: "no-credential",
 		},
 		{
 			name:     "no credential -> unknown",
@@ -380,6 +386,70 @@ func TestBillingClassifier_HostRulesWinOverFixedList(t *testing.T) {
 			t.Fatalf("Classify = {%q, %q}, want {%q, %q}", got.Mode, got.Rule, BillingAPI, "api-key-header")
 		}
 	})
+
+	t.Run("PathPrefix matches", func(t *testing.T) {
+		c, err := NewBillingClassifier(BillingRule{Name: "gateway-v2", PathPrefix: "/v2/", Mode: BillingSubscription})
+		if err != nil {
+			t.Fatalf("NewBillingClassifier: %v", err)
+		}
+		got := c.Classify(BillingRequest{Path: "/v2/chat/completions"})
+		if got.Mode != BillingSubscription || got.Rule != "gateway-v2" {
+			t.Fatalf("Classify = {%q, %q}, want {%q, %q}", got.Mode, got.Rule, BillingSubscription, "gateway-v2")
+		}
+	})
+
+	t.Run("PathPrefix does not match a different path", func(t *testing.T) {
+		c, err := NewBillingClassifier(BillingRule{Name: "gateway-v2", PathPrefix: "/v2/", Mode: BillingSubscription})
+		if err != nil {
+			t.Fatalf("NewBillingClassifier: %v", err)
+		}
+		got := c.Classify(BillingRequest{Path: "/v1/chat/completions"})
+		if got.Rule == "gateway-v2" {
+			t.Fatalf("Classify matched gateway-v2 for a path outside its PathPrefix")
+		}
+	})
+
+	t.Run("Header present with an empty value does not match", func(t *testing.T) {
+		c, err := NewBillingClassifier(BillingRule{Name: "internal-gateway", Header: "X-Internal-Gateway", Mode: BillingSubscription})
+		if err != nil {
+			t.Fatalf("NewBillingClassifier: %v", err)
+		}
+		got := c.Classify(BillingRequest{Header: http.Header{"X-Internal-Gateway": []string{""}}})
+		if got.Rule == "internal-gateway" {
+			t.Fatalf("Classify matched internal-gateway on an empty header value")
+		}
+	})
+
+	t.Run("Host and PathPrefix together both must match", func(t *testing.T) {
+		c, err := NewBillingClassifier(BillingRule{
+			Name:       "internal-gateway",
+			Host:       "gateway.example.com",
+			PathPrefix: "/v2/",
+			Mode:       BillingSubscription,
+		})
+		if err != nil {
+			t.Fatalf("NewBillingClassifier: %v", err)
+		}
+
+		cases := []struct {
+			name      string
+			r         BillingRequest
+			wantMatch bool
+		}{
+			{"neither matches", BillingRequest{Host: "other.example.com", Path: "/v1/x"}, false},
+			{"only Host matches", BillingRequest{Host: "gateway.example.com", Path: "/v1/x"}, false},
+			{"only PathPrefix matches", BillingRequest{Host: "other.example.com", Path: "/v2/x"}, false},
+			{"both match", BillingRequest{Host: "gateway.example.com", Path: "/v2/x"}, true},
+		}
+		for _, cc := range cases {
+			t.Run(cc.name, func(t *testing.T) {
+				got := c.Classify(cc.r).Rule == "internal-gateway"
+				if got != cc.wantMatch {
+					t.Fatalf("Classify(%+v) matched internal-gateway = %v, want %v", cc.r, got, cc.wantMatch)
+				}
+			})
+		}
+	})
 }
 
 // TestNewBillingClassifier_Validation pins the errors NewBillingClassifier returns.
@@ -418,6 +488,18 @@ func TestNewBillingClassifier_Validation(t *testing.T) {
 		{
 			name:  "malformed Host: bare wildcard with empty suffix",
 			rules: []BillingRule{{Name: "bad-host", Host: "*.", Mode: BillingAPI}},
+		},
+		{
+			name:  "malformed Host: wildcard with a port",
+			rules: []BillingRule{{Name: "bad-host", Host: "*.example.com:443", Mode: BillingAPI}},
+		},
+		{
+			name:  "Name reuses a fixed rule name",
+			rules: []BillingRule{{Name: "bearer-api-key", Header: "X-Flag", Mode: BillingSubscription}},
+		},
+		{
+			name:  "Name reuses the default rule name",
+			rules: []BillingRule{{Name: "default-credential", Header: "X-Flag", Mode: BillingSubscription}},
 		},
 	}
 
@@ -465,6 +547,10 @@ func TestBillingClassifier_HostMatch(t *testing.T) {
 		{"wildcard match ignores a port", "*.example.com", "sub.example.com:8443", true},
 		{"wildcard match is case-insensitive", "*.Example.COM", "Sub.example.com", true},
 		{"unrelated host does not match", "example.com", "other.com", false},
+		{"exact match against a bracketed IPv6 literal with a port", "::1", "[::1]:443", true},
+		{"exact match against a bracketed IPv6 literal with no port", "::1", "[::1]", true},
+		{"exact match against a bare IPv6 literal with no port", "::1", "::1", true},
+		{"unrelated IPv6 literal does not match", "::1", "::2", false},
 	}
 
 	for _, c := range cases {
