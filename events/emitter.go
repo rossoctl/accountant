@@ -40,7 +40,7 @@ type Emitter struct {
 	statsExtras   func() map[string]any
 
 	seq          atomic.Uint64
-	refused      atomic.Uint64 // a validation rule in §7 failed (E7/E8); counted as a record
+	refused      atomic.Uint64 // a validation rule in §7 failed (E7/E8), or a keepalive Call in the default mode (§6.15.3); counted as a record
 	exportErrors atomic.Uint64 // the OTel export path failed, after a record was already emitted (§6.11: a count of errors, not of records)
 	emitted      atomic.Uint64 // records handed to the OTel logger (§6.11 stats.emitted); counted in emit
 	extraDropped atomic.Uint64 // a §6.12 extra value dropped (undeclared key, type mismatch, not finite, over the per-event limit); §6.11 stats.extra_dropped

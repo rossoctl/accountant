@@ -695,7 +695,7 @@ operations that the accountant applied again.
 | `latency_ms` | int? | H | |
 | `id` | string? | H→M | `id_hash("call", CallFacts.ID)`. Equals the `call.id` of the call's own event (§6.15). The double-count rule (§6.15.2) needs it. |
 | `reason` | enum? | H | Why the host made the call, as `call.reason` (§6.15). |
-| `cost` | float? | H | What the call cost, in `cost.currency`: the provider's or the gateway's own figure (`CallUsage.CostUSD`, in US dollars) when it reports one and `cost.currency` is `usd`, else the host's price in `cost.currency`. The host never sends a dollar figure under another currency. The sum over a request is the cost of Context Guru's own model calls (the dashboard's `cg_llm_cost_usd`). |
+| `cost` | float? | H | What the call cost, in `cost.currency`: the provider's or the gateway's own figure (`CallUsage.CostUSD`, in US dollars) when it reports one and `cost.currency` is `usd`, else the host's price in `cost.currency`. The host never sends a dollar figure under another currency. The sum over a request is the cost of the inline host calls of that request. The full cost of the host's own model calls is counted from the `accountant.call` events (§6.15.2), because a late call is in no request's `acct.ops`. |
 
 The host gives the H fields for each spend operation in `HostFacts.Calls`, keyed by the operation's `ID`.
 
@@ -873,7 +873,7 @@ Every 60 seconds, and at shutdown. It carries §6.1 plus counters since `run_id`
 | Field | Meaning |
 |---|---|
 | `stats.emitted` | Events handed to the OTel logger. |
-| `stats.refused` | Events the module refused (a validation rule in §7 failed). |
+| `stats.refused` | Events the module refused. There are two causes: a validation rule in §7 failed, or a `Call` with reason `keepalive` came in the default mode (§6.15.3). |
 | `stats.export_errors` | Export errors reported to `events.ExportErrorHandler`, when the host wires it. A count of errors, not of records: one error can stand for a whole batch. The OTel error handler is global, so it can also count errors of the host's other telemetry. Read it as a signal, not as a loss figure. |
 | `stats.uptime_s` | |
 | `stats.extra_dropped` | Extra values the module dropped (§6.12): an undeclared key, a wrong type, or a value out of range. |
@@ -991,7 +991,7 @@ These values are not sent, because other fields already give them. A host must n
 | Pings in a gap; a manual ping | The ping events of the window; `cg.ping.kind` `manual`. |
 | Tokens by cache effect kind (keep-alive, TTL, ended, total) | Sum of `cache.effects` by `kind`. |
 | Saved and caused tokens, and savings, for each component | Sum of `acct.ops` by `operator`. |
-| Cost of the host's own model calls | The `call.cost` of the `accountant.call` events, plus the `cg.ping.cost` of the `accountant.ping` events of a run that still sends them (§6.15.2). |
+| Cost of the host's own model calls | The `calls` view (§9.1). It adds three terms (§6.15.2): the `call.cost` of the `accountant.call` events; the `cg.ping.cost` of the `accountant.ping` events of a run that still sends them; and the `acct.ops[].call.cost` of the spend entries with no `call.id`, from a host that sends no call events. |
 | Expands caused by the sweep | `cg.expand.by_origin` with `origin` `sweep`. |
 | Deferred and filtered tool counts and tokens | `tools.decl` by `state`. |
 | A digest of the tool declarations | `tools.decl[].id`. |
@@ -1089,6 +1089,7 @@ it for the switch of §6.15.3. Every other reason names a host concept, so the h
 | `WithKeepAliveCalls` | `accountant.call` with reason `keepalive` | `accountant.call` |
 
 - So a run never sends one keep-alive as both a ping and a call, also when the host code calls both methods.
+- With `WithKeepAliveCalls`, the module cannot find a duplicate: a converted ping has no `call.id`. So a host calls only one of `Ping` and `Call` for one keep-alive decision.
 - A ping that the module converts has no `call.id` and no `call.parent_request_hash`: `accountant.Ping` has
   neither. A `cg.ping.kind` that is also a purpose value (`summary`, `sweep_question`) sets `call.purpose`.
 - A consumer counts keep-alives from `ping_events` plus the `call_events` with `call_reason = 'keepalive'`.

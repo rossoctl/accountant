@@ -167,11 +167,7 @@ func (e *Emitter) encodeCall(c Call) []attribute.KeyValue {
 		str("call.outcome", enumOrOther(f.Outcome, callOutcomes...))
 	}
 	if c.Call.Model != "" {
-		if modelIDPattern.MatchString(c.Call.Model) {
-			str("call.model", c.Call.Model)
-		} else {
-			str("call.model", otherValue)
-		}
+		str("call.model", modelIDOrOther(c.Call.Model))
 	}
 	if c.Call.Host != "" {
 		str("call.route.host_hash", e.hasher.idHash("host", c.Call.Host))

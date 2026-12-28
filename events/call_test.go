@@ -220,7 +220,7 @@ func TestPingAsCallWithOption(t *testing.T) {
 			Host: PingHostFacts{Fields: PingHostFields{
 				Kind: "summary", Index: intp(2), Outcome: outcome, ScheduledOffsetMs: intp(270000),
 				PrefixTokens: intp(8000), ProjectedCost: floatp(0.01), Cost: floatp(0.009), Currency: "usd",
-				RefuseReason: "max_pings",
+				RefuseReason: "max_pings", Status: intp(200), LatencyMs: intp(850),
 			}},
 		}
 	}
@@ -258,6 +258,17 @@ func TestPingAsCallWithOption(t *testing.T) {
 	}
 	if got := int64Attr(sent, "call.keepalive.scheduled_offset_ms"); got != 270000 {
 		t.Errorf("call.keepalive.scheduled_offset_ms = %d", got)
+	}
+	if got := int64Attr(sent, "call.status"); got != 200 {
+		t.Errorf("call.status = %d, want 200", got)
+	}
+	if got := int64Attr(sent, "call.latency_ms"); got != 850 {
+		t.Errorf("call.latency_ms = %d, want 850", got)
+	}
+	for key, want := range map[string]float64{"call.keepalive.projected_cost": 0.01, "call.cost": 0.009} {
+		if got, ok := float64Attr(sent, key); !ok || got != want {
+			t.Errorf("%s = %v, %v, want %v", key, got, ok, want)
+		}
 	}
 	oldTokens, _ := stringAttr(old.records[0], "cg.ping.tokens")
 	if got, _ := stringAttr(sent, "call.tokens"); got != oldTokens {
