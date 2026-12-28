@@ -984,9 +984,13 @@ the host still decides, and why each shared call behaves as it does:
 - **Compaction (R55).** `RequestMeta.Compaction` is `CompactionUnknown` after a compaction that the
   proxy found by phrase match. Otherwise it is empty (`proxy/agentcompaction.go`).
 - **Billing.** The proxy sets `Billing{Mode: BillingAPI}` on every request. It does not tell a
-  subscription from an API key. Cortex must set it from the credential by the rule in design §7.1,
-  using the library's `accountant.BillingFrom`. The proxy itself still hard-codes `BillingAPI`
-  until it adopts `BillingFrom` too (tracked in Cortex's own `docs/accounting-differences.json`).
+  subscription from an API key. Cortex must set it from the credential and the request's
+  destination by the rule in design §7.1, using the library's `accountant.NewBillingClassifier`
+  and its `Classify` (or `accountant.BillingFrom`, when only the headers are available). Cortex may
+  add its own `BillingRule`s -- for example for Copilot or a coding plan, which accountant's fixed
+  list does not cover -- and they run before accountant's fixed list. The proxy itself still
+  hard-codes `BillingAPI` until it adopts the classifier too (tracked in Cortex's own
+  `docs/accounting-differences.json`).
 
 ### W6.7 Metrics
 

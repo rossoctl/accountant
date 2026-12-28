@@ -135,10 +135,19 @@ func PingWindowID(thread string, start time.Time) string { return engine.PingWin
 
 // BillingFrom reads the client's upstream credential header (x-api-key, x-goog-api-key, api-key or
 // Authorization, as the request arrived, before any plugin rewrites it) and returns the [Billing]
-// it implies: an API key, an AWS SigV4 signature or a Google OAuth access token gives [BillingAPI]; an OAuth token from a subscription login gives [BillingSubscription]; anything
-// else, or no credential, gives [BillingUnknown]. It reads only the credential's type and returns no
-// part of the credential (R2). Every host calls this, so the hosts share one rule (design §7.1).
+// it implies, using accountant's fixed rule list only -- no host rules, host or path (design
+// §7.1). It reads only the credential's type and returns no part of the credential (R2). A host
+// that has its own rules, or that can also read the request's destination host and path, should
+// build a [BillingClassifier] with [NewBillingClassifier] and call its Classify instead.
 func BillingFrom(h http.Header) Billing { return engine.BillingFrom(h) }
+
+// NewBillingClassifier builds a [BillingClassifier] from the host's own billing rules, checked
+// first and in the order given -- the first match wins. accountant's fixed rule list and default
+// still run after them (design §7.1), so a host rule only needs to cover what it wants to
+// override. See [BillingRule] for the error NewBillingClassifier returns on a malformed rule.
+func NewBillingClassifier(rules ...BillingRule) (*BillingClassifier, error) {
+	return engine.NewBillingClassifier(rules...)
+}
 
 // SharedWarmFrom returns the [EntryFacts].SharedWarm of a request that forwarded fwd: the last
 // position that one of the siblings kept warm (R54). The host chooses the [Sibling] list.
@@ -321,22 +330,25 @@ const (
 
 // What a host reports.
 type (
-	RequestMeta = engine.RequestMeta
-	RequestOps  = engine.RequestOps
-	Operation   = engine.Operation
-	Thread      = engine.Thread
-	Body        = engine.Body
-	Breakpoint  = engine.Breakpoint
-	EntryFacts  = engine.EntryFacts
-	Provider    = engine.Provider
-	Usage       = engine.Usage
-	Billing     = engine.Billing
-	ModelCall   = engine.ModelCall
-	CallUsage   = engine.CallUsage
-	Ping        = engine.Ping
-	PingFacts   = engine.PingFacts
-	Sibling     = engine.Sibling
-	OpaqueCount = engine.OpaqueCount
+	RequestMeta       = engine.RequestMeta
+	RequestOps        = engine.RequestOps
+	Operation         = engine.Operation
+	Thread            = engine.Thread
+	Body              = engine.Body
+	Breakpoint        = engine.Breakpoint
+	EntryFacts        = engine.EntryFacts
+	Provider          = engine.Provider
+	Usage             = engine.Usage
+	Billing           = engine.Billing
+	BillingRequest    = engine.BillingRequest
+	BillingRule       = engine.BillingRule
+	BillingClassifier = engine.BillingClassifier
+	ModelCall         = engine.ModelCall
+	CallUsage         = engine.CallUsage
+	Ping              = engine.Ping
+	PingFacts         = engine.PingFacts
+	Sibling           = engine.Sibling
+	OpaqueCount       = engine.OpaqueCount
 )
 
 // Parts of an operation.
