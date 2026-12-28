@@ -41,8 +41,8 @@ func (h *Hasher) HashKeyID() string { return h.hashKeyID }
 
 // idHash computes id_hash(kind, value) = hex(HMAC-SHA256(key, kind + "\x00" + value)[:16])
 // (docs/events/events.md §5). kind names what value is: "user", "session", "thread", "request",
-// "provider_request", "tenant", "project", "workload", "host", "tool", "prefix", "change", "config", or
-// "x.<key>" for a hashed extra.
+// "provider_request", "tenant", "project", "workload", "host", "tool", "prefix", "change", "config", "call",
+// or "x.<key>" for a hashed extra.
 func (h *Hasher) idHash(kind, value string) string {
 	mac := hmac.New(sha256.New, h.key)
 	mac.Write([]byte(kind))

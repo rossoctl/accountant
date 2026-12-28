@@ -21,7 +21,8 @@ type Names struct {
 	Reasons map[string][]string
 	// Enums is the values of every other host enum, keyed by field name: "cg.sweep.warm_gate",
 	// "cg.defer.client_search_disabled", "cg.defer.probe", "cg.ka.strategy", "cg.ka.skip_reason",
-	// "cache.host_miss_reason", "acct.ops.call.rejection".
+	// "cache.host_miss_reason", "acct.ops.call.rejection", "call.reason". The list of "call.reason" also
+	// serves acct.ops[].call.reason; the module adds the built-in value "keepalive" to it (§6.15).
 	Enums map[string][]string
 }
 

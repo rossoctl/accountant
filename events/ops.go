@@ -62,6 +62,11 @@ type OpsHostFacts struct {
 	MarkerBytes map[string]int
 	// Calls holds the H fields of acct.ops[].call, keyed by the operation's ID (docs/events/events.md §6.9).
 	Calls map[string]CallFacts
+	// AppliedCalls maps a rewrite operation's ID to the id of the host-made call whose result the rewrite
+	// applied (acct.ops[].applied_call, §6.9). The value is the Call.ID of that call's accountant.call event
+	// (§6.15); the module hashes it with id_hash("call", ...). An entry for an operation that is not a
+	// rewrite is ignored.
+	AppliedCalls map[string]string
 }
 
 // CallFacts holds the host-sourced (H) fields of acct.ops[].call for one spend operation
@@ -77,6 +82,14 @@ type CallFacts struct {
 	Rejection       string   // why the answer was not used; Names.Enums["acct.ops.call.rejection"], else "other"
 	LatencyMs       *int     // call latency
 	Cost            *float64 // what the call cost, in cost.currency
+
+	// ID is the id of the call's own accountant.call event (Call.ID, §6.15), so the two join on
+	// acct.ops[].call.id = call.id. The module hashes it with id_hash("call", ...). A host that emits a
+	// call event for this call must set it (the double-count rule of §6.15).
+	ID string
+	// Reason is why the host made the call: the host-declared Names.Enums["call.reason"] list plus the
+	// built-in "keepalive", else "other" (§6.15).
+	Reason string
 }
 
 // encodeOps encodes the §6.9 acct.ops list. ops are Result.Ops, inputs are Request.Ops (matched by id for
@@ -135,6 +148,9 @@ func (e *Emitter) opMap(op accountant.PricedOp, index map[string]*accountant.Ope
 	m["caused"] = tierMap(op.Caused)
 	if mb, ok := hf.MarkerBytes[op.OpID]; ok {
 		m["marker_bytes"] = mb
+	}
+	if id := hf.AppliedCalls[op.OpID]; id != "" && op.Kind == accountant.KindRewrite {
+		m["applied_call"] = e.hasher.idHash("call", id)
 	}
 	// size_before, size_after and at come from the matching input Operation. They are absent when
 	// reapplied: a re-applied operation has no input in this request (docs/events/events.md §6.9).
@@ -210,6 +226,12 @@ func (e *Emitter) callMap(mc *accountant.ModelCall, cf CallFacts) map[string]any
 	}
 	if cf.Cost != nil {
 		m["cost"] = *cf.Cost
+	}
+	if cf.ID != "" {
+		m["id"] = e.hasher.idHash("call", cf.ID)
+	}
+	if cf.Reason != "" {
+		m["reason"] = e.callReason(cf.Reason)
 	}
 	return m
 }

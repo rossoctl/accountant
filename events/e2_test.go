@@ -74,11 +74,15 @@ var e2Allowlist = map[string]string{
 	"CacheHostFacts.HostMissReason": "host-declared enum (Names.Enums[\"cache.host_miss_reason\"]), else other",
 
 	// §6.9 operations.
-	"OpsHostFacts.MarkerBytes{key}": "an operation id, used only to index into acct.ops; never emitted as a string",
-	"OpsHostFacts.Calls{key}":       "an operation id, used only to index into acct.ops; never emitted as a string",
-	"CallFacts.Component":           "allowlisted (Names.Components), else other (opsOptionalEnum)",
-	"CallFacts.Purpose":             "fixed enum (opsOptionalEnum)",
-	"CallFacts.Rejection":           "host-declared enum (Names.Enums[\"acct.ops.call.rejection\"]), else other",
+	"OpsHostFacts.MarkerBytes{key}":   "an operation id, used only to index into acct.ops; never emitted as a string",
+	"OpsHostFacts.Calls{key}":         "an operation id, used only to index into acct.ops; never emitted as a string",
+	"CallFacts.Component":             "allowlisted (Names.Components), else other (opsOptionalEnum)",
+	"CallFacts.Purpose":               "fixed enum (opsOptionalEnum)",
+	"CallFacts.Rejection":             "host-declared enum (Names.Enums[\"acct.ops.call.rejection\"]), else other",
+	"CallFacts.ID":                    "hashed: id_hash(\"call\", ...) into acct.ops[].call.id",
+	"CallFacts.Reason":                "host-declared enum (Names.Enums[\"call.reason\"]) plus keepalive, else other (callReason)",
+	"OpsHostFacts.AppliedCalls{key}":  "an operation id, used only to index into acct.ops; never emitted as a string",
+	"OpsHostFacts.AppliedCalls{elem}": "hashed: id_hash(\"call\", ...) into acct.ops[].applied_call",
 
 	// §6.9.1-6.9.3 cg engine / components / keeper.
 	"CGEngineFacts.Mode":               "fixed enum (opsEnumOr)",
@@ -113,6 +117,26 @@ var e2Allowlist = map[string]string{
 	"PingHostFields.RefuseReason": "fixed enum (enumOrOther, pingRefuseReasons)",
 	"PingHostFields.ErrorKind":    "fixed enum (enumOrOther, pingErrorKinds)",
 	"PingHostFields.Currency":     "fixed enum (enumOrOther), same list as cost.currency",
+
+	// §6.6.2 error class.
+	"ErrorClassFacts.ProviderType": "fixed allowlist (enumOrOther, errorProviderTypes)",
+	"ErrorClassFacts.Class":        "fixed enum (enumOrOther, errorClasses)",
+
+	// §6.15 call.
+	"Call.Session":                "hashed: id_hash(\"session\", ...)",
+	"Call.ID":                     "hashed: id_hash(\"call\", ...) into call.id",
+	"Call.ParentRequestID":        "hashed: id_hash(\"request\", ...) into call.parent_request_hash",
+	"Call.Extra{key}":             "extra key: same as Request.Extra",
+	"CallHostFacts.ConfigJSON":    "hashed: same as HostFacts.ConfigJSON",
+	"CallHostFields.Reason":       "host-declared enum (Names.Enums[\"call.reason\"]) plus keepalive, else other (callReason)",
+	"CallHostFields.Component":    "allowlisted (Names.Components), else other (opsOptionalEnum)",
+	"CallHostFields.Purpose":      "fixed enum (opsOptionalEnum)",
+	"CallHostFields.Outcome":      "fixed enum (enumOrOther, callOutcomes)",
+	"CallHostFields.ErrorKind":    "fixed enum (enumOrOther, pingErrorKinds)",
+	"CallHostFields.Currency":     "fixed enum (enumOrOther), same list as cost.currency",
+	"KeepAliveFacts.Window":       "hashed: id_hash(\"change\", ...) into call.keepalive.window",
+	"KeepAliveFacts.Kind":         "fixed enum (enumOrOther, pingKinds)",
+	"KeepAliveFacts.RefuseReason": "fixed enum (enumOrOther, pingRefuseReasons)",
 }
 
 // eventsPkgPath is this module's own package path, used to stop e2Walk at the boundary of the
@@ -181,7 +205,7 @@ func elemType(ft reflect.Type) reflect.Type {
 	return et
 }
 
-// e2Keys collects every e2Walk key reachable from Request, Ping and Signal, the module's
+// e2Keys collects every e2Walk key reachable from Request, Ping, Signal and Call, the module's
 // host-facing input types (docs/events/events.md §8).
 func e2Keys() map[string]bool {
 	visited := map[reflect.Type]bool{}
@@ -190,6 +214,7 @@ func e2Keys() map[string]bool {
 		reflect.TypeOf(Request{}),
 		reflect.TypeOf(Ping{}),
 		reflect.TypeOf(Signal{}),
+		reflect.TypeOf(Call{}),
 	} {
 		e2Walk(root, visited, func(key string) { keys[key] = true })
 	}

@@ -52,6 +52,9 @@ type ResponseFacts struct {
 	ToolUseBy map[string]int
 	// SSEBuffered is resp.sse_buffered: the host buffered the stream before it sent it. Optional.
 	SSEBuffered *bool
+	// Error is resp.error.* (§6.6.2): the class of an upstream error response. nil when the host has no
+	// class (no error, or the host did not classify it).
+	Error *ErrorClassFacts
 }
 
 // encodeResponse appends the §6.6 Response attributes of host to rec (docs/events/events.md §6.6).
@@ -85,6 +88,7 @@ func (e *Emitter) encodeResponse(rec *log.Record, host ResponseFacts, decls []To
 	if host.SSEBuffered != nil {
 		attrs = append(attrs, attribute.Bool("resp.sse_buffered", *host.SSEBuffered))
 	}
+	attrs = append(attrs, encodeErrorClass("resp.error", host.Error)...)
 	rec.AddAttributes(attrs...)
 }
 
