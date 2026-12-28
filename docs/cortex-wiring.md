@@ -1091,6 +1091,62 @@ hand. It calls these:
 **Why.** Each host had its own copy of this mapping. One copy never set `resp.error_kind`, so its failed
 requests had no error kind. One shared rule gives the same field for the same failure on every host.
 
+### W6.10 Late host calls: the price and the call event
+
+A **late call** is a model call that the host makes after the operations of its request were sealed. It is
+held until the response, runs in the background, or retries after an upstream error. It is in no request's
+`acct.ops`. Its `accountant.call` event is its only event record (events.md §6.15).
+
+**The calls.** For each late call, the host makes these calls, in this order:
+
+1. `price := accountant.CallCost(accountant.CallPriceInput{Call: call, Model: reqModel, At: reqAt, Endpoint: ep}, pricer)`. `reqAt` and `ep` are the parent request's `At` and endpoint, so the call gets the same rates as an inline call.
+   - `pricer` is the host's `SizedPricer`, the one it gives `accountant.Figure`.
+   - `ep` is the value the parent request gives `FigureInput.Endpoint`.
+2. `c := events.BuildLateCall(events.LateCall{...})`, with:
+   - `Cost: price.Cost()` and `Currency`, the unit of the host's rates;
+   - the ids: `Session`, `Thread`, `ID`, `ParentRequestID`;
+   - the host fields: `Reason`, `Component`, `Purpose`, `Status`, `Failure`, `Error`, `LatencyMs`.
+3. `emitter.Call(c)`.
+
+For an inline call (a spend operation of the request), the host sets `CallFacts.Cost =
+events.CallCostOf(call, accountant.CallCost(...).Cost(), currency)` and `CallFacts.ID` to the call's id. Then
+the two forms of one call have the same cost and the same `call.id` (events.md §6.15.2).
+
+**What the host still decides.**
+
+1. When a call runs, and whether it is late. The scheduling, the goroutine and the retry stay with the host.
+2. Its own reason values. Declare each one in `Names.Enums["call.reason"]` (for example `deferred`,
+   `retry_after_error`). A value that is not declared is sent as `other`.
+3. Its own ledger, metrics and session store. `CallCost` gives the price. The host books it where it books
+   other spend. The shared code books nothing.
+4. The unit of its rates (`usd`, `credits` or `other`). The accountant knows no currency.
+5. Where `Failure` comes from: `events.FailureOf(err, false)` for a Go error of the call, and
+   `providerfacts.ClassifyProviderError(status, body)` for `Error` on a 4xx.
+
+**How each host priced a call before.** Three rules priced the same call, so the same usage could get three
+costs:
+
+| Host | Path | Rule |
+|---|---|---|
+| Cortex | `core/accounting` `CallUSDCurrency` (ledger `spendRecord`, `bookDetached`) | Its own `TierUSD` over a `pricing.Resolver`, at the call's model, host and prompt size. `CostUSD` wins when the response states one. |
+| context-guru | `accrec.BuildCostFacts` (in `CallOps`, branch of #1845) | `accountant.RequestCost`: the stored-bill form, in which a 1-hour write pays the 5-minute rate plus the premium. |
+| context-guru | `takeDeferredUsage` dashboard row | `components.TokenRates.Cost`, with no 1-hour tier. |
+| both | `accountant.Figure`, `CallUSD` of an inline spend | Each tier at its own rate, at the call's own model and size. |
+
+`CallCost` is the `Figure` rule, and `Figure` now reads the same per-tier products (`priceCall`). So the
+price of an inline spend in the request figure and the price of a late call agree to the bit.
+
+**Why.**
+
+- One rule on all hosts. The two analyses of context-guru#1844 disagreed because a late call had no event, and
+  each host priced its calls its own way.
+- `CallCost` is in the root module, not in `host/` or `events/`. It must share code with `Figure`, which is
+  internal to the root. The nested modules require the root at a fixed version, so they take a plain
+  `*float64`, not the new `CallPrice` type. `events.BuildLateCall` and `events.CallCostOf` use only root names
+  that the current `events` require already has.
+- `BuildLateCall` sets `call.detached` to true and derives `call.outcome`, `call.error_kind` and the absent
+  fields (E4) from the facts. A host passes facts, never a field value it computed.
+
 ## W7. Recording and totals
 
 ### W7.1 From `Result` to `event.Saving`

@@ -2098,7 +2098,7 @@ and the same input gives the same reason.
 
 ### 6.8 Keep-alive costs
 
-A host prices a keep-alive ping, a cache miss and a billed request with these functions. It does not write the
+A host prices a keep-alive ping, a cache miss, a billed request and its own model call with these functions. It does not write the
 formula itself. All of them are pure and do no I/O. The rate table is the host's [SizedPricer] (§6.6).
 
 | Function | Result |
@@ -2108,16 +2108,18 @@ formula itself. All of them are pure and do no I/O. The rate table is the host's
 | `AvoidedMissesUSD(n, miss)` | `n x miss`, never negative. |
 | `RequestCost(RequestCostInput, p)` | The bill of one request, with the same bits as the bill that a host stores: `Input x input + CacheRead x read + CacheWrite x write5m + Output x output`, then `+ CacheWrite1h x premium`. Every write token is priced at the 5-minute rate. The `premium` is the 1-hour rate minus the 5-minute rate, and only when it is above 0. A 1-hour rate below the 5-minute rate has no premium, so those tokens stay at the 5-minute rate. Each product is rounded on its own, so no CPU fuses a multiply and an add. Every rate is at `PromptTokens`. When it is 0 or less, the tier is the one of the prompt `Input + CacheRead + CacheWrite`. A `CacheWrite1h` above `CacheWrite` is clamped to `CacheWrite`. |
 | `LatePingCost(LatePingInput, p)` | A ping that fires after its entry expired. It is a `RequestCost` with the prefix as a write: `FreshInput x input + Prefix x write5m + Output x output`, and with `OneHour` the prefix pays the premium on top. Every rate is at `PromptTokens`, or at the tier of a prompt of `Prefix + FreshInput` tokens when it is 0 or less. A write rate of 0 or less is unknown, as in `MissCost` (with `OneHour`, the 1-hour rate is checked too): the result is 0 and `estimated` is true. A ping with no prefix has no such check. |
+| `CallCost(CallPriceInput, p)` | One model call that the host made, inline or late, by the rule that `Figure` uses for the call of a `spend` (its `CallUSD`): `Input x input + CacheRead x read + (CacheWrite - CacheWrite1h) x write5m + CacheWrite1h x write1h + Output x output`. Every rate is at the call's own model (`Call.Model`, else `Model`) and at the call's own prompt size `Input + CacheRead + CacheWrite`, with `Endpoint`. Each product is rounded on its own, and `Figure` reads the same products, so a late call and an inline call of the same usage have the same bits. `CostUSD` is not read. `CallPrice.Unpriced` is `ping_result_unknown` for a call with no usage, `bad_usage` for a usage that fails check 8, and `no_rate` when every rate the pricer gave was 0 and estimated (an unknown model). `CallPrice.Cost()` is nil when the call is unpriced. |
 
 - **Unknown rate.** A model that the pricer does not know gives the pricer's dollars (0 for an unknown model) and `estimated` true. A write
-  rate of 0 or less in `MissCost` is unknown too. A host reads that as "unknown", never as "free". A guard that uses the result then
+  rate of 0 or less in `MissCost` is unknown too. `CallCost` reports an unknown model as `no_rate`, with no
+  cost (`CallPrice.Cost()` is nil). A host reads that as "unknown", never as "free". A guard that uses the result then
   fails open.
 - **The floor.** A miss never costs less than 0. A write rate at or below the read rate gives 0.
 - **What the host owns.** The size of the ping body (`FreshInput`), its output budget, and the prompt size
   that picks the tier (`PromptTokens`, when it is not `Prefix + FreshInput`) are facts about
   the host's own request. The host gives them. The library only prices them.
-- **Endpoint.** Each input struct (`PingInput`, `MissInput`, `RequestCostInput`, and `LatePingInput` through
-  its embedded `PingInput`) has an `Endpoint` field, passed to the pricer as `RequestContext.Endpoint`, for a
+- **Endpoint.** Each input struct (`PingInput`, `MissInput`, `RequestCostInput`, `CallPriceInput`, and
+  `LatePingInput` through its embedded `PingInput`) has an `Endpoint` field, passed to the pricer as `RequestContext.Endpoint`, for a
   host whose rates are keyed by endpoint. `""` (the default) means the model alone decides the rate.
 
 ### 6.9 The compaction point of the baseline

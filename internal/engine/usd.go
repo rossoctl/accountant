@@ -245,7 +245,7 @@ func Figure(in FigureInput, p SizedPricer) USDFigure {
 				}
 				cp := fp
 				cp.model = model
-				f.addCall(&cp, op, callSize(op.Call.Usage))
+				f.addCall(&cp, op)
 			}
 			continue
 		}
@@ -372,32 +372,17 @@ type opShare struct {
 	net  int
 }
 
-// addCall books the usage of a spend call as added, per tier, output included.
-func (f *USDFigure) addCall(fp *figurePricer, op PricedOp, size int64) {
-	u := op.Call.Usage
-	w5 := max(u.CacheWrite-u.CacheWrite1h, 0)
-	for _, t := range tierOrder {
-		n := 0
-		switch t {
-		case TierInput:
-			n = u.Input
-		case TierCacheRead:
-			n = u.CacheRead
-		case TierCacheWrite5m:
-			n = w5
-		case TierCacheWrite1h:
-			n = u.CacheWrite1h
-		case TierOutput:
-			n = u.Output
-		}
-		if n <= 0 {
+// addCall books the usage of a spend call as added, per tier, output included. It prices the call with
+// priceCall, the rule of [CallCost], so a late call of the same usage costs the same.
+func (f *USDFigure) addCall(fp *figurePricer, op PricedOp) {
+	b := priceCall(fp, op.Call.Usage)
+	f.Estimated = f.Estimated || b.estimated
+	for i, t := range tierOrder {
+		if !b.has[i] {
 			continue
 		}
-		rate, est := fp.rate(t, size)
-		cost := rate * float64(n)
-		f.Estimated = f.Estimated || est
-		f.CallUSD += cost
-		f.Lines = append(f.Lines, USDLine{Kind: op.Kind, Operator: op.Operator, Tier: t, Direction: DirAdded, USD: cost})
+		f.CallUSD += b.usd[i]
+		f.Lines = append(f.Lines, USDLine{Kind: op.Kind, Operator: op.Operator, Tier: t, Direction: DirAdded, USD: b.usd[i]})
 	}
 }
 
