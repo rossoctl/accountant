@@ -30,6 +30,10 @@ const maxErrorBody = 64 * 1024
 // A message can quote tool names, field paths and parts of the input, so it is never kept
 // (resp.error_kind is "never the error text" in the events spec). A known message is mapped to a Class,
 // and only its numbers are kept.
+//
+// The events module maps it to the resp.error.* and call.error.* facts with
+// events.ErrorClass(pe.Type, pe.Class, pe.PromptTokens, pe.MaxTokens, pe.Limit). This module may not import
+// that one, so the host makes the call. The argument order and types follow the fields of this struct.
 type ProviderError struct {
 	// Type is the provider's error.type (for example invalid_request_error). It is "" when the body names
 	// none, or when the value is not a plain lower-case identifier of at most 64 characters.

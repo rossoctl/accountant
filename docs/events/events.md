@@ -500,6 +500,19 @@ The request uses the prefix `resp.error.`. The call event (§6.15) uses `call.er
 | `resp.error.max_tokens` | int? | H | The `max_tokens` that the message states. |
 | `resp.error.limit_tokens` | int? | H | The limit that the message states, in tokens (for example the context window). |
 
+The host fills `ResponseFacts.Error` (and `CallFacts.Error`, `LateCallInput.Error`) with
+`events.ErrorClass(providerType, class, promptTokens, maxTokens, limitTokens)`. It is the one mapping from
+a classifier's result to the group:
+
+- If both strings are empty and no number is kept, it gives nil. The group is absent, not empty.
+- A number of 0 or less is absent: the message did not state it.
+- A number above the `int` range (only on a 32-bit build) is absent too. The function never gives a cut
+  number.
+- The strings pass unchanged. The encoder applies the allowlists above.
+
+A host with `providerfacts.ClassifyProviderError` (§10) passes the fields of its result in order:
+`events.ErrorClass(pe.Type, pe.Class, pe.PromptTokens, pe.MaxTokens, pe.Limit)`.
+
 `resp.error_kind` (§6.6) stays a closed list of kinds: transport failures, host failures and the upstream error status (`rate_limited`, `overloaded`, `upstream_error`). `resp.error.*` adds the class beside it. A
 mid-stream error on a 200 stream is out of scope in this version.
 
@@ -1649,6 +1662,7 @@ type Failure string // FailureNone, FailureUpstreamTimeout, ...Refused, ...DNS, 
                     // FailureClientCanceled, FailureProxy, FailureDenied
 func ErrorKind(status int, f Failure) string        // resp.error_kind, "" when none
 func FailureOf(err error, clientGone bool) Failure  // classifies a Go transport error
+func ErrorClass(providerType, class string, promptTokens, maxTokens, limitTokens int64) *ErrorClassFacts // resp.error.*, call.error.*; nil when none
 ```
 
 The `resp.error_kind` rule (§6.6):
@@ -1669,7 +1683,8 @@ call. A transport cause (DNS, TLS, refused) wins over a client that left at the 
 The provider error class is in the host module: `providerfacts.ClassifyProviderError(status, body)`. It
 gives the provider's error type, a fixed class (`prompt_too_long`, `max_tokens_too_large`,
 `request_too_large`) and the numbers of the message (prompt tokens, max tokens, limit). It never keeps the
-message text.
+message text. `events.ErrorClass(pe.Type, pe.Class, pe.PromptTokens, pe.MaxTokens, pe.Limit)`
+maps its result to `resp.error.*` and `call.error.*` (§6.6.2).
 
 ## 11. Left to the builder
 
