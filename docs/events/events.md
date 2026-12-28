@@ -500,7 +500,7 @@ The request uses the prefix `resp.error.`. The call event (§6.15) uses `call.er
 | `resp.error.max_tokens` | int? | H | The `max_tokens` that the message states. |
 | `resp.error.limit_tokens` | int? | H | The limit that the message states, in tokens (for example the context window). |
 
-`resp.error_kind` (§6.6) stays a closed list of transport kinds. `resp.error.*` adds the class beside it. A
+`resp.error_kind` (§6.6) stays a closed list of kinds: transport failures, host failures and the upstream error status (`rate_limited`, `overloaded`, `upstream_error`). `resp.error.*` adds the class beside it. A
 mid-stream error on a 200 stream is out of scope in this version.
 
 ### 6.7 Tokens and cost (request)
@@ -1656,7 +1656,12 @@ The `resp.error_kind` rule (§6.6):
 1. If the host gives a `Failure`, the kind is that value. A value outside the §6.6 list is "other" (E1).
 2. If the status is 429, the kind is `rate_limited`.
 3. If the status is 529, the kind is `overloaded`.
-4. Else the kind is absent. `resp.status` holds every other status.
+4. If the status is 400 or above, the kind is `upstream_error`: the upstream answered with an error.
+   `resp.status` holds the exact status, and `resp.error.*` (§6.6.2) the class of a 4xx.
+5. Else the kind is absent.
+
+A host that writes an error status itself (a gate refusal, a read limit) gives its own `Failure`, so that
+status never reads as `upstream_error`.
 
 A host maps each of its own errors to one `Failure`. `FailureOf` does this for a Go error of an upstream
 call. A transport cause (DNS, TLS, refused) wins over a client that left at the same time.

@@ -1072,8 +1072,10 @@ hand. It calls these:
 1. Map each of its own errors to one `events.Failure`. Examples:
    - A gate refusal is `FailureDenied`.
    - A body read limit or an internal error of the host is `FailureProxy`.
-   - A host error kind with no generic class (for example a refused upgrade) stays `FailureNone`, or
-     becomes "other" if the host passes it as is.
+   - A host error kind with no generic class (for example a refused upgrade) becomes "other": the host
+     passes it as is. It never stays `FailureNone` when the host writes an error status itself, because
+     a status of 400 or above with `FailureNone` reads as `upstream_error` (§10.1 of `events.md`, rule 4).
+   - `FailureNone` is only for a request that the host forwarded, and whose status the upstream gave.
 2. Measure the timing points. If the host reads the whole body before its clock starts, set
    `LastRequestByte` to `Start`.
 3. Set every field the builder does not set. The builder sets only these:

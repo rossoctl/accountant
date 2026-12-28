@@ -29,6 +29,7 @@ const (
 	// FailureUpstreamTLS: the TLS handshake with upstream failed, or the certificate did not verify.
 	FailureUpstreamTLS Failure = "upstream_tls"
 	// FailureUpstream: the upstream call failed for another cause, or the upstream answer broke off.
+	// ErrorKind also gives this kind for an upstream status of 400 or above with FailureNone.
 	FailureUpstream Failure = "upstream_error"
 	// FailureClientCanceled: the client left before the response ended.
 	FailureClientCanceled Failure = "client_canceled"
@@ -44,10 +45,12 @@ const (
 //  1. If f is not FailureNone, the result is f. A value outside the §6.6 list becomes "other" (E1).
 //  2. If status is 429, the result is "rate_limited".
 //  3. If status is 529 (the provider is overloaded), the result is "overloaded".
-//  4. Else the result is "". resp.status already holds any other status.
+//  4. If status is 400 or above, the result is "upstream_error": the upstream answered with an error.
+//  5. Else the result is "".
 //
 // The host failure wins over the status because it names what went wrong: for example a client that
-// left a 200 stream is client_canceled.
+// left a 200 stream is client_canceled. So a host that writes an error status itself (a gate refusal,
+// a read limit) gives its own Failure, and the status alone never reads as an upstream error.
 func ErrorKind(status int, f Failure) string {
 	if f != FailureNone {
 		return enumOrOther(string(f), respErrorKinds...)
@@ -57,9 +60,11 @@ func ErrorKind(status int, f Failure) string {
 		return "rate_limited"
 	case 529:
 		return "overloaded"
-	default:
-		return ""
 	}
+	if status >= 400 {
+		return string(FailureUpstream)
+	}
+	return ""
 }
 
 // FailureOf classifies the Go error of an upstream call that got no response, or whose response broke
