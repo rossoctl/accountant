@@ -5,6 +5,9 @@
 // import another host's own library, and a host's own provider type is a host dependency this
 // table does not need -- it only needs to know the wire dialect, not which company serves it.
 //
+// ClassifyProviderError (providererror.go) is the second fact this package reads from a provider: the
+// fixed class and the numbers of a 4xx error body, never its text.
+//
 // Classify (choosing a Provider from a request) stays with each host: it is whichever host's own
 // routing already decided -- an endpoint path's wire dialect, or a provider value its own request
 // pipeline set -- not a generic concept this package can read for itself.

@@ -1388,6 +1388,52 @@ Both hosts need:
 3. Monotonic timing points: `t0`, last request byte, forward, connect, first byte, first token, end.
 4. Per-thread memory of the previous `t0` and response end, for the gaps.
 
+### 10.1 Shared host helpers
+
+Hosts do not write their own mapping to `HostFacts`. They call these helpers, so every host fills the same
+fields by the same rule.
+
+```go
+package events
+
+type TimingPoints struct {
+    Start, LastRequestByte, Forward, FirstByte, FirstToken, End time.Time // zero: not seen
+    Connect       time.Duration
+    ConnectReused bool
+}
+func TimingFromPoints(p TimingPoints) TimingFacts // §6.4 anchor pairs
+
+type RouteInput struct{ Tenant, Project, Provider, ModelRequested, ClientName, ClientVersion string }
+type ResponseInput struct {
+    Status      int
+    Failure     Failure
+    StopReason  string
+    SSEBuffered *bool
+}
+func ResponseFromInput(r ResponseInput) ResponseFacts
+func BuildHostFacts(route RouteInput, resp ResponseInput, timing TimingPoints) HostFacts
+
+type Failure string // FailureNone, FailureUpstreamTimeout, ...Refused, ...DNS, ...TLS, FailureUpstream,
+                    // FailureClientCanceled, FailureProxy, FailureDenied
+func ErrorKind(status int, f Failure) string        // resp.error_kind, "" when none
+func FailureOf(err error, clientGone bool) Failure  // classifies a Go transport error
+```
+
+The `resp.error_kind` rule (§6.6):
+
+1. If the host gives a `Failure`, the kind is that value. A value outside the §6.6 list is "other" (E1).
+2. If the status is 429, the kind is `rate_limited`.
+3. If the status is 529, the kind is `overloaded`.
+4. Else the kind is absent. `resp.status` holds every other status.
+
+A host maps each of its own errors to one `Failure`. `FailureOf` does this for a Go error of an upstream
+call. A transport cause (DNS, TLS, refused) wins over a client that left at the same time.
+
+The provider error class is in the host module: `providerfacts.ClassifyProviderError(status, body)`. It
+gives the provider's error type, a fixed class (`prompt_too_long`, `max_tokens_too_large`,
+`request_too_large`) and the numbers of the message (prompt tokens, max tokens, limit). It never keeps the
+message text.
+
 ## 11. Left to the builder
 
 - The exact Go names of `HostFacts` and `PingHostFacts`, and which fields are pointers.
