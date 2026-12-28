@@ -1076,8 +1076,17 @@ hand. It calls these:
      becomes "other" if the host passes it as is.
 2. Measure the timing points. If the host reads the whole body before its clock starts, set
    `LastRequestByte` to `Start`.
-3. Set the fields the builder does not set: `resp.bytes`, `resp.tool_use_by`, the structure, the cost,
-   `time.tz_offset_min` and `time.cg_engine_ms`.
+3. Set every field the builder does not set. The builder sets only these:
+   - identity: `TenantHash` and `ProjectHash`;
+   - route: `ClientName`, `ClientVersion`, `Provider` and `ModelRequested`;
+   - timing: the §6.4 durations from the points;
+   - response: `Status`, `ErrorKind`, `StopReason` and `SSEBuffered`.
+
+   All other `HostFacts` fields stay with the host. Examples: `identity.user_hash`, `workload_hash`,
+   `thread.turn`, `route.dialect`, `route.host_hash`, `model.context_window`, `params.*`, `resp.bytes`,
+   `resp.blk.*`, `resp.tool_use_by`, the `limit.*` group, the trigger, the tool declarations, the cache
+   and ops host facts, the plugins, the structure, the cost, `time.tz_offset_min` and
+   `time.cg_engine_ms`.
 
 **Why.** Each host had its own copy of this mapping. One copy never set `resp.error_kind`, so its failed
 requests had no error kind. One shared rule gives the same field for the same failure on every host.

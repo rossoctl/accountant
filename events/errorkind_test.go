@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -39,6 +40,9 @@ func TestFailureOf(t *testing.T) {
 		{"refused", wrapURL(os.NewSyscallError("connect", syscall.ECONNREFUSED)), false, FailureUpstreamRefused},
 		{"tls unknown authority", wrapURL(x509.UnknownAuthorityError{}), false, FailureUpstreamTLS},
 		{"tls remote alert under a dial error", wrapURL(alert), false, FailureUpstreamTLS},
+		{"tls record header", wrapURL(tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}), false, FailureUpstreamTLS},
+		{"tls certificate verification", wrapURL(&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}), false, FailureUpstreamTLS},
+		{"tls certificate invalid", wrapURL(x509.CertificateInvalidError{Reason: x509.Expired}), false, FailureUpstreamTLS},
 		{"deadline", wrapURL(context.DeadlineExceeded), false, FailureUpstreamTimeout},
 		{"os deadline", fmt.Errorf("read: %w", os.ErrDeadlineExceeded), false, FailureUpstreamTimeout},
 		{"net timeout", wrapURL(timeoutErr{}), false, FailureUpstreamTimeout},

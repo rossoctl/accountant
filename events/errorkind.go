@@ -77,6 +77,9 @@ func ErrorKind(status int, f Failure) string {
 //  6. Any other error is FailureUpstream.
 //
 // A transport cause (1 to 3) wins over clientGone because it names the real failure.
+//
+// clientGone wins over a deadline (rule 4 before rule 5). If the host's own deadline fired first and
+// the client left after it, pass clientGone false, so the result is FailureUpstreamTimeout.
 func FailureOf(err error, clientGone bool) Failure {
 	if err == nil {
 		return FailureNone

@@ -18,9 +18,12 @@ type TimingPoints struct {
 	FirstByte time.Time
 	// FirstToken is the first content delta of a stream. Zero for a response that is not a stream.
 	FirstToken time.Time
-	// End is the host sent the last byte to the client.
+	// End is the host sent the last byte to the client. response_end_ms is Forward to End. A host that
+	// buffers the stream (resp.sse_buffered) sends its last byte after the last upstream byte, so its
+	// response_end_ms includes the buffer time.
 	End time.Time
-	// Connect is the dial and TLS time to upstream. Zero when the host did not measure it.
+	// Connect is the dial and TLS time to upstream. Zero when the host did not measure it. connect_ms
+	// is whole milliseconds, so a measured connect under 1 ms is written as 0.
 	Connect time.Duration
 	// ConnectReused is true when the host used a pooled connection. connect_ms is then absent.
 	ConnectReused bool
