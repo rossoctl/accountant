@@ -1,6 +1,10 @@
 package events
 
-import "go.opentelemetry.io/otel/attribute"
+import (
+	"math"
+
+	"go.opentelemetry.io/otel/attribute"
+)
 
 // errorProviderTypes is the allowlist of the provider's error type (resp.error.provider_type and
 // call.error.provider_type, docs/events/events.md §6.6.2). It is the error.type values that the provider
@@ -35,26 +39,34 @@ type ErrorClassFacts struct {
 // pe.PromptTokens, pe.MaxTokens and pe.Limit unchanged.
 //
 // The rules:
-//   - If both strings are "" and no number is above 0, the result is nil: the group is absent, not empty.
+//   - If both strings are "" and no number is kept, the result is nil: the group is absent, not empty.
 //     The zero ProviderError (no 4xx, or a body that is not an error document) is this case.
 //   - If a number is 0 or less (the message did not state it), that field is absent (nil).
+//   - If a number is above math.MaxInt (only possible on a 32-bit build), that field is absent too. The
+//     function never gives a cut number.
 //   - Strings pass unchanged. encodeErrorClass applies the allowlists at encode time.
 func ErrorClass(providerType, class string, promptTokens, maxTokens, limitTokens int64) *ErrorClassFacts {
-	if providerType == "" && class == "" && promptTokens <= 0 && maxTokens <= 0 && limitTokens <= 0 {
-		return nil
-	}
-	return &ErrorClassFacts{
+	f := &ErrorClassFacts{
 		ProviderType: providerType,
 		Class:        class,
 		PromptTokens: positiveTokens(promptTokens),
 		MaxTokens:    positiveTokens(maxTokens),
 		LimitTokens:  positiveTokens(limitTokens),
 	}
+	if f.ProviderType == "" && f.Class == "" && f.PromptTokens == nil && f.MaxTokens == nil && f.LimitTokens == nil {
+		return nil
+	}
+	return f
 }
 
-// positiveTokens gives a pointer to n, or nil when n is 0 or less (absent: the message did not state it).
-func positiveTokens(n int64) *int {
-	if n <= 0 {
+// positiveTokens gives a pointer to n, or nil when n is absent: 0 or less (the message did not state it), or
+// above math.MaxInt (it does not fit in an int on a 32-bit build, and a cut number would be wrong).
+func positiveTokens(n int64) *int { return tokensUpTo(n, math.MaxInt) }
+
+// tokensUpTo is positiveTokens with the upper bound as an argument, so that a test can check the bound of
+// a 32-bit build on any platform.
+func tokensUpTo(n, upTo int64) *int {
+	if n <= 0 || n > upTo {
 		return nil
 	}
 	v := int(n)

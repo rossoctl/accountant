@@ -1,6 +1,7 @@
 package events
 
 import (
+	"math"
 	"reflect"
 	"testing"
 )
@@ -57,5 +58,27 @@ func TestErrorClassEncodes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("attrs = %v, want %v", got, want)
+	}
+}
+
+func TestErrorClassNumbersOnly(t *testing.T) {
+	got := ErrorClass("", "", 100, 0, 0)
+	want := &ErrorClassFacts{PromptTokens: ptrInt(100)}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ErrorClass = %+v, want %+v", got, want)
+	}
+}
+
+// TestTokensUpToBound checks the bound of a 32-bit build on any platform: a number above the int range is
+// absent, never cut.
+func TestTokensUpToBound(t *testing.T) {
+	if got := tokensUpTo(math.MaxInt32, math.MaxInt32); got == nil || *got != math.MaxInt32 {
+		t.Fatalf("tokensUpTo(MaxInt32) = %v, want %d", got, math.MaxInt32)
+	}
+	if got := tokensUpTo(math.MaxInt32+1, math.MaxInt32); got != nil {
+		t.Fatalf("tokensUpTo(MaxInt32+1) = %d, want nil", *got)
+	}
+	if got := positiveTokens(math.MaxInt); got == nil || *got != math.MaxInt {
+		t.Fatalf("positiveTokens(MaxInt) = %v, want %d", got, math.MaxInt)
 	}
 }

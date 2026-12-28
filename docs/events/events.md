@@ -504,8 +504,10 @@ The host fills `ResponseFacts.Error` (and `CallFacts.Error`, `LateCallInput.Erro
 `events.ErrorClass(providerType, class, promptTokens, maxTokens, limitTokens)`. It is the one mapping from
 a classifier's result to the group:
 
-- If both strings are empty and no number is above 0, it gives nil. The group is absent, not empty.
+- If both strings are empty and no number is kept, it gives nil. The group is absent, not empty.
 - A number of 0 or less is absent: the message did not state it.
+- A number above the `int` range (only on a 32-bit build) is absent too. The function never gives a cut
+  number.
 - The strings pass unchanged. The encoder applies the allowlists above.
 
 A host with `providerfacts.ClassifyProviderError` (§10) passes the fields of its result in order:
@@ -1660,6 +1662,7 @@ type Failure string // FailureNone, FailureUpstreamTimeout, ...Refused, ...DNS, 
                     // FailureClientCanceled, FailureProxy, FailureDenied
 func ErrorKind(status int, f Failure) string        // resp.error_kind, "" when none
 func FailureOf(err error, clientGone bool) Failure  // classifies a Go transport error
+func ErrorClass(providerType, class string, promptTokens, maxTokens, limitTokens int64) *ErrorClassFacts // resp.error.*, call.error.*; nil when none
 ```
 
 The `resp.error_kind` rule (§6.6):
