@@ -264,6 +264,21 @@ func MissCost(in MissInput, p SizedPricer) (usd float64, estimated bool) {
 	return engine.MissCost(in, p)
 }
 
+// CallPriceInput is one model call that the host made, for [CallCost].
+type CallPriceInput = engine.CallPriceInput
+
+// CallPrice is the price of one model call: its amount in the unit of the host's rates, whether it is
+// estimated, and why it is unpriced, if it is.
+type CallPrice = engine.CallPrice
+
+// ReasonNoRate is the [CallPrice].Unpriced reason when the pricer has no rate for the call's model.
+const ReasonNoRate = engine.ReasonNoRate
+
+// CallCost prices one model call that the host made, inline or late, by the rule [Figure] uses for the
+// call of a spend operation. So an inline call and a late call of the same usage cost the same. See
+// [CallPriceInput].
+func CallCost(in CallPriceInput, p SizedPricer) CallPrice { return engine.CallCost(in, p) }
+
 // AvoidedMissesUSD is the dollars saved when n misses do not happen: n x missUSD, never negative.
 func AvoidedMissesUSD(n int64, missUSD float64) float64 { return engine.AvoidedMissesUSD(n, missUSD) }
 
