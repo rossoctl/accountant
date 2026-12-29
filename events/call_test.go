@@ -297,6 +297,38 @@ func TestPingAsCallWithOption(t *testing.T) {
 	}
 }
 
+// TestPingAsCallWithSubstituteCallID checks that, with WithKeepAliveCalls, a ping that stands in for a
+// committed call (Ping.CallID set) carries that call's id: call.id equals id_hash("call", CallID), the
+// same hash a Call with that ID gives. A plain ping (CallID "") still has no call.id, as
+// TestPingAsCallWithOption checks.
+func TestPingAsCallWithSubstituteCallID(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l, WithKeepAliveCalls())
+	at := time.Now()
+
+	e.Call(Call{Session: "s1", At: at, ID: "call-1", Host: CallHostFacts{Fields: CallHostFields{Reason: "inline"}}})
+	e.Ping(Ping{
+		Ping:   accountant.Ping{Session: "s1", ThreadID: "main", Model: "claude-x", Host: "api.example", At: at},
+		CallID: "call-1",
+		Host:   PingHostFacts{Fields: PingHostFields{Kind: "summary", Outcome: "sent"}},
+	})
+
+	if len(l.records) != 2 {
+		t.Fatalf("got %d records, want 2", len(l.records))
+	}
+	callID, ok := stringAttr(l.records[0], "call.id")
+	if !ok {
+		t.Fatalf("call.id absent on the plain call")
+	}
+	pingID, ok := stringAttr(l.records[1], "call.id")
+	if !ok {
+		t.Fatalf("call.id absent on the ping that stands in for call-1, want %q", callID)
+	}
+	if pingID != callID {
+		t.Errorf("call.id of the substitute ping = %q, want %q (the call's own id)", pingID, callID)
+	}
+}
+
 // TestErrorClassOnRequest checks resp.error.* (§6.6.2): the allowlisted type, the class and the numbers,
 // and that a nil class is absent.
 func TestErrorClassOnRequest(t *testing.T) {

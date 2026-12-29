@@ -1038,7 +1038,7 @@ keep-alive also has one event for each refused decision, as `accountant.ping` ha
 
 | Field | Type | Source | Meaning |
 |---|---|---|---|
-| `call.id` | string? | H→M | `id_hash("call", Call.ID)`. The host's id of the call, unique in the session. Equals `acct.ops[].call.id` of the call's spend operation and `acct.ops[].applied_call` of a later rewrite that applied its result (§6.9). Absent on a converted ping (§6.15.3). |
+| `call.id` | string? | H→M | `id_hash("call", Call.ID)`. The host's id of the call, unique in the session. Equals `acct.ops[].call.id` of the call's spend operation and `acct.ops[].applied_call` of a later rewrite that applied its result (§6.9). On a converted ping, absent unless the ping stands in for a committed call (§6.15.3). |
 | `call.parent_request_hash` | string? | H→M | `id_hash("request", Call.ParentRequestID)`: the request that started the call. Equals that request's `request_hash`. Absent when no request started it. |
 | `call.reason` | enum? | H | Why the host made the call. The built-in value is `keepalive`. The host declares every other value in `Names.Enums["call.reason"]` (for example `inline`, `deferred`, `retry_after_error`), else `other`. |
 | `call.component` | enum? | H | As `acct.ops[].call.component` (§6.9.2). |
@@ -1104,9 +1104,18 @@ it for the switch of §6.15.3. Every other reason names a host concept, so the h
 | `WithKeepAliveCalls` | `accountant.call` with reason `keepalive` | `accountant.call` |
 
 - So a run never sends one keep-alive as both a ping and a call, also when the host code calls both methods.
-- With `WithKeepAliveCalls`, the module cannot find a duplicate: a converted ping has no `call.id`. So a host calls only one of `Ping` and `Call` for one keep-alive decision.
-- A ping that the module converts has no `call.id` and no `call.parent_request_hash`: `accountant.Ping` has
-  neither. A `cg.ping.kind` that is also a purpose value (`summary`, `sweep_question`) sets `call.purpose`.
+- With `WithKeepAliveCalls`, the module cannot find a duplicate: a converted ping has no `call.id` unless
+  `Ping.CallID` is set. So a host calls only one of `Ping` and `Call` for one keep-alive decision.
+- A plain ping that the module converts has no `call.id` and no `call.parent_request_hash`:
+  `accountant.Ping` carries neither, and `Ping.CallID` is `""`. A `cg.ping.kind` that is also a purpose
+  value (`summary`, `sweep_question`) sets `call.purpose`.
+- A ping that is a committed keep-alive substitute (context-guru#1844) sets `Ping.CallID` to that call's
+  `Call.ID`. The module hashes it into `call.id` the same way as `Call.ID`, so `acct.ops[].applied_call`
+  of a later rewrite that applied the substitute's summary joins exactly this ping's own event, instead
+  of naming a call with no event. `call.parent_request_hash` stays absent either way: a ping never carries
+  a parent request.
+- The deprecated `accountant.ping` path (no `WithKeepAliveCalls`) is unchanged: `Ping.CallID` has no
+  effect on it, because `cg.ping.*` has no id field to carry it.
 - "No keep-alive is in both" holds for the records the module emits, not for the stored tables (§9.1): the
   `ping_events_call_mv` copies every keep-alive `accountant.call` into `ping_events` too, so the two typed
   tables both hold it. A consumer of the typed tables counts keep-alives from `ping_events` alone: the mv's
@@ -1319,6 +1328,8 @@ type Ping struct {
     ParentThreadID string  // thread.parent (§6.2): the thread this one was forked from, hashed the same
                            // way as a request's; "" when the thread has no parent (accountant.Ping has no
                            // Parent field, so the host gives it here)
+    CallID string          // the committed call this ping stands in for (that call's Call.ID), hashed
+                           // into call.id the same way as Call.ID; "" for a plain ping (§6.15.3)
     Host   PingHostFacts   // §6.10 fields marked H, the §6.2 identity (without request_hash and thread.turn), and
                            // the config JSON for cg.engine.config_hash
     Extra  map[string]any  // §6.12; declared keys only

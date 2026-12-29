@@ -212,8 +212,11 @@ func (e *Emitter) encodeCall(c Call) []attribute.KeyValue {
 
 // pingAsCall gives the accountant.call form of a ping (§6.15, the deprecation of accountant.ping): reason
 // "keepalive", the §6.10 fields moved to their call.* or call.keepalive.* place, and tokens for a sent
-// ping only, as on cg.ping.tokens. A ping kind that is also a purpose value sets call.purpose. A ping has
-// no call id and no parent request, so call.id and call.parent_request_hash are absent.
+// ping only, as on cg.ping.tokens. A ping kind that is also a purpose value sets call.purpose. A plain
+// ping has no call id and no parent request, so call.id and call.parent_request_hash are absent. A ping
+// that stands in for a committed call (Ping.CallID set) carries that call's id: call.id = id_hash("call",
+// CallID), so a later rewrite's applied_call joins this ping's own event (§6.9, §6.15.3). A ping never
+// carries a parent request, so call.parent_request_hash stays absent either way.
 func pingAsCall(p Ping) Call {
 	f := p.Host.Fields
 	purpose := ""
@@ -223,6 +226,7 @@ func pingAsCall(p Ping) Call {
 	return Call{
 		Session:      p.Ping.Session,
 		Thread:       accountant.Thread{ID: p.Ping.ThreadID, Parent: p.ParentThreadID},
+		ID:           p.CallID,
 		At:           p.Ping.At,
 		Call:         accountant.ModelCall{Host: p.Ping.Host, Model: p.Ping.Model, Usage: p.Ping.Usage},
 		UsagePresent: f.Outcome == "sent",

@@ -18,6 +18,12 @@ type Ping struct {
 	// the same way as a request's thread.parent.
 	ParentThreadID string
 
+	// CallID is the host's id of the committed call this ping stands in for (that call's Call.ID), ""
+	// for a plain ping. With WithKeepAliveCalls, Call.ID of the converted accountant.call carries this
+	// value, so call.id = id_hash("call", CallID): a later rewrite's applied_call (OpsHostFacts.AppliedCalls)
+	// then joins this ping's own event, instead of naming a call with no event.
+	CallID string
+
 	// Host holds the §6.10 fields marked H, the §6.2 identity (without request_hash and thread.turn,
 	// which a ping does not carry), and the config JSON for cg.engine.config_hash.
 	Host PingHostFacts

@@ -22,6 +22,7 @@ var e2Allowlist = map[string]string{
 	"PingHostFacts.ConfigJSON": "hashed: same as HostFacts.ConfigJSON",
 	"Ping.Window":              "hashed: id_hash(\"change\", ...) into cg.ping.window",
 	"Ping.ParentThreadID":      "hashed: same as a request's thread.parent (threadID)",
+	"Ping.CallID":              "hashed: id_hash(\"call\", ...) into call.id, same as Call.ID",
 	"Signal.Session":           "hashed: id_hash(\"session\", ...)",
 	"Signal.User":              "hashed: id_hash(\"user\", ...)",
 	"Signal.Tenant":            "hashed: id_hash(\"tenant\", ...)",
