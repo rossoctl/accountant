@@ -197,7 +197,9 @@ func (f USDFigure) CountedUSD() float64 { return f.DeltaUSD + f.InteractionUSD }
 // difference, so a re-rate always has an owner, and UnownedReRateUSD is 0 with a pricer whose rate
 // depends only on the model, the tier and the size.
 //
-// A spend call is priced at its own model, and at the size of its own usage.
+// A spend call is priced at its own model, and at the size of its own usage -- unless its
+// [ModelCall.PromptTokens] is set, when the rate tier is picked at that size instead (the whole provider
+// call's size, for a call a host split into more than one ledger entry: see [ModelCall.PromptTokens]).
 func Figure(in FigureInput, p SizedPricer) USDFigure {
 	f := USDFigure{
 		ByComponent: map[string]float64{}, ByComponentFirst: map[string]float64{}, ByComponentReplay: map[string]float64{},
@@ -375,7 +377,7 @@ type opShare struct {
 // addCall books the usage of a spend call as added, per tier, output included. It prices the call with
 // priceCall, the rule of [CallCost], so a late call of the same usage costs the same.
 func (f *USDFigure) addCall(fp *figurePricer, op PricedOp) {
-	b := priceCall(fp, op.Call.Usage)
+	b := priceCall(fp, *op.Call)
 	f.Estimated = f.Estimated || b.estimated
 	for i, t := range tierOrder {
 		if !b.has[i] {

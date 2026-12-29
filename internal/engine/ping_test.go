@@ -38,6 +38,20 @@ func TestPingOpsMakesOneSpendWithTheWindowChangeID(t *testing.T) {
 	}
 }
 
+// PingOps carries Ping.PromptTokens onto the ping's own ModelCall, for a host that split one provider
+// call into this ping (reduced usage) and a later spend (the rest): the pricer must pick the rate
+// tier at the whole call's prompt size, not the ping's own smaller usage.
+func TestPingOpsCarriesPromptTokensOntoTheCall(t *testing.T) {
+	ops, _ := PingOps(Ping{
+		Session: "s1", Model: "m",
+		Usage:        CallUsage{Usage: Usage{CacheRead: 1000}},
+		PromptTokens: 200_600,
+	}, Billing{})
+	if c := ops.Ops[0].Call; c.PromptTokens != 200_600 {
+		t.Fatalf("Call.PromptTokens = %d, want 200600", c.PromptTokens)
+	}
+}
+
 // A named thread keeps its ID, and a window in another zone gives the same ChangeID (UTC).
 func TestPingOpsKeepsANamedThreadAndNormalizesTheWindowToUTC(t *testing.T) {
 	zone := time.FixedZone("x", 3*3600)

@@ -88,6 +88,13 @@ type ModelCall struct {
 	Params   map[string]string `json:"params,omitempty"`   // the call's own settings: effort, thinking, ...
 	Usage    CallUsage         `json:"usage"`              // everything the call's response bills, as billed
 	Detached bool              `json:"detached,omitempty"` // finished after the request it served was answered
+	// PromptTokens is the prompt size of the provider request this call was billed in: Input + CacheRead +
+	// CacheWrite of the WHOLE call the provider billed, not of this call's own Usage alone. A host that
+	// splits one provider call into more than one ledger entry (for example a keep-alive ping and a spend)
+	// sets it on each part to the whole call's size, so the rate tier the pricer picks for each part is the
+	// one the provider actually billed at, not the smaller size of the part alone. 0 or below (0 is the default) means
+	// the call was not split: the size is Usage.Input + Usage.CacheRead + Usage.CacheWrite, as before.
+	PromptTokens int64 `json:"promptTokens,omitempty"`
 }
 
 // CallUsage is the whole bill of one call, as its response states it. CostUSD is a fact the
