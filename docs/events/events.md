@@ -1489,7 +1489,7 @@ groups arrive as JSON text. Researchers do not query this table.
   `at` as they are, so they match the row's `call_events` copy, and the identity columns (`session_hash`,
   `thread_id`, and the other §6.2 identity hashes) and the §6.1 resource columns as they are. It sets
   `request_hash` and `thread_turn` to `NULL`, because no `accountant.call` event carries `request_hash` or
-  `thread.turn` (§6.15 intro): a keep-alive call is not tied to one request. It maps each `call.keepalive.*`
+  `thread.turn` (§6.15 intro): the call event carries no `request_hash` to copy. It maps each `call.keepalive.*`
   field to the `cg_ping_*` column of the same meaning (`window`, `kind`, `index`, `refuse_reason`,
   `scheduled_offset_ms`, `prefix_tokens`, `projected_cost`), and these generic `call.*` fields to a
   `cg_ping_*` column: `call.outcome` → `cg_ping_outcome`, `call.status` → `cg_ping_status`, `call.error_kind`
@@ -1498,7 +1498,7 @@ groups arrive as JSON text. Researchers do not query this table.
   `cg_ping_cost`, `call.currency` → `cg_ping_currency`. The `call.tokens` mapping has no condition on
   `call.outcome`: the copy keeps tokens for every outcome, also a `failed` one, because a failed call that
   carries usage was billed, so its tokens are real (§6.15: `call.tokens` is "Present when the call has
-  usage"). §6.10's "Sent pings only" rule for `cg.ping.tokens` (below) holds for `accountant.ping` rows
+  usage"). §6.10's "Sent pings only" rule for `cg.ping.tokens` (§6.10) holds for `accountant.ping` rows
   only; it does not bind this mv's rows, so a sum of `cg_ping_tokens_*` over `ping_events` can differ
   between an old-style ping and a new-style keep-alive call for the same failed outcome.
   - Because of this mv, `ping_events` holds every keep-alive once, under either event name, and `pings` and
