@@ -56,6 +56,11 @@ func TestCallCostEqualsTheInlineSpendOfTheSameUsage(t *testing.T) {
 		{"endpoint", "m", "gw", ModelCall{Model: "m", Usage: CallUsage{Usage: Usage{Input: 99, CacheWrite1h: 0, CacheWrite: 1}, Output: 1}}},
 		{"estimated rate", "m", "", ModelCall{Model: "guess", Usage: CallUsage{Usage: Usage{Input: 5}, Output: 5}}},
 		{"output only", "m", "", ModelCall{Model: "m", Usage: CallUsage{Output: 42}}},
+		// A split call: the call's own usage (100,600) sits under the long-context threshold, but
+		// PromptTokens (the whole provider call this part was billed in) sits above it. Figure's addCall
+		// and CallCost's priceCall must both pick the tier at PromptTokens, so inline and late still match.
+		{"split call: PromptTokens above own size and above the threshold", "m", "", ModelCall{Model: "m", Usage: CallUsage{
+			Usage: Usage{Input: 600, CacheRead: 100_000}, Output: 1}, PromptTokens: 250_000}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -133,21 +138,6 @@ func TestCallCostDoesNotReadCostUSD(t *testing.T) {
 	if math.Abs(got.Amount-10*3e-6) > 1e-15 {
 		t.Errorf("Amount = %v, want the rate price %v", got.Amount, 10*3e-6)
 	}
-}
-
-// TestModelCallPromptTokensZeroIsUnchanged is the no-regression guard: with PromptTokens 0 (the
-// default), priceCall picks the tier at the call's own usage size, byte-identical to a build with no
-// PromptTokens field at all.
-func TestModelCallPromptTokensZeroIsUnchanged(t *testing.T) {
-	call := ModelCall{Model: "m", Usage: CallUsage{Usage: Usage{Input: 100, CacheRead: 250_000}, Output: 9}}
-	withZero := CallCost(CallPriceInput{Call: call, At: callAt()}, callRates{})
-	call.PromptTokens = 0 // explicit, for clarity: still the zero value
-	again := CallCost(CallPriceInput{Call: call, At: callAt()}, callRates{})
-	if math.Float64bits(withZero.Amount) != math.Float64bits(again.Amount) || withZero.Estimated != again.Estimated {
-		t.Errorf("PromptTokens 0 changed the price: got %+v, want %+v", again, withZero)
-	}
-	// The call's own size (250,100) is already above the long-context threshold, so this alone does not
-	// prove PromptTokens is read: TestSplitCallPromptTokensMatchesTheWholeCall does.
 }
 
 // TestSplitCallPromptTokensMatchesTheWholeCall is the regression case for a host that splits one

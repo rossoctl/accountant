@@ -228,7 +228,7 @@ func pingAsCall(p Ping) Call {
 		Thread:       accountant.Thread{ID: p.Ping.ThreadID, Parent: p.ParentThreadID},
 		ID:           p.CallID,
 		At:           p.Ping.At,
-		Call:         accountant.ModelCall{Host: p.Ping.Host, Model: p.Ping.Model, Usage: p.Ping.Usage, PromptTokens: p.Ping.PromptTokens},
+		Call:         accountant.ModelCall{Host: p.Ping.Host, Model: p.Ping.Model, Usage: p.Ping.Usage},
 		UsagePresent: f.Outcome == "sent",
 		Host: CallHostFacts{
 			Identity: p.Host.Identity,

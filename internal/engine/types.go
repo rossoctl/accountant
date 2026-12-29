@@ -92,7 +92,7 @@ type ModelCall struct {
 	// CacheWrite of the WHOLE call the provider billed, not of this call's own Usage alone. A host that
 	// splits one provider call into more than one ledger entry (for example a keep-alive ping and a spend)
 	// sets it on each part to the whole call's size, so the rate tier the pricer picks for each part is the
-	// one the provider actually billed at, not the smaller size of the part alone. 0 (the default) means
+	// one the provider actually billed at, not the smaller size of the part alone. 0 or below (0 is the default) means
 	// the call was not split: the size is Usage.Input + Usage.CacheRead + Usage.CacheWrite, as before.
 	PromptTokens int64 `json:"promptTokens,omitempty"`
 }

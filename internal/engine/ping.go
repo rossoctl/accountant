@@ -13,7 +13,8 @@ type Ping struct {
 	TTL time.Duration
 	// PromptTokens is [ModelCall.PromptTokens] of the ping's own spend: the prompt size of the WHOLE
 	// provider call the ping stands in for, when the host split that call's usage between the ping and a
-	// later spend. 0 (the default) means the ping is not a split: the size is the ping's own Usage.
+	// later spend. 0 or below (0 is the default) means the ping is not a split: the size is the ping's own
+	// Usage.
 	PromptTokens int64
 }
 

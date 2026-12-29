@@ -114,7 +114,7 @@ type ModelCall struct {
     // PromptTokens is the prompt size of the WHOLE provider call this call was billed in (Input + CacheRead
     // + CacheWrite of that call, not of this Usage alone). For a host that splits one call into more than
     // one ledger entry (a keep-alive ping and a spend), set on each part: see §6.8, "A call a host split
-    // into more than one ledger entry". 0 (the default) means the call was not split.
+    // into more than one ledger entry". 0 or below (0 is the default) means the call was not split.
     PromptTokens int64
 }
 
@@ -1400,7 +1400,8 @@ type Ping struct {
     TTL                            time.Duration // the TTL the ping asked on its breakpoints; 0 = not known
     // PromptTokens is ModelCall.PromptTokens of the ping's own spend: the prompt size of the WHOLE
     // provider call this ping stands in for, when the host split that call between the ping and a later
-    // spend. 0 (the default) means the ping is not a split. PingOps carries it onto the spend's ModelCall.
+    // spend. 0 or below (0 is the default) means the ping is not a split. PingOps carries it onto the
+    // spend's ModelCall.
     PromptTokens int64
 }
 type PingFacts struct {
@@ -2125,11 +2126,11 @@ of its own whole prompt. A host that reports a split of one call as two operatio
 keep-alive ping (a reduced usage) and a `spend` whose `ModelCall` holds the rest -- must not let each part
 pick its rate tier from its own, smaller usage: above a long-context threshold, the parts then add up to
 less than the provider actually billed. `ModelCall.PromptTokens` is the fix: the prompt size of the WHOLE
-call the provider billed, set on each part. `Figure`'s `addCall`, `CallCost` and `PingOps` (through the
-ping's own `ModelCall`) all read it, through `priceCall`: when it is above 0, it replaces the part's own
-`Input + CacheRead + CacheWrite` for the purpose of picking the tier; the part's own usage still decides
-how many tokens of each tier are priced. 0 (the default) means the call was not split, and behavior is
-unchanged.
+call the provider billed, set on each part. `PingOps` copies the field onto the ping's own `ModelCall`;
+`priceCall` reads it later, in `Figure`'s `addCall` or in `CallCost`: when it is above 0, it replaces the
+part's own `Input + CacheRead + CacheWrite` for the purpose of picking the tier; the part's own usage
+still decides how many tokens of each tier are priced. 0 or below (0 is the default) means the call was
+not split, and behavior is unchanged.
 
 - **Unknown rate.** A model that the pricer does not know gives the pricer's dollars (0 for an unknown model) and `estimated` true. A write
   rate of 0 or less in `MissCost` is unknown too. `CallCost` reports an unknown model as `no_rate`, with no
