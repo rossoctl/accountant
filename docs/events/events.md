@@ -862,7 +862,7 @@ window.
 | `cg.ping.status` | int? | H | Upstream status (sent and failed only). |
 | `cg.ping.error_kind` | enum? | H | As `resp.error_kind`, without `denied` and `client_canceled`, which a ping cannot have. |
 | `cg.ping.latency_ms` | int? | H | Send to last byte. |
-| `cg.ping.tokens` | (tier map + `output`)? | A | `Ping.Usage`. Sent pings only. |
+| `cg.ping.tokens` | (tier map + `output`)? | A | `Ping.Usage`. Sent pings only. This rule is for the `accountant.ping` event; the `ping_events` copy of a keep-alive `accountant.call` (§9.1, `ping_events_call_mv`) keeps tokens for every outcome, also `failed`. |
 | `cg.ping.cost` | float? | H | As `cost.amount`, in `cg.ping.currency`. |
 | `cg.ping.currency` | enum? | H | As `cost.currency`. Present whenever `projected_cost` or `cost` is present. A query that adds ping costs groups by it. |
 
@@ -1004,7 +1004,7 @@ These values are not sent, because other fields already give them. A host must n
 | Pings in a gap; a manual ping | The ping events of the window; `cg.ping.kind` `manual`. |
 | Tokens by cache effect kind (keep-alive, TTL, ended, total) | Sum of `cache.effects` by `kind`. |
 | Saved and caused tokens, and savings, for each component | Sum of `acct.ops` by `operator`. |
-| Cost of the host's own model calls | The `calls` view (§9.1). It adds three terms (§6.15.2): the `call.cost` of the `accountant.call` events; the `cg.ping.cost` of the `accountant.ping` events of a run that still sends them; and the `acct.ops[].call.cost` of the spend entries with no `call.id`, from a host that sends no call events. |
+| Cost of the host's own model calls | The `calls` view (§9.1). It adds three terms (§6.15.2): the `call.cost` of the `accountant.call` events; the `cg.ping.cost` of the `accountant.ping` events of a run that still sends them; and the `acct.ops[].call.cost` of the spend entries whose `call.id` has no `call_events` row in the same session, whether because the host sends no call events or because a call event was lost. |
 | Expands caused by the sweep | `cg.expand.by_origin` with `origin` `sweep`. |
 | Deferred and filtered tool counts and tokens | `tools.decl` by `state`. |
 | A digest of the tool declarations | `tools.decl[].id`. |
@@ -1088,7 +1088,9 @@ it for the switch of §6.15.3. Every other reason names a host concept, so the h
 3. A spend operation with no `call.id` comes from a host that sends no call events. A query counts it from
    `acct.ops`. So the host cost is the sum of `call_events.call_cost`, plus the `acct.ops[].call.cost` of
    the entries with no `call.id`, plus the `ping_events.cg_ping_cost` (§6.15.3). The `calls` view (§9.1)
-   does this sum once.
+   does this sum once. That view is a little wider than this rule: it also counts a spend entry whose
+   `call.id` *has* a value but no matching `call_events` row in the same session, for example when the
+   call event was lost. With the literal rule above, such a cost would be counted nowhere.
 4. Rule 3 is safe only if rule 2 holds: a host that emits a call event for an inline call and leaves
    `CallFacts.ID` empty counts that call twice. A host must not do this.
 
@@ -1105,8 +1107,12 @@ it for the switch of §6.15.3. Every other reason names a host concept, so the h
 - With `WithKeepAliveCalls`, the module cannot find a duplicate: a converted ping has no `call.id`. So a host calls only one of `Ping` and `Call` for one keep-alive decision.
 - A ping that the module converts has no `call.id` and no `call.parent_request_hash`: `accountant.Ping` has
   neither. A `cg.ping.kind` that is also a purpose value (`summary`, `sweep_question`) sets `call.purpose`.
-- A consumer counts keep-alives from `ping_events` plus the `call_events` with `call_reason = 'keepalive'`.
-  Because of the switch, no keep-alive is in both.
+- "No keep-alive is in both" holds for the records the module emits, not for the stored tables (§9.1): the
+  `ping_events_call_mv` copies every keep-alive `accountant.call` into `ping_events` too, so the two typed
+  tables both hold it. A consumer of the typed tables counts keep-alives from `ping_events` alone: the mv's
+  copy is already there, so `ping_events` holds every keep-alive once, under either event name. A consumer
+  that must read `call_events` instead counts from the `event_name = 'accountant.ping'` rows of `ping_events`
+  plus the `call_events` with `call_reason = 'keepalive'`.
 - After one deprecation period, `WithKeepAliveCalls` becomes the default, and `Ping` and `accountant.ping`
   are removed. The `ping_events` table keeps its old rows.
 
@@ -1468,7 +1474,7 @@ groups arrive as JSON text. Researchers do not query this table.
 |---|---|---|
 | `request_events` | `accountant.request` | `(session_hash, thread_id, at)` |
 | `call_events` | `accountant.call` | `(session_hash, thread_id, at)` |
-| `ping_events` | `accountant.ping` (deprecated, §6.15.3) | `(session_hash, thread_id, at)` |
+| `ping_events` | `accountant.ping` (deprecated, §6.15.3) and the keep-alive `accountant.call` rows (`call.reason` `keepalive`) | `(session_hash, thread_id, at)` |
 | `signal_events` | `accountant.signal` | `(session_hash, at)` |
 | `stats_events` | `accountant.stats` | `(producer_id, producer_run_id, producer_seq)` |
 
@@ -1476,6 +1482,36 @@ groups arrive as JSON text. Researchers do not query this table.
   pruning and then scans the month. At this volume that is acceptable. If time-only queries become slow, add
   a `minmax` skip index on the time column.
 - Dotted names become underscores: `tokens.cache_read` → `tokens_cache_read`.
+- `ping_events` has a column `event_name`: `'accountant.ping'` for an old-style ping row, `'accountant.call'`
+  for a keep-alive call, written by a second materialized view, `ping_events_call_mv`. It reads the
+  `otel_logs` rows with `EventName = 'accountant.call'` and `call.reason = 'keepalive'`, and writes each one
+  to `ping_events` with `event_name = 'accountant.call'`. It copies `producer_seq` (from `producer.seq`) and
+  `at` as they are, so they match the row's `call_events` copy, and the identity columns (`session_hash`,
+  `thread_id`, and the other §6.2 identity hashes) and the §6.1 resource columns as they are. It sets
+  `request_hash` and `thread_turn` to `NULL`, because no `accountant.call` event carries `request_hash` or
+  `thread.turn` (§6.15 intro): the call event carries no `request_hash` to copy. It maps each `call.keepalive.*`
+  field to the `cg_ping_*` column of the same meaning (`window`, `kind`, `index`, `refuse_reason`,
+  `scheduled_offset_ms`, `prefix_tokens`, `projected_cost`), and these generic `call.*` fields to a
+  `cg_ping_*` column: `call.outcome` → `cg_ping_outcome`, `call.status` → `cg_ping_status`, `call.error_kind`
+  → `cg_ping_error_kind`, `call.latency_ms` → `cg_ping_latency_ms`, `call.tokens` (`input`, `cache_read`,
+  `cache_write_5m`, `cache_write_1h`, `output`) → the matching `cg_ping_tokens_*` column, `call.cost` →
+  `cg_ping_cost`, `call.currency` → `cg_ping_currency`. The `call.tokens` mapping has no condition on
+  `call.outcome`: the copy keeps tokens for every outcome, also a `failed` one, because a failed call that
+  carries usage was billed, so its tokens are real (§6.15: `call.tokens` is "Present when the call has
+  usage"). §6.10's "Sent pings only" rule for `cg.ping.tokens` (§6.10) holds for `accountant.ping` rows
+  only; it does not bind this mv's rows, so a sum of `cg_ping_tokens_*` over `ping_events` can differ
+  between an old-style ping and a new-style keep-alive call for the same failed outcome.
+  - Because of this mv, `ping_events` holds every keep-alive once, under either event name, and `pings` and
+    `ping_windows` (below) read every row of `ping_events` and never read `call_events`: the mv already put
+    the keep-alive's row there. The `calls` and `gaps` views instead read `call_events` directly, so they
+    filter `ping_events` down to its `event_name = 'accountant.ping'` rows only, or they would count a
+    new-style keep-alive twice.
+  - A keep-alive call sent before this mv existed, or during an outage of it, still has a `call_events` row.
+    The `--backfill-calls` upgrade step (context-guru's `upgrade-sql.sh`) replays this mv's own `SELECT`
+    over `otel_logs` for a given cutoff, the same way it replays `call_events_mv`, so it backfills the row's
+    `ping_events` copy too, for any row still inside the `otel_logs` retention window. So `pings` and
+    `ping_windows` need no special deploy order against the mv: a gap the mv's downtime left behind closes
+    once the backfill runs.
 - Every typed table has the column `at DateTime64(3)`, the record's `Timestamp` (§6), and partitions on it.
   The nested `acct.ops[].at` is a position, not a time, and is a different column (`acct_ops.at`).
 - The resource attributes of §6.1 are copied from `ResourceAttributes` to typed columns (`producer_id`,
@@ -1514,13 +1550,13 @@ groups arrive as JSON text. Researchers do not query this table.
 | `request_shape` | one request: `body.in.*`, `body.out.*`, `tools.decl_known`, `limit.*` |
 | `cg_requests` | one request: every `cg.*` column, including `cg.ka.*` |
 | `ops`, `failed_checks`, `cache_effects`, `components`, `plugin_calls`, `tool_decls` | one entry of the list of that name, with the request's `at`, identity and `thread_id`, so no query needs `ARRAY JOIN` |
-| `calls` | one host call: every `call_events` row, plus each `acct.ops` spend entry with no `call.id` (an older host; `reason` NULL, `parent_request_hash` = the request's `request_hash`), plus each `ping_events` row as a call with `reason` `keepalive`. So each host call is one row (the rule of §6.15.2), and a cost query sums one column by `currency`. |
-| `pings` | one ping decision, with `idle_ms` and the model and route of the request that opened its window |
-| `ping_windows` | one keep-alive window (from `ping_events` and the `call_events` with `call_reason` `keepalive`; §6.15.3 keeps the two apart): its pings (sent, refused, failed), their total cost and its `currency`, the idle time of the last sent ping, and the next request of its thread joined on `cg.ping.window` = rescue `change`, with `rescued` (bool) and the rescued tokens. A window with no next request has `rescued` NULL. |
+| `calls` | one host call: every `call_events` row, plus each `acct.ops` spend entry whose `call.id` has no `call_events` row in the same `session_hash` (`reason` NULL, `parent_request_hash` = the request's `request_hash`), plus each `event_name = 'accountant.ping'` row of `ping_events` as a call with `reason` `keepalive`. The second part is wider than §6.15.2 rule 3: it also counts a spend entry whose call event was lost, not only one with no `call.id`, so that cost is counted once instead of nowhere. It can count twice only if a call event has a different `session_hash` than its request; the booking rules have no such path, because a late call keeps its parent request's session. So each host call is one row, and a cost query sums one column by `currency`. |
+| `pings` | one ping decision, with `idle_ms` and the model and route of the request that opened its window. Reads every row of `ping_events`, both event names, and never reads `call_events`: the `ping_events_call_mv` already copied each keep-alive call's row there. |
+| `ping_windows` | one keep-alive window, from every row of `ping_events` (both event names; it does not read `call_events`, for the same reason as `pings`): its pings (sent, refused, failed), their total cost and its `currency`, the idle time of the last sent ping, and the next request of its thread joined on `cg.ping.window` = rescue `change`, with `rescued` (bool) and the rescued tokens. A window with no next request has `rescued` NULL. |
 | `threads` | one thread: request count, first and last time, tokens by tier, cache hit ratio, trigger counts |
 | `signals` | one client signal, with the session's next request, if there is one |
-| `gaps` | one gap in `producer.seq`: `producer_id`, `producer_run_id`, first missing seq, `missing` count |
-| `savings` | one `producer_id`, day and currency: the total saving, as the dashboard's `total_saved_usd`. It is `booked_preset` − the cost of the `calls` rows whose `reason` is not `keepalive` + (`booked_keepalive` − the cost of the sent `calls` rows with `reason` `keepalive` and a kind that is not `manual`) + `booked_manual` + `booked_defer`. `booked_manual` is net, so a manual ping's cost is not taken off a second time. A call has no `cost.currency`, so its cost joins on its `currency` = `cost.currency`. (X2, K5) |
+| `gaps` | one gap in `producer.seq`: `producer_id`, `producer_run_id`, first missing seq, `missing` count. Reads the `producer_seq` of `request_events`, `call_events`, `signal_events`, `stats_events`, and only the `event_name = 'accountant.ping'` rows of `ping_events`. Before `call_events` existed, each `accountant.call` row's seq looked like a gap, because no typed table carried it; `gaps` now reads `call_events` too, so it does not. The `ping_events` filter keeps the mv's copy of a keep-alive call from adding its seq a second time: a repeated seq does not create a gap by itself, but it would make the same seq look used by two different records. |
+| `savings` | one `producer_id`, day and currency: the total saving, as the dashboard's `total_saved_usd`. It is `booked_preset` − the cost of the `calls` rows whose `reason` is not `keepalive` + (`booked_keepalive` − the cost of the sent `calls` rows with `reason` `keepalive` and a kind that is not `manual`) + `booked_manual` + `booked_defer`. `booked_manual` is net, so a manual ping's cost is not taken off a second time. The view does not join the request and call sides on currency; it unions them, grouped by `(producer_id, day, currency)`, so each side's cost sums into the group of its own currency. On the request side it groups by `coalesce(cost_currency, 'usd')`; a request with no `cost.currency` has no money field (§6.7) and so adds only zeros to its `usd` group. On the call side it groups by `coalesce(call_currency, 'usd')`. (X2, K5) |
 
 **Derived columns.** Some checks need a value that other fields give. The views compute each one once, so
 each monitor does not write it again, and no field sends it twice (§6.14). A column can read fields of
