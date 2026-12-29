@@ -1088,7 +1088,9 @@ it for the switch of §6.15.3. Every other reason names a host concept, so the h
 3. A spend operation with no `call.id` comes from a host that sends no call events. A query counts it from
    `acct.ops`. So the host cost is the sum of `call_events.call_cost`, plus the `acct.ops[].call.cost` of
    the entries with no `call.id`, plus the `ping_events.cg_ping_cost` (§6.15.3). The `calls` view (§9.1)
-   does this sum once.
+   does this sum once. That view is a little wider than this rule: it also counts a spend entry whose
+   `call.id` *has* a value but no matching `call_events` row in the same session, for example when the
+   call event was lost. With the literal rule above, such a cost would be counted nowhere.
 4. Rule 3 is safe only if rule 2 holds: a host that emits a call event for an inline call and leaves
    `CallFacts.ID` empty counts that call twice. A host must not do this.
 
@@ -1468,7 +1470,7 @@ groups arrive as JSON text. Researchers do not query this table.
 |---|---|---|
 | `request_events` | `accountant.request` | `(session_hash, thread_id, at)` |
 | `call_events` | `accountant.call` | `(session_hash, thread_id, at)` |
-| `ping_events` | `accountant.ping` (deprecated, §6.15.3) | `(session_hash, thread_id, at)` |
+| `ping_events` | `accountant.ping` (deprecated, §6.15.3) and the keep-alive `accountant.call` rows (`call.reason` `keepalive`) | `(session_hash, thread_id, at)` |
 | `signal_events` | `accountant.signal` | `(session_hash, at)` |
 | `stats_events` | `accountant.stats` | `(producer_id, producer_run_id, producer_seq)` |
 
@@ -1476,6 +1478,10 @@ groups arrive as JSON text. Researchers do not query this table.
   pruning and then scans the month. At this volume that is acceptable. If time-only queries become slow, add
   a `minmax` skip index on the time column.
 - Dotted names become underscores: `tokens.cache_read` → `tokens_cache_read`.
+- `ping_events` has a column `event_name`: `'accountant.ping'` for an old-style ping row, `'accountant.call'`
+  for a keep-alive call (a row from the `ping_events_call_mv` of §6.15.3). The `calls` and `gaps` views (below)
+  read only the `event_name = 'accountant.ping'` rows of `ping_events`, so a keep-alive call counts once,
+  from `call_events`.
 - Every typed table has the column `at DateTime64(3)`, the record's `Timestamp` (§6), and partitions on it.
   The nested `acct.ops[].at` is a position, not a time, and is a different column (`acct_ops.at`).
 - The resource attributes of §6.1 are copied from `ResourceAttributes` to typed columns (`producer_id`,
@@ -1514,13 +1520,13 @@ groups arrive as JSON text. Researchers do not query this table.
 | `request_shape` | one request: `body.in.*`, `body.out.*`, `tools.decl_known`, `limit.*` |
 | `cg_requests` | one request: every `cg.*` column, including `cg.ka.*` |
 | `ops`, `failed_checks`, `cache_effects`, `components`, `plugin_calls`, `tool_decls` | one entry of the list of that name, with the request's `at`, identity and `thread_id`, so no query needs `ARRAY JOIN` |
-| `calls` | one host call: every `call_events` row, plus each `acct.ops` spend entry with no `call.id` (an older host; `reason` NULL, `parent_request_hash` = the request's `request_hash`), plus each `ping_events` row as a call with `reason` `keepalive`. So each host call is one row (the rule of §6.15.2), and a cost query sums one column by `currency`. |
+| `calls` | one host call: every `call_events` row, plus each `acct.ops` spend entry whose `call.id` has no `call_events` row in the same `session_hash` (`reason` NULL, `parent_request_hash` = the request's `request_hash`), plus each `event_name = 'accountant.ping'` row of `ping_events` as a call with `reason` `keepalive`. The second part is wider than §6.15.2 rule 3: it also counts a spend entry whose call event was lost, not only one with no `call.id`, so that cost is not counted nowhere. It can count twice only if a call event has a different `session_hash` than its request; the booking rules have no such path, because a late call keeps its parent request's session. So each host call is one row, and a cost query sums one column by `currency`. |
 | `pings` | one ping decision, with `idle_ms` and the model and route of the request that opened its window |
 | `ping_windows` | one keep-alive window (from `ping_events` and the `call_events` with `call_reason` `keepalive`; §6.15.3 keeps the two apart): its pings (sent, refused, failed), their total cost and its `currency`, the idle time of the last sent ping, and the next request of its thread joined on `cg.ping.window` = rescue `change`, with `rescued` (bool) and the rescued tokens. A window with no next request has `rescued` NULL. |
 | `threads` | one thread: request count, first and last time, tokens by tier, cache hit ratio, trigger counts |
 | `signals` | one client signal, with the session's next request, if there is one |
-| `gaps` | one gap in `producer.seq`: `producer_id`, `producer_run_id`, first missing seq, `missing` count |
-| `savings` | one `producer_id`, day and currency: the total saving, as the dashboard's `total_saved_usd`. It is `booked_preset` − the cost of the `calls` rows whose `reason` is not `keepalive` + (`booked_keepalive` − the cost of the sent `calls` rows with `reason` `keepalive` and a kind that is not `manual`) + `booked_manual` + `booked_defer`. `booked_manual` is net, so a manual ping's cost is not taken off a second time. A call has no `cost.currency`, so its cost joins on its `currency` = `cost.currency`. (X2, K5) |
+| `gaps` | one gap in `producer.seq`: `producer_id`, `producer_run_id`, first missing seq, `missing` count. Reads `call_events` and only the `event_name = 'accountant.ping'` rows of `ping_events`, so a keep-alive call does not look like a lost ping. |
+| `savings` | one `producer_id`, day and currency: the total saving, as the dashboard's `total_saved_usd`. It is `booked_preset` − the cost of the `calls` rows whose `reason` is not `keepalive` + (`booked_keepalive` − the cost of the sent `calls` rows with `reason` `keepalive` and a kind that is not `manual`) + `booked_manual` + `booked_defer`. `booked_manual` is net, so a manual ping's cost is not taken off a second time. A call has no `cost.currency`, so its cost joins on its `currency` = `cost.currency`. A request with no `cost.currency` groups as `usd`, the sender's enum value. (X2, K5) |
 
 **Derived columns.** Some checks need a value that other fields give. The views compute each one once, so
 each monitor does not write it again, and no field sends it twice (§6.14). A column can read fields of
