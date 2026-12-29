@@ -862,7 +862,7 @@ window.
 | `cg.ping.status` | int? | H | Upstream status (sent and failed only). |
 | `cg.ping.error_kind` | enum? | H | As `resp.error_kind`, without `denied` and `client_canceled`, which a ping cannot have. |
 | `cg.ping.latency_ms` | int? | H | Send to last byte. |
-| `cg.ping.tokens` | (tier map + `output`)? | A | `Ping.Usage`. Sent pings only. |
+| `cg.ping.tokens` | (tier map + `output`)? | A | `Ping.Usage`. Sent pings only. This rule is for the `accountant.ping` event; the `ping_events` copy of a keep-alive `accountant.call` (§9.1, `ping_events_call_mv`) keeps tokens for every outcome, also `failed`. |
 | `cg.ping.cost` | float? | H | As `cost.amount`, in `cg.ping.currency`. |
 | `cg.ping.currency` | enum? | H | As `cost.currency`. Present whenever `projected_cost` or `cost` is present. A query that adds ping costs groups by it. |
 
@@ -1486,19 +1486,32 @@ groups arrive as JSON text. Researchers do not query this table.
   for a keep-alive call, written by a second materialized view, `ping_events_call_mv`. It reads the
   `otel_logs` rows with `EventName = 'accountant.call'` and `call.reason = 'keepalive'`, and writes each one
   to `ping_events` with `event_name = 'accountant.call'`. It copies `producer_seq` (from `producer.seq`) and
-  `at` as they are, so they match the row's `call_events` copy, and it sets `request_hash` and `thread_turn`
-  to `NULL` (a keep-alive call has neither). It maps each `call.keepalive.*` field to the `cg_ping_*` column
-  of the same meaning (`window`, `kind`, `index`, `refuse_reason`, `scheduled_offset_ms`, `prefix_tokens`,
-  `projected_cost`), and these generic `call.*` fields to a `cg_ping_*` column: `call.outcome` →
-  `cg_ping_outcome`, `call.status` → `cg_ping_status`, `call.error_kind` → `cg_ping_error_kind`,
-  `call.latency_ms` → `cg_ping_latency_ms`, `call.tokens` (`input`, `cache_read`, `cache_write_5m`,
-  `cache_write_1h`, `output`) → the matching `cg_ping_tokens_*` column, `call.cost` → `cg_ping_cost`,
-  `call.currency` → `cg_ping_currency`.
+  `at` as they are, so they match the row's `call_events` copy, and the identity columns (`session_hash`,
+  `thread_id`, and the other §6.2 identity hashes) and the §6.1 resource columns as they are. It sets
+  `request_hash` and `thread_turn` to `NULL`, because no `accountant.call` event carries `request_hash` or
+  `thread.turn` (§6.15 intro): a keep-alive call is not tied to one request. It maps each `call.keepalive.*`
+  field to the `cg_ping_*` column of the same meaning (`window`, `kind`, `index`, `refuse_reason`,
+  `scheduled_offset_ms`, `prefix_tokens`, `projected_cost`), and these generic `call.*` fields to a
+  `cg_ping_*` column: `call.outcome` → `cg_ping_outcome`, `call.status` → `cg_ping_status`, `call.error_kind`
+  → `cg_ping_error_kind`, `call.latency_ms` → `cg_ping_latency_ms`, `call.tokens` (`input`, `cache_read`,
+  `cache_write_5m`, `cache_write_1h`, `output`) → the matching `cg_ping_tokens_*` column, `call.cost` →
+  `cg_ping_cost`, `call.currency` → `cg_ping_currency`. The `call.tokens` mapping has no condition on
+  `call.outcome`: the copy keeps tokens for every outcome, also a `failed` one, because a failed call that
+  carries usage was billed, so its tokens are real (§6.15: `call.tokens` is "Present when the call has
+  usage"). §6.10's "Sent pings only" rule for `cg.ping.tokens` (below) holds for `accountant.ping` rows
+  only; it does not bind this mv's rows, so a sum of `cg_ping_tokens_*` over `ping_events` can differ
+  between an old-style ping and a new-style keep-alive call for the same failed outcome.
   - Because of this mv, `ping_events` holds every keep-alive once, under either event name, and `pings` and
     `ping_windows` (below) read every row of `ping_events` and never read `call_events`: the mv already put
     the keep-alive's row there. The `calls` and `gaps` views instead read `call_events` directly, so they
     filter `ping_events` down to its `event_name = 'accountant.ping'` rows only, or they would count a
     new-style keep-alive twice.
+  - A keep-alive call sent before this mv existed, or during an outage of it, still has a `call_events` row.
+    The `--backfill-calls` upgrade step (context-guru's `upgrade-sql.sh`) replays this mv's own `SELECT`
+    over `otel_logs` for a given cutoff, the same way it replays `call_events_mv`, so it backfills the row's
+    `ping_events` copy too, for any row still inside the `otel_logs` retention window. So `pings` and
+    `ping_windows` need no special deploy order against the mv: a gap the mv's downtime left behind closes
+    once the backfill runs.
 - Every typed table has the column `at DateTime64(3)`, the record's `Timestamp` (§6), and partitions on it.
   The nested `acct.ops[].at` is a position, not a time, and is a different column (`acct_ops.at`).
 - The resource attributes of §6.1 are copied from `ResourceAttributes` to typed columns (`producer_id`,
