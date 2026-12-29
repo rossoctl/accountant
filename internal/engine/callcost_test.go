@@ -134,3 +134,60 @@ func TestCallCostDoesNotReadCostUSD(t *testing.T) {
 		t.Errorf("Amount = %v, want the rate price %v", got.Amount, 10*3e-6)
 	}
 }
+
+// TestModelCallPromptTokensZeroIsUnchanged is the no-regression guard: with PromptTokens 0 (the
+// default), priceCall picks the tier at the call's own usage size, byte-identical to a build with no
+// PromptTokens field at all.
+func TestModelCallPromptTokensZeroIsUnchanged(t *testing.T) {
+	call := ModelCall{Model: "m", Usage: CallUsage{Usage: Usage{Input: 100, CacheRead: 250_000}, Output: 9}}
+	withZero := CallCost(CallPriceInput{Call: call, At: callAt()}, callRates{})
+	call.PromptTokens = 0 // explicit, for clarity: still the zero value
+	again := CallCost(CallPriceInput{Call: call, At: callAt()}, callRates{})
+	if math.Float64bits(withZero.Amount) != math.Float64bits(again.Amount) || withZero.Estimated != again.Estimated {
+		t.Errorf("PromptTokens 0 changed the price: got %+v, want %+v", again, withZero)
+	}
+	// The call's own size (250,100) is already above the long-context threshold, so this alone does not
+	// prove PromptTokens is read: TestSplitCallPromptTokensMatchesTheWholeCall does.
+}
+
+// TestSplitCallPromptTokensMatchesTheWholeCall is the regression case for a host that splits one
+// provider call into a keep-alive ping (reduced usage) and a spend (the rest). The provider bills the
+// call once, at the rate tier of the WHOLE prompt. Priced as two
+// parts with no PromptTokens, the parts fall under the long-context threshold on their own and the split
+// undercounts the bill. With PromptTokens set on both parts to the whole call's prompt size, the parts
+// add up to the same price as the whole call priced once.
+func TestSplitCallPromptTokensMatchesTheWholeCall(t *testing.T) {
+	// The whole provider call: a long prompt, read from cache, plus a little fresh input and output.
+	whole := ModelCall{Model: "m", Usage: CallUsage{
+		Usage: Usage{Input: 600, CacheRead: 199_700}, Output: 300}}
+	wholeSize := callSize(whole.Usage) // 200,300: above the 200,000 long-context threshold
+	if wholeSize <= 200_000 {
+		t.Fatalf("test setup: wholeSize = %d, want above 200,000", wholeSize)
+	}
+
+	wholePrice := CallCost(CallPriceInput{Call: whole, At: callAt()}, callRates{})
+	if wholePrice.Unpriced != "" {
+		t.Fatalf("whole call: Unpriced = %q, want priced", wholePrice.Unpriced)
+	}
+
+	// The same call, split into a ping's reduced usage (the cache read only) and a spend (the rest),
+	// each carrying the whole call's prompt size.
+	ping := ModelCall{Model: "m", Usage: CallUsage{Usage: Usage{CacheRead: 199_700}}, PromptTokens: wholeSize}
+	spend := ModelCall{Model: "m", Usage: CallUsage{Usage: Usage{Input: 600}, Output: 300}, PromptTokens: wholeSize}
+	pingPrice := CallCost(CallPriceInput{Call: ping, At: callAt()}, callRates{})
+	spendPrice := CallCost(CallPriceInput{Call: spend, At: callAt()}, callRates{})
+	splitTotal := pingPrice.Amount + spendPrice.Amount
+
+	if math.Abs(splitTotal-wholePrice.Amount) > 1e-9 {
+		t.Errorf("split total = %v, whole call priced once = %v: want equal", splitTotal, wholePrice.Amount)
+	}
+
+	// Without PromptTokens, each part sits under the threshold on its own, and the split undercounts:
+	// this proves PromptTokens, not some other effect, is what makes the two equal above.
+	pingNoSize := CallCost(CallPriceInput{Call: ModelCall{Model: "m", Usage: ping.Usage}, At: callAt()}, callRates{})
+	spendNoSize := CallCost(CallPriceInput{Call: ModelCall{Model: "m", Usage: spend.Usage}, At: callAt()}, callRates{})
+	naiveSplitTotal := pingNoSize.Amount + spendNoSize.Amount
+	if naiveSplitTotal >= wholePrice.Amount {
+		t.Fatalf("test setup: naive split total = %v, want below the whole call's price %v", naiveSplitTotal, wholePrice.Amount)
+	}
+}

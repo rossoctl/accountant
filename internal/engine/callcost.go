@@ -54,7 +54,9 @@ func (p CallPrice) Cost() *float64 {
 // and a late call (made after the request's operations were sealed) of the same usage cost the same:
 //
 //   - the rates are at the call's own model (Call.Model, else Model) and at the call's own prompt size,
-//     Input + CacheRead + CacheWrite, never the size of the request that started it;
+//     Input + CacheRead + CacheWrite, never the size of the request that started it -- unless
+//     Call.PromptTokens is set, when the rate tier is picked at that size instead (the whole provider
+//     call's size, for a call a host split into more than one ledger entry);
 //   - each tier is priced at its own rate: Input, CacheRead, CacheWrite minus CacheWrite1h at the
 //     5-minute write rate, CacheWrite1h at the 1-hour write rate, and Output;
 //   - a tier with no tokens makes no price call, so it cannot mark the price estimated;
@@ -76,7 +78,7 @@ func CallCost(in CallPriceInput, p SizedPricer) CallPrice {
 		model = in.Model
 	}
 	fp := figurePricer{p: p, model: model, at: in.At, endpoint: in.Endpoint}
-	b := priceCall(&fp, in.Call.Usage)
+	b := priceCall(&fp, in.Call)
 	out := CallPrice{Estimated: b.estimated}
 	for i := range tierOrder {
 		if b.has[i] {
@@ -99,10 +101,17 @@ type callBill struct {
 	rated     bool                    // at least one rate was not the (0, estimated) of a model with no rates
 }
 
-// priceCall prices each tier of u that has tokens, at the size of u itself.
-func priceCall(fp *figurePricer, u CallUsage) callBill {
+// priceCall prices each tier of call.Usage that has tokens. The rate tier is picked at call.PromptTokens
+// when it is above 0: the prompt size of the WHOLE provider call, for a call a host split into more than
+// one ledger entry (for example a keep-alive ping and a spend). Otherwise the size is the call's own
+// usage, as before.
+func priceCall(fp *figurePricer, call ModelCall) callBill {
+	u := call.Usage
 	n := [len(tierOrder)]int{u.Input, u.CacheRead, max(u.CacheWrite-u.CacheWrite1h, 0), u.CacheWrite1h, u.Output}
 	size := callSize(u)
+	if call.PromptTokens > 0 {
+		size = call.PromptTokens
+	}
 	var b callBill
 	for i, t := range tierOrder {
 		if n[i] <= 0 {

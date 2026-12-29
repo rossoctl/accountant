@@ -111,6 +111,11 @@ type ModelCall struct {
     Params      map[string]string // the call's own settings: effort, thinking, ...
     Usage       CallUsage     // everything the call's response bills, as billed
     Detached    bool          // finished after the request it served was answered
+    // PromptTokens is the prompt size of the WHOLE provider call this call was billed in (Input + CacheRead
+    // + CacheWrite of that call, not of this Usage alone). For a host that splits one call into more than
+    // one ledger entry (a keep-alive ping and a spend), set on each part: see §6.8, "A call a host split
+    // into more than one ledger entry". 0 (the default) means the call was not split.
+    PromptTokens int64
 }
 
 // CallUsage is the whole bill of one call, as its response states it: the prompt side (Usage), the
@@ -1393,6 +1398,10 @@ type Ping struct {
     At                             time.Time // when the ping started
     Window                         time.Time // the start of the idle gap the ping served
     TTL                            time.Duration // the TTL the ping asked on its breakpoints; 0 = not known
+    // PromptTokens is ModelCall.PromptTokens of the ping's own spend: the prompt size of the WHOLE
+    // provider call this ping stands in for, when the host split that call between the ping and a later
+    // spend. 0 (the default) means the ping is not a split. PingOps carries it onto the spend's ModelCall.
+    PromptTokens int64
 }
 type PingFacts struct {
     LastPing   time.Time
@@ -1981,7 +1990,7 @@ the sum of the nets is the size difference, so a re-rate always has an owner tod
 | `UnattributedBreakUSD` | Breaks the client body has too (`InBaseline`), and breaks of a change no counted operation made. Shown, never counted. |
 | `UnownedMarkUSD`, `UnownedReRateUSD` | Mark effects and the re-rate that no operation owns. The host chooses the row. |
 | `InteractionUSD` | `Interaction` minus `InteractionCaused`, at the size without the operations. |
-| `CallUSD` | The cost of the `spend` calls, each at its own model and size, but the request's `Endpoint`: a call has no endpoint of its own. A separate bill: not in `DeltaUSD` or `TotalUSD`. |
+| `CallUSD` | The cost of the `spend` calls, each at its own model and size (or at `ModelCall.PromptTokens` when the host set it: §6.8), but the request's `Endpoint`: a call has no endpoint of its own. A separate bill: not in `DeltaUSD` or `TotalUSD`. |
 | `DeltaUSD` | `ByComponent` + `EndedBreakUSD` + `UnownedMarkUSD` + `UnownedReRateUSD`. |
 | `CountedUSD()` | `DeltaUSD` + interaction. The figure a host counts when it shows keep-alive and TTL on their own rows. |
 | `TotalUSD()` | The bill difference: `DeltaUSD` + keep-alive + TTL + interaction. |
@@ -2109,7 +2118,18 @@ formula itself. All of them are pure and do no I/O. The rate table is the host's
 | `AvoidedMissesUSD(n, miss)` | `n x miss`, never negative. |
 | `RequestCost(RequestCostInput, p)` | The bill of one request, with the same bits as the bill that a host stores: `Input x input + CacheRead x read + CacheWrite x write5m + Output x output`, then `+ CacheWrite1h x premium`. Every write token is priced at the 5-minute rate. The `premium` is the 1-hour rate minus the 5-minute rate, and only when it is above 0. A 1-hour rate below the 5-minute rate has no premium, so those tokens stay at the 5-minute rate. Each product is rounded on its own, so no CPU fuses a multiply and an add. Every rate is at `PromptTokens`. When it is 0 or less, the tier is the one of the prompt `Input + CacheRead + CacheWrite`. A `CacheWrite1h` above `CacheWrite` is clamped to `CacheWrite`. |
 | `LatePingCost(LatePingInput, p)` | A ping that fires after its entry expired. It is a `RequestCost` with the prefix as a write: `FreshInput x input + Prefix x write5m + Output x output`, and with `OneHour` the prefix pays the premium on top. Every rate is at `PromptTokens`, or at the tier of a prompt of `Prefix + FreshInput` tokens when it is 0 or less. A write rate of 0 or less is unknown, as in `MissCost` (with `OneHour`, the 1-hour rate is checked too): the result is 0 and `estimated` is true. A ping with no prefix has no such check. |
-| `CallCost(CallPriceInput, p)` | One model call that the host made, inline or late, by the rule that `Figure` uses for the call of a `spend` (its `CallUSD`): `Input x input + CacheRead x read + (CacheWrite - CacheWrite1h) x write5m + CacheWrite1h x write1h + Output x output`. Every rate is at the call's own model (`Call.Model`, else `Model`) and at the call's own prompt size `Input + CacheRead + CacheWrite`, with `Endpoint`. Each product is rounded on its own, and `Figure` reads the same products, so a late call and an inline call of the same usage have the same bits. `CostUSD` is not read. `CallPrice.Unpriced` is `ping_result_unknown` for a call with no usage, `bad_usage` for a usage that fails check 8, and `no_rate` when every rate the pricer gave was 0 and estimated (an unknown model). `CallPrice.Cost()` is nil when the call is unpriced. |
+| `CallCost(CallPriceInput, p)` | One model call that the host made, inline or late, by the rule that `Figure` uses for the call of a `spend` (its `CallUSD`): `Input x input + CacheRead x read + (CacheWrite - CacheWrite1h) x write5m + CacheWrite1h x write1h + Output x output`. Every rate is at the call's own model (`Call.Model`, else `Model`) and at the call's own prompt size `Input + CacheRead + CacheWrite`, with `Endpoint` -- unless `Call.PromptTokens` is above 0, when the tier is picked at that size instead (see below). Each product is rounded on its own, and `Figure` reads the same products, so a late call and an inline call of the same usage have the same bits. `CostUSD` is not read. `CallPrice.Unpriced` is `ping_result_unknown` for a call with no usage, `bad_usage` for a usage that fails check 8, and `no_rate` when every rate the pricer gave was 0 and estimated (an unknown model). `CallPrice.Cost()` is nil when the call is unpriced. |
+
+**A call a host split into more than one ledger entry.** A provider bills one call once, at the rate tier
+of its own whole prompt. A host that reports a split of one call as two operations -- for example a
+keep-alive ping (a reduced usage) and a `spend` whose `ModelCall` holds the rest -- must not let each part
+pick its rate tier from its own, smaller usage: above a long-context threshold, the parts then add up to
+less than the provider actually billed. `ModelCall.PromptTokens` is the fix: the prompt size of the WHOLE
+call the provider billed, set on each part. `Figure`'s `addCall`, `CallCost` and `PingOps` (through the
+ping's own `ModelCall`) all read it, through `priceCall`: when it is above 0, it replaces the part's own
+`Input + CacheRead + CacheWrite` for the purpose of picking the tier; the part's own usage still decides
+how many tokens of each tier are priced. 0 (the default) means the call was not split, and behavior is
+unchanged.
 
 - **Unknown rate.** A model that the pricer does not know gives the pricer's dollars (0 for an unknown model) and `estimated` true. A write
   rate of 0 or less in `MissCost` is unknown too. `CallCost` reports an unknown model as `no_rate`, with no

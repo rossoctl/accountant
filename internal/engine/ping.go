@@ -11,6 +11,10 @@ type Ping struct {
 	Window                         time.Time // the start of the idle gap the ping served
 	// TTL is the TTL the ping asked on its breakpoints (5m or 1h). 0 = not known.
 	TTL time.Duration
+	// PromptTokens is [ModelCall.PromptTokens] of the ping's own spend: the prompt size of the WHOLE
+	// provider call the ping stands in for, when the host split that call's usage between the ping and a
+	// later spend. 0 (the default) means the ping is not a split: the size is the ping's own Usage.
+	PromptTokens int64
 }
 
 // PingFacts are what the thread's next real request needs in EntryFacts: LastPing, PingWindow,
@@ -76,7 +80,7 @@ func PingOps(p Ping, b Billing) (RequestOps, PingFacts) {
 				Kind:     KindSpend,
 				Operator: PingOperator,
 				ChangeID: change,
-				Call:     &ModelCall{Host: p.Host, Model: p.Model, Usage: p.Usage},
+				Call:     &ModelCall{Host: p.Host, Model: p.Model, Usage: p.Usage, PromptTokens: p.PromptTokens},
 			}},
 		},
 		PingFacts{LastPing: p.At, PingWindow: change, PingUsage: p.Usage.Usage, PingTTL: p.TTL}
