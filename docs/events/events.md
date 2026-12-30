@@ -781,7 +781,9 @@ Note: `cg.summary.refresh` moved to the keep-alive ping, as `cg.ping.summary_ref
 `call.keepalive.summary_refresh` (§6.15). It is a decision the keeper makes for one keep-alive ping
 (replace the ping with a summary call that grows an existing `pre_expiry` reserve, or send a plain
 ping), not a fact about the request: no request event exists at decision time
-(context-guru#1910).
+(context-guru#1910). An existing `request_events` row keeps its `cg_summary_refresh` value: the move
+is not a backfill. A query that spans the switch reads `cg_summary_refresh` on a row from before it,
+and `cg_ping_summary_refresh` on a row from after it (§9.1).
 
 ### 6.9.2 Context-guru components (request)
 
@@ -1511,7 +1513,7 @@ groups arrive as JSON text. Researchers do not query this table.
   `request_hash` and `thread_turn` to `NULL`, because no `accountant.call` event carries `request_hash` or
   `thread.turn` (§6.15 intro): the call event carries no `request_hash` to copy. It maps each `call.keepalive.*`
   field to the `cg_ping_*` column of the same meaning (`window`, `kind`, `index`, `refuse_reason`,
-  `scheduled_offset_ms`, `prefix_tokens`, `projected_cost`), and these generic `call.*` fields to a
+  `scheduled_offset_ms`, `prefix_tokens`, `projected_cost`, `summary_refresh`), and these generic `call.*` fields to a
   `cg_ping_*` column: `call.outcome` → `cg_ping_outcome`, `call.status` → `cg_ping_status`, `call.error_kind`
   → `cg_ping_error_kind`, `call.latency_ms` → `cg_ping_latency_ms`, `call.tokens` (`input`, `cache_read`,
   `cache_write_5m`, `cache_write_1h`, `output`) → the matching `cg_ping_tokens_*` column, `call.cost` →
@@ -1520,7 +1522,10 @@ groups arrive as JSON text. Researchers do not query this table.
   carries usage was billed, so its tokens are real (§6.15: `call.tokens` is "Present when the call has
   usage"). §6.10's "Sent pings only" rule for `cg.ping.tokens` (§6.10) holds for `accountant.ping` rows
   only; it does not bind this mv's rows, so a sum of `cg_ping_tokens_*` over `ping_events` can differ
-  between an old-style ping and a new-style keep-alive call for the same failed outcome.
+  between an old-style ping and a new-style keep-alive call for the same failed outcome. So
+  `ping_events` holds `cg_ping_summary_refresh` for both event names: from `cg.ping.summary_refresh`
+  on an old-style ping row, and from `call.keepalive.summary_refresh` on a keep-alive call row, by
+  this mv's mapping above.
   - Because of this mv, `ping_events` holds every keep-alive once, under either event name, and `pings` and
     `ping_windows` (below) read every row of `ping_events` and never read `call_events`: the mv already put
     the keep-alive's row there. The `calls` and `gaps` views instead read `call_events` directly, so they

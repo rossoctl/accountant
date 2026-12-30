@@ -54,8 +54,7 @@ type PingHostFields struct {
 	// SummaryRefresh is the keeper's decision, for this ping only, to replace it with a summary call
 	// that grows an existing pre_expiry reserve: paid (expected saving covers the extra cost, the
 	// summary call is sent) | not_worth_it (a plain ping is sent instead) | other. "" (absent) when the
-	// decision does not apply, for example a session's first reserve (not a refresh) or a ping that is
-	// not the summarizer's.
+	// decision does not apply, for example a session's first reserve (not a refresh) (docs/events/events.md §6.10).
 	SummaryRefresh string
 }
 

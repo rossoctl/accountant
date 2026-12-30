@@ -202,6 +202,24 @@ func TestKeepAliveCallRefusedWithoutOption(t *testing.T) {
 	}
 }
 
+// TestCallKeepAliveSummaryRefreshUnknownBecomesOther checks that an unknown
+// KeepAliveFacts.SummaryRefresh falls back to "other" (E1) on the direct Call path (not a converted
+// ping), the same as every other call.keepalive.* enum.
+func TestCallKeepAliveSummaryRefreshUnknownBecomesOther(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l, WithKeepAliveCalls())
+	e.Call(Call{
+		Session: "s1", At: time.Now(),
+		Host: CallHostFacts{
+			Fields:    CallHostFields{Reason: ReasonKeepAlive},
+			KeepAlive: &KeepAliveFacts{Window: "ka:main:x", SummaryRefresh: "guessed"},
+		},
+	})
+	if got, ok := stringAttr(l.records[0], "call.keepalive.summary_refresh"); !ok || got != "other" {
+		t.Errorf("call.keepalive.summary_refresh = %q, %v, want other", got, ok)
+	}
+}
+
 // TestPingAsCallWithOption checks that, with WithKeepAliveCalls, Ping emits accountant.call with reason
 // keepalive, and every §6.10 field lands in its call.* or call.keepalive.* place. The window hash equals
 // cg.ping.window, so the rescue join keeps working.
