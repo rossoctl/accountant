@@ -28,6 +28,10 @@ const (
 // A new field does not change it; a changed meaning does.
 const schemaVersion = 1
 
+// defaultStatsInterval is the statsInterval New sets when the host does not call WithStatsInterval
+// (docs/events/events.md §6.11): every 60 seconds, and at shutdown.
+const defaultStatsInterval = 60 * time.Second
+
 // Emitter builds and emits the events of one producer. An Emitter is safe for concurrent use.
 type Emitter struct {
 	logger   log.Logger
@@ -47,9 +51,11 @@ type Emitter struct {
 
 	started time.Time // set in New; §6.11 stats.uptime_s
 
-	// Periodic accountant.stats (§6.11, accountant#85). New starts runStats when statsInterval > 0;
-	// Close closes statsStop to stop it and waits on statsDone before the final snapshot, so the
-	// ticker and the final emit never run at once. closeOnce makes Close idempotent.
+	// Periodic accountant.stats (§6.11, accountant#85). statsInterval defaults to
+	// defaultStatsInterval; WithStatsInterval overrides it. New always starts runStats; Close closes
+	// statsStop to stop it and waits on statsDone before the final snapshot, so the ticker and the
+	// final emit never run at once. A host must call Close to stop the ticker goroutine. closeOnce
+	// makes Close idempotent.
 	statsStop chan struct{}
 	statsDone chan struct{}
 	closeOnce sync.Once
@@ -84,9 +90,10 @@ func WithNames(n Names) Option {
 	}
 }
 
-// WithStatsInterval sets how often the Emitter emits an accountant.stats snapshot (§6.11). When d > 0,
-// New starts a ticker goroutine that calls emitStats every d; Close stops it. Close always emits one
-// final snapshot regardless of this option.
+// WithStatsInterval overrides how often the Emitter emits an accountant.stats snapshot (§6.11).
+// Without this option, New uses defaultStatsInterval (60s). New always starts a ticker goroutine that
+// calls emitStats every d; Close stops it. Close always emits one final snapshot regardless of this
+// option.
 func WithStatsInterval(d time.Duration) Option {
 	return func(e *Emitter) error {
 		if d <= 0 {
@@ -168,12 +175,13 @@ func New(l log.Logger, h *Hasher, p Producer, opts ...Option) (*Emitter, error) 
 		return nil, err
 	}
 	e := &Emitter{
-		logger:     l,
-		hasher:     h,
-		producer:   p,
-		extras:     make(map[string]ExtraType),
-		started:    time.Now(),
-		maxThreads: defaultMaxThreads,
+		logger:        l,
+		hasher:        h,
+		producer:      p,
+		extras:        make(map[string]ExtraType),
+		started:       time.Now(),
+		maxThreads:    defaultMaxThreads,
+		statsInterval: defaultStatsInterval,
 	}
 	for _, opt := range opts {
 		if err := opt(e); err != nil {
@@ -181,11 +189,9 @@ func New(l log.Logger, h *Hasher, p Producer, opts ...Option) (*Emitter, error) 
 		}
 	}
 	e.threads = newThreadState(e.maxThreads)
-	if e.statsInterval > 0 {
-		e.statsStop = make(chan struct{})
-		e.statsDone = make(chan struct{})
-		go e.runStats()
-	}
+	e.statsStop = make(chan struct{})
+	e.statsDone = make(chan struct{})
+	go e.runStats()
 	return e, nil
 }
 

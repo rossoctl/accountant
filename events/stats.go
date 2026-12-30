@@ -9,7 +9,8 @@ import (
 )
 
 // runStats emits an accountant.stats snapshot every statsInterval until statsStop is closed
-// (docs/events/events.md §6.11). New starts it when statsInterval > 0; Close stops it.
+// (docs/events/events.md §6.11). New always starts it, with statsInterval defaulting to
+// defaultStatsInterval (60s) or the value WithStatsInterval set. Close stops it.
 func (e *Emitter) runStats() {
 	defer close(e.statsDone)
 	t := time.NewTicker(e.statsInterval)

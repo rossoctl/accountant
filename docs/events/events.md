@@ -881,7 +881,9 @@ rescue belongs to the **window**, not to one ping. Analysis of keep-alive value 
 
 ### 6.11 Producer stats (`accountant.stats`)
 
-Every 60 seconds, and at shutdown. It carries §6.1 plus counters since `run_id` started:
+Every 60 seconds, and at shutdown. `New` starts the 60s ticker by default; `WithStatsInterval`
+overrides the period, never turns the ticker off. A host must call `Close` to stop the ticker and
+emit the final snapshot. It carries §6.1 plus counters since `run_id` started:
 
 | Field | Meaning |
 |---|---|
@@ -1245,7 +1247,7 @@ type Names struct {
 // Reasons or Enums that does not match the enum-value format of §6.12. The other lists hold names
 // (operators such as "context-guru.mask", tools such as "Bash"), checked as names, not as enum values.
 func WithNames(n Names) Option
-func WithStatsInterval(d time.Duration) Option
+func WithStatsInterval(d time.Duration) Option          // §6.11; default 60s, this overrides the period; d must be > 0
 func WithExtra(key string, t ExtraType) Option          // §6.12; New returns its error
 func WithStatsExtras(f func() map[string]any) Option    // §6.12; called at each stats snapshot
 func WithMaxThreads(n int) Option                       // bound of the per-thread state; default 1024
