@@ -127,8 +127,7 @@ fi
 review_timeout=${OFFLOAD_REVIEW_TIMEOUT:-1800}
 [[ $review_timeout =~ ^[0-9]+$ ]] || { echo "OFFLOAD_REVIEW_TIMEOUT must be whole seconds, not '$review_timeout'" >&2; exit 1; }
 
-pr_json=$(gh pr view "$pr" --repo "$repo" --json headRefName,headRefOid,baseRefName)
-head_ref=$(jq -r .headRefName <<<"$pr_json")
+pr_json=$(gh pr view "$pr" --repo "$repo" --json headRefOid,baseRefName)
 sha=$(jq -r .headRefOid <<<"$pr_json")
 base_ref=$(jq -r .baseRefName <<<"$pr_json")
 
@@ -167,7 +166,9 @@ if [ "$round" -gt "$max_rounds" ]; then
   exit 2
 fi
 
-git -C "$main" fetch -q origin "$head_ref" "$base_ref"
+# The PR ref, not the head branch name: a fork PR's branch does not exist on origin, but
+# origin always has refs/pull/<pr>/head once the PR is open, same-repo or not.
+git -C "$main" fetch -q origin "pull/$pr/head" "$base_ref"
 
 wt_of() { echo "$main/.claude/worktrees/review-pr$pr-$1-r$2"; } # <backend> <reviewer>
 
