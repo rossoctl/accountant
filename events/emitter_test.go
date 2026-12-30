@@ -34,6 +34,7 @@ func testEmitter(t *testing.T, logger log.Logger, opts ...Option) *Emitter {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { e.Close() }) // New always starts the stats ticker now; Close is idempotent.
 	return e
 }
 

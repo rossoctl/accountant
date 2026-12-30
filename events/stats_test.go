@@ -93,6 +93,26 @@ func TestPeriodicStatsEmitsBeyondClose(t *testing.T) {
 	}
 }
 
+func TestDefaultStatsInterval(t *testing.T) {
+	l := &recordingLogger{}
+	e := testEmitter(t, l) // no WithStatsInterval
+
+	if e.statsInterval != defaultStatsInterval {
+		t.Fatalf("statsInterval = %s, want default %s", e.statsInterval, defaultStatsInterval)
+	}
+	if e.statsStop == nil {
+		t.Fatalf("statsStop is nil, want New to start the ticker by default")
+	}
+
+	e.Close()
+
+	select {
+	case <-e.statsDone:
+	default:
+		t.Fatalf("statsDone not closed after Close: the ticker goroutine did not stop")
+	}
+}
+
 func TestCloseIsIdempotent(t *testing.T) {
 	l := &recordingLogger{}
 	e := testEmitter(t, l, WithStatsInterval(5*time.Millisecond))
