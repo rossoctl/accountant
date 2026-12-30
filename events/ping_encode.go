@@ -19,6 +19,12 @@ var pingRefuseReasons = []string{
 // §6.15).
 var pingKinds = []string{"plain", "sweep_question", "summary", "extra_slot", "manual"}
 
+// pingSummaryRefreshValues is the closed list for cg.ping.summary_refresh and
+// call.keepalive.summary_refresh (docs/events/events.md §6.10, §6.15). It moved here from the request
+// event's cg.summary.refresh: the value is a decision the keeper makes for one keep-alive ping, not a
+// fact about the request that opened the window.
+var pingSummaryRefreshValues = []string{"paid", "not_worth_it", "other"}
+
 // pingErrorKinds is the closed list for cg.ping.error_kind: resp.error_kind (docs/events/events.md
 // §6.6) without "denied" and "client_canceled", which a ping cannot have (§6.10). It mirrors the §6.6
 // list, which another spec group owns; keep the two in sync if §6.6 changes.
@@ -45,6 +51,12 @@ type PingHostFields struct {
 	LatencyMs         *int     // send to last byte
 	Cost              *float64 // in Currency
 	Currency          string   // as cost.currency; present whenever ProjectedCost or Cost is present
+	// SummaryRefresh is the keeper's decision, for this ping only, to replace it with a summary call
+	// that grows an existing pre_expiry reserve: paid (expected saving covers the extra cost, the
+	// summary call is sent) | not_worth_it (a plain ping is sent instead) | other. "" (absent) when the
+	// decision does not apply, for example a session's first reserve (not a refresh) or a ping that is
+	// not the summarizer's.
+	SummaryRefresh string
 }
 
 // encodePing builds the ping-only §6.10 attributes: cg.ping.window and the cg.ping.* fields. It adds
@@ -116,6 +128,10 @@ func (e *Emitter) encodePing(window string, usage accountant.CallUsage, f PingHo
 	if f.Currency != "" {
 		// As cost.currency (docs/events/events.md §6.10, §6.7): usd | credits | other (E1).
 		attrs = append(attrs, attribute.String("cg.ping.currency", enumOrOther(f.Currency, "usd", "credits", "other")))
+	}
+	if f.SummaryRefresh != "" {
+		attrs = append(attrs, attribute.String("cg.ping.summary_refresh",
+			enumOrOther(f.SummaryRefresh, pingSummaryRefreshValues...)))
 	}
 	return attrs
 }

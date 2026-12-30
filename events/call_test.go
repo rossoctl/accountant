@@ -221,6 +221,7 @@ func TestPingAsCallWithOption(t *testing.T) {
 				Kind: "summary", Index: intp(2), Outcome: outcome, ScheduledOffsetMs: intp(270000),
 				PrefixTokens: intp(8000), ProjectedCost: floatp(0.01), Cost: floatp(0.009), Currency: "usd",
 				RefuseReason: "max_pings", Status: intp(200), LatencyMs: intp(850),
+				SummaryRefresh: "paid",
 			}},
 		}
 	}
@@ -240,14 +241,15 @@ func TestPingAsCallWithOption(t *testing.T) {
 	}
 	pingWindow, _ := stringAttr(old.records[0], "cg.ping.window")
 	for key, want := range map[string]string{
-		"call.reason":                  "keepalive",
-		"call.purpose":                 "summary",
-		"call.outcome":                 "sent",
-		"call.model":                   "claude-x",
-		"call.keepalive.window":        pingWindow,
-		"call.keepalive.kind":          "summary",
-		"call.keepalive.refuse_reason": "max_pings",
-		"call.currency":                "usd",
+		"call.reason":                    "keepalive",
+		"call.purpose":                   "summary",
+		"call.outcome":                   "sent",
+		"call.model":                     "claude-x",
+		"call.keepalive.window":          pingWindow,
+		"call.keepalive.kind":            "summary",
+		"call.keepalive.refuse_reason":   "max_pings",
+		"call.keepalive.summary_refresh": "paid",
+		"call.currency":                  "usd",
 	} {
 		if got, ok := stringAttr(sent, key); !ok || got != want {
 			t.Errorf("%s = %q, %v, want %q", key, got, ok, want)

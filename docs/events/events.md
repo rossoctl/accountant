@@ -772,11 +772,16 @@ Component groups:
 | `cg.summary.gate_tokens` | int | The billed input the gate compared. |
 | `cg.summary.reserve_written`, `.reserve_used` | int? | Tokens of the summary reserve. |
 | `cg.summary.reserve_age_s` | int? | |
-| `cg.summary.refresh` | enum? | `paid` \| `not_worth_it` \| `other`. |
 
 Note: `cg.expand.reverts` was removed. No host implementation, or review thread, ever defined what
 it should count, distinct from `cg.expand.calls`. Re-add it only with a real definition and a host
 that can measure it.
+
+Note: `cg.summary.refresh` moved to the keep-alive ping, as `cg.ping.summary_refresh` (§6.10) and
+`call.keepalive.summary_refresh` (§6.15). It is a decision the keeper makes for one keep-alive ping
+(replace the ping with a summary call that grows an existing `pre_expiry` reserve, or send a plain
+ping), not a fact about the request: no request event exists at decision time
+(context-guru#1910).
 
 ### 6.9.2 Context-guru components (request)
 
@@ -865,6 +870,7 @@ window.
 | `cg.ping.tokens` | (tier map + `output`)? | A | `Ping.Usage`. Sent pings only. This rule is for the `accountant.ping` event; the `ping_events` copy of a keep-alive `accountant.call` (§9.1, `ping_events_call_mv`) keeps tokens for every outcome, also `failed`. |
 | `cg.ping.cost` | float? | H | As `cost.amount`, in `cg.ping.currency`. |
 | `cg.ping.currency` | enum? | H | As `cost.currency`. Present whenever `projected_cost` or `cost` is present. A query that adds ping costs groups by it. |
+| `cg.ping.summary_refresh` | enum? | H | `paid` \| `not_worth_it` \| `other`. The keeper's decision, for this ping only, to replace it with a summary call that grows an existing `pre_expiry` reserve: `paid` when the expected saving covers the extra cost (the summary call is sent), `not_worth_it` when it does not (a plain ping is sent). Absent when the decision does not apply, for example a session's first reserve (not a refresh). |
 
 A ping uses the model and the route of the request that opened its window, so it does not repeat
 `model.*` and `route.*`. The `pings` view joins them from that request.
@@ -1069,6 +1075,7 @@ keep-alive also has one event for each refused decision, as `accountant.ping` ha
 | `call.keepalive.scheduled_offset_ms` | `cg.ping.scheduled_offset_ms` |
 | `call.keepalive.prefix_tokens` | `cg.ping.prefix_tokens` |
 | `call.keepalive.projected_cost` | `cg.ping.projected_cost`, in `call.currency` |
+| `call.keepalive.summary_refresh` | `cg.ping.summary_refresh` |
 
 `cg.ping.outcome`, `.status`, `.error_kind`, `.latency_ms`, `.tokens`, `.cost` and `.currency` become the
 generic `call.*` fields of the same meaning.
