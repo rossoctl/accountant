@@ -273,7 +273,7 @@ own `provider_request_hash`; a refused ping has none. A call carries the same fi
 | `route.redirected` | bool? | H | A plugin sent the request to another host than the client asked for (Cortex `RequestedHost`). The requested host is not sent. |
 | `model.requested` | string | H | Model the client asked for. |
 | `model.sent` | string | A | `RequestMeta.Model`. |
-| `model.key` | string? | A | `RequestMeta.ModelKey`: the model apart from the spelling of its id. For example `claude-sonnet-4-5`, `claude-sonnet-4-5-20250929` and a gateway's `aws/…` id of the same model can share one key. The accountant compares the key, not the id, when it decides whether the model changed. Absent when the host gives none. |
+| `model.key` | string? | A | `RequestMeta.ModelKey`: the model apart from the spelling of its id. For example `claude-sonnet-4-5`, `claude-sonnet-4-5-20250929` and a gateway's `aws/…` id of the same model can share one key. The accountant compares the key, not the id, when it decides whether the model changed. Absent when the host gives none. A host can use `accountant.ModelKeyOf(id)` to compute one from a provider's model id, and pass the result as `RequestMeta.ModelKey`; the accountant does not call it on its own. |
 | `model.context_window` | int? | H | The model's context window in force for this request, in tokens (for example 200,000, or 1,000,000 with the 1M option). Not the size of this request; that is `body.out.*.S.tokens`. Every window share needs it. |
 | `model.context_window_exact` | bool? | H | The window comes from the model catalogue, not from a default guess. |
 | `params.stream` | bool | H | |

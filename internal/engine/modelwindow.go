@@ -9,7 +9,7 @@ import (
 // prompt can hold. It is provider knowledge, like a price list. It holds no client or product fact: the
 // token count at which some client compacts is the host's to give (RequestMeta.CompactionPoint).
 //
-// Keys are normalized ids (see normalizeModel). An entry matches one whole id, never a prefix, so a model that
+// Keys are normalized ids (see ModelKeyOf). An entry matches one whole id, never a prefix, so a model that
 // is not listed has no default and keeps the old behavior: the baseline never compacts (R58).
 //
 // A model with a 200k window and a larger window behind an opt-in flag is listed at 200k. The smaller
@@ -34,9 +34,17 @@ var (
 	versionSuffix = regexp.MustCompile(`-v\d+(:\d+)?$`)
 )
 
-// normalizeModel reduces an id to the form of defaultWindows: lower case, no "[1m]" mark, no gateway or vendor
-// prefix ("aws/", "anthropic/", "us.anthropic."), no Bedrock version ("-v1:0") and no date ("-20250929").
-func normalizeModel(id string) string {
+// ModelKeyOf reduces a provider's model id to the form of defaultWindows: lower case, no "[1m]" mark, no
+// gateway or vendor prefix ("aws/", "anthropic/", "us.anthropic."), no Bedrock version ("-v1:0") and no
+// date ("-20250929"). An empty id gives "".
+//
+// It is a host helper, for filling RequestMeta.ModelKey (R18): two spellings of one model
+// -- a gateway id, a dated id, a bare id -- reduce to the same key, so the library's own model-change
+// check (compared by ModelKey when the host sets it, design §6.3) does not mistake a respelling for a
+// model change. The accountant does not call it on its own to fill ModelKey: with no ModelKey, the
+// library compares RequestMeta.Model as written (see modelID), and "Absent when the host gives none"
+// (docs/events/events.md, model.key) holds unless a host calls this and sets ModelKey itself.
+func ModelKeyOf(id string) string {
 	id = strings.ToLower(strings.TrimSpace(id))
 	id = strings.TrimSuffix(id, "[1m]")
 	if i := strings.LastIndex(id, "/"); i >= 0 {
@@ -51,4 +59,4 @@ func normalizeModel(id string) string {
 }
 
 // defaultWindow is the listed window of the model, or 0 when the model is not listed.
-func (m RequestMeta) defaultWindow() int { return defaultWindows[normalizeModel(m.modelID())] }
+func (m RequestMeta) defaultWindow() int { return defaultWindows[ModelKeyOf(m.modelID())] }

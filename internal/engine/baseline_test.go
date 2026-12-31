@@ -486,7 +486,7 @@ func summaryOf(before, after int) Operation {
 	return rewrite("sum", "summary", "summary:1", msg(0), before, after)
 }
 
-func TestNormalizeModel(t *testing.T) {
+func TestModelKeyOf(t *testing.T) {
 	for in, want := range map[string]string{
 		"claude-opus-5-5":                      "claude-opus-5-5",
 		"Claude-Opus-5-5[1m]":                  "claude-opus-5-5",
@@ -495,8 +495,8 @@ func TestNormalizeModel(t *testing.T) {
 		"claude-sonnet-4-5-20250929":           "claude-sonnet-4-5",
 		"aws/anthropic.claude-sonnet-4-5-v2:0": "claude-sonnet-4-5",
 	} {
-		if got := normalizeModel(in); got != want {
-			t.Errorf("normalizeModel(%q) = %q, want %q", in, got, want)
+		if got := ModelKeyOf(in); got != want {
+			t.Errorf("ModelKeyOf(%q) = %q, want %q", in, got, want)
 		}
 	}
 	if (RequestMeta{Model: "gpt-5"}).defaultWindow() != 0 || (RequestMeta{Model: "claude-opus-5-5", ModelKey: "claude-future"}).defaultWindow() != 0 {
