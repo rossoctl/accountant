@@ -912,15 +912,10 @@ func TestASummaryWithADifferentOutputThanTheInPlaceChangeStillEnds(t *testing.T)
 // joined afterH: the splice stayed clean and the splice fingerprint proved it applied on the reported
 // change's output.
 //
-// Round2 finding 1 (reviewer 2): the Result JSON and the Active set of a summary do not fail without the
-// fix here, because the summary's own position and size rules happen to end it either way in that shape.
-// This version uses a pure insertion for c instead: a pure insertion's own fpApplied gates its ending
-// directly (compute.go's forwardPositions, the "added content" branch: `!(it.fpApplied && ...MessageSplice
-// != nil)`). With the fix, markDirty dirties c, spliceVerdict has nothing to prove (its lists are off) and
-// fpApplied stays false, so the host stopping c ends it, same as TestAStoppedInsertionEnds. Without the
-// fix, c stays clean, the fingerprint wrongly matches z's output against c's slot, fpApplied is wrongly set,
-// and that exemption blocks the ending: c wrongly stays active. This is observable directly in the Active
-// set (c is in it only without the fix), with no extra construction needed.
+// Round2 finding 1 (reviewer 2): the Result JSON and the Active set below do not fail without the fix,
+// because the summary's own position and size rules happen to end it either way in this shape. The
+// black-box checks just above are regression coverage only. The white-box markDirty check below is the
+// one that fails without the fix: see its own comment.
 func TestASummaryDirtiedByAnInPlaceChangeReportedOnTheStoppingRequest(t *testing.T) {
 	quiet(t)
 	client := spItems("m", 3, 1000)
@@ -950,8 +945,8 @@ func TestASummaryDirtiedByAnInPlaceChangeReportedOnTheStoppingRequest(t *testing
 		t.Fatalf("Active = %v, want [c z]: the old rules do not end the stopped summary in this shape either", gotA)
 	}
 	// Round2 finding 1 (reviewer 2): the Active set and Result JSON above do not fail without the fix (both
-	// consumers of c's wrong "clean" state in this shape happen to agree either way; see the PR reply and
-	// docs/testing.md). This is a direct, white-box check of the exact rule the fix changed: markDirty must
+	// consumers of c's wrong "clean" state in this shape happen to agree either way; see the PR #265
+	// review, round 2). This is a direct, white-box check of the exact rule the fix changed: markDirty must
 	// turn c dirty (listsOff) because z, reported this very request (not carried: it.active is false), has a
 	// live AfterHash (X) in the forwarded body that c also claims to have inserted. Before c8fb616, afterH's
 	// loop required it.active, so z never joined afterH and c stayed clean here.
