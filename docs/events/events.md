@@ -99,9 +99,47 @@ id_hash(kind, value) = hex(HMAC-SHA256(key, kind + "\x00" + value)[:16])
 
 Where the user id comes from:
 
-- Claude Code sends `metadata.user_id` in the request body. The host takes the account part of it.
-- Other clients: the host may use the credential's stable id (an API key id, never the key). If there is none,
-  `user_hash` is absent.
+The host uses the first value that is set, from this order:
+
+1. The host's own auth identity, when it has one (Cortex: `EventIdentity.Subject` / `Identity.Subject()`
+   from an auth plugin).
+2. Claude Code sends `metadata.user_id` as a JSON object string in the request body. When that object's
+   `account_uuid` is not empty, the value is `a:<account_uuid>`.
+3. Else, when the object's `device_id` is not empty, the value is `d:<device_id>`.
+4. Else, for the older flat form `user_<hash>_account_<uuid>_session_<uuid>`, the value is
+   `l:<the part before _session_>`.
+5. The host may use the credential's stable id (an API key id, never the key), as today. This step
+   applies to any request where steps 1 to 4 give nothing, Claude Code included; it is not limited to
+   other clients. If none of these is set, `user_hash` is absent.
+
+A `metadata.user_id` that matches neither the JSON object form (step 2 or 3) nor the flat form (step 4)
+counts as unset, so the host falls through to step 5.
+
+The `a:`, `d:` and `l:` prefixes keep the three Claude Code kinds from colliding with each other. They
+also keep the three kinds from colliding with a plain credential id, as long as the host's credential id
+never itself starts with `a:`, `d:` or `l:`.
+
+Why the device id is in the rule: with an API key, Claude Code sends an empty `account_uuid`. Measured
+2026-12-23 to 2026-12-30 on the central ClickHouse, 43,366 of 43,387 `accountant.request` rows had
+`route.billing_mode = api`, and 21 had `subscription`. So the account part alone would leave `user_hash`
+absent on about 99.95% of rows. Query behind the count:
+
+```sql
+SELECT LogAttributes['route.billing_mode'] bm, count()
+FROM default.otel_logs
+WHERE EventName = 'accountant.request'
+  AND Timestamp >= '2026-12-23 15:19:00' AND Timestamp < '2026-12-30 15:19:00'
+GROUP BY bm;
+```
+
+This query reproduces 43,366 / 43,387 only while the ClickHouse TTL still holds that window; the TTL can
+later drop the rows it measured.
+
+Limits of the device id: it names one Claude Code install, not one person. One person on two machines
+gives two different hashes. A move from an API key to an OAuth sign-in also gives a new hash, because the
+value moves from `d:` to `a:`. A move from a legacy session to the current form gives a new hash too,
+because the value moves from `l:` to `a:` or `d:`. Hashes never join across `hash_key_id` values either
+(above).
 
 Thread ids: the accountant's `Thread.ID` and `Thread.Parent` may be host-made (`main`, `sub:3`) or may come
 from the client. The module hashes both, except the literal `main`, which it keeps so a researcher can find
@@ -195,7 +233,7 @@ The OTel names `service.*` are used where OTel defines one, so other OTel tools 
 
 | Field | Type | Source | Meaning |
 |---|---|---|---|
-| `user_hash` | string? | H→M | §5. Cortex: `EventIdentity.Subject`. |
+| `user_hash` | string? | H→M | §5. Cortex: `EventIdentity.Subject`, else the `metadata.user_id` fallback. |
 | `session_hash` | string | A→M | `RequestMeta.Session`. |
 | `request_hash` | string | A→M | `id_hash("request", RequestMeta.RequestID)`. Hashed even though the proxy makes it, so a host that fills it from a header cannot leak that header. |
 | `provider_request_hash` | string? | H→M | Hash of the provider's request id header. Lets a provider-side study join, with the key. |
@@ -1657,11 +1695,13 @@ FROM gaps GROUP BY producer_id, producer_run_id HAVING lost > 0;
 | Cortex | Imports accountant only after the wiring in [`cortex-wiring.md`](../cortex-wiring.md) lands. Timing comes from the listener; response facts from `inference-parser`; `plugins` from `Invocations`; ping decisions from the `context-guru` plugin's keep-alive. Cortex has no client signal route today, so it sends no `accountant.signal`. |
 
 Cortex fills the schema from its `SessionEvent` like this. A field that is not listed is not sent (§6.14).
+`user_hash` is the one exception: Cortex reads it by the §5 order, not from one `SessionEvent` field
+alone, because step 2 to 4 of that order need the request body, not just `SessionEvent`.
 
 | `SessionEvent` | Schema field |
 |---|---|
 | `SessionID`, `RequestID` | `session_hash`, `request_hash` |
-| `Identity.Subject` | `user_hash` |
+| `Identity.Subject`, else the `metadata.user_id` body field by the §5 order | `user_hash` |
 | `Identity.AgentID`, else `TLS.PeerSPIFFEID` | `workload_hash` |
 | `Client.Name`, `Client.Version` | `client.name`, `client.version` |
 | `Host`; `RequestedHost` set | `route.host_hash`; `route.redirected` |
@@ -1774,7 +1814,11 @@ maps its result to `resp.error.*` and `call.error.*` (§6.6.2).
 3. Who holds the hash key, and is it per study or per organisation?
 4. Deletion on request: a user may ask for deletion of their data (for example under GDPR). The key holder can
    compute that user's `user_hash`, and a delete by `user_hash` then removes the user's rows. Who does this,
-   and within what time? Rows with no `user_hash` cannot be found this way.
+   and within what time? Rows with no `user_hash` cannot be found this way. Because the id source falls
+   back from `a:` to `d:`, and an older session can still give the `l:` form (§5), one person can have
+   more than one `user_hash`: one for each account id, device id, legacy id and credential id they used
+   (for example, one person with two API keys has two hashes). A delete request may need to cover more
+   than one hash.
 5. Built-in tool names (`tools.decl[].name`) are sent in clear, from an allowlist of the client's own tools. Is
    that acceptable under "structure only"? The stricter option sends only the hashed `id`.
 6. Does the context-guru engine run in Cortex, through the `context-guru` plugin? If it does, Cortex fills

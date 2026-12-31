@@ -39,8 +39,9 @@ var (
 // Every string field is a raw identifier that the module hashes (H→M); it is never sent in clear. An
 // empty string is absent (E4), so the module emits no attribute for it.
 type IdentityFacts struct {
-	// UserHash is user_hash: §5. A host's own identity subject (docs/events/events.md §6.2). Hashed
-	// id_hash("user", …).
+	// UserHash is user_hash: §5. The host's own auth identity subject, else its metadata.user_id
+	// fallback (a:<account>, d:<device> or l:<legacy>), else a credential id
+	// (docs/events/events.md §6.2). Hashed id_hash("user", …).
 	UserHash string
 	// ProviderRequestHash is provider_request_hash: the provider's request-id header. Hashed
 	// id_hash("provider_request", …). Absent when the request did not reach the provider.
