@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -130,4 +131,138 @@ func TestSysRelabelFormSwitchKeepsFirstApplied(t *testing.T) {
 
 func firstAppliedOf(ts *Trackers, changeID string) uint64 {
 	return ts.tracker(ThreadKey("s1", Thread{ID: "main"}), time.Time{}).snapshot().FirstApplied[changeID]
+}
+
+// TestSupersedeOfUnrelatedChangeKeepsBothTwins is the repro for the round-2 review's non-blocking
+// finding: if s.Active already holds two ops that claim the same span under different ChangeIDs (the
+// "twins" accountant#249 would have left active before this PR, or a snapshot restored from such a
+// state), supersededByClaim used to compare old against the full newOps -- carried-over ops included.
+// A request that reports a third, unrelated change left newOps holding both twins unchanged plus the
+// new op; each twin then found the other twin in newOps and both were dropped, losing the claim with
+// no check to catch it when the twins' sizes do not differ. The fix restricts the match to ops this
+// request actually reported (claimCandidates in withReported), so an unrelated report must not drop
+// either twin.
+func TestSupersedeOfUnrelatedChangeKeepsBothTwins(t *testing.T) {
+	quiet(t)
+	s0, s1, s2 := b("s0", 95), b("s1", 119), b("s2", 9067)
+	client := []blk{s0, s1, s2}
+	fwdSys := []blk{s0, b("s1", 130), b("s2", 9078)}
+
+	twinA := rewrite("twinA", "headttl", "headttl:aaaa", sys(1), 119, 130)
+	twinA.SetsTTL = "1h"
+	twinB := rewrite("twinB", "headttl", "headttl:1:aaaa", sys(1), 119, 130)
+	twinB.SetsTTL = "1h"
+
+	// Inject a ThreadState that already holds both twins active, as Restore would load from a
+	// snapshot a pre-fix build (or a build with this bug) wrote. withReported never produces this
+	// state on its own: a request that reports one twin's ChangeID already supersedes the other
+	// through its own report, not through a carried-over match.
+	snap, err := json.Marshal(wireSnapshot{
+		Version: snapshotVersion,
+		Threads: &[]wireThread{{
+			Key:          ThreadKey("s1", Thread{ID: "main"}),
+			Created:      t0,
+			Active:       []Operation{twinA, twinB},
+			Version:      1,
+			Requests:     1,
+			FirstApplied: map[string]uint64{"headttl:aaaa": 1, "headttl:1:aaaa": 1},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ts := NewTrackers()
+	if err := ts.Restore(snap); err != nil {
+		t.Fatal(err)
+	}
+	if got := spSort(activeIDs(ts)); !slices.Equal(got, spSort([]string{"headttl:aaaa", "headttl:1:aaaa"})) {
+		t.Fatalf("active IDs after Restore = %v, want both twins (setup failed)", got)
+	}
+
+	rlB := rewrite("rlB", "headttl", "headttl:bbbb", sys(2), 9067, 9078)
+	rlB.SetsTTL = "1h"
+	req{
+		at:     t0.Add(10 * time.Second),
+		client: mk(nil, client, nil),
+		ops:    []Operation{rlB},
+		fwd:    mk(nil, fwdSys, nil),
+		fwdBPs: []Breakpoint{{Pos: sys(1), TTL: "1h"}, {Pos: sys(2), TTL: "1h"}},
+		facts:  EntryFacts{TTL: time.Hour, Lifetime: LifetimeExact},
+		usage:  Usage{Input: 95 + 130 + 9078},
+	}.run(ts)
+
+	got := spSort(activeIDs(ts))
+	want := spSort([]string{"headttl:aaaa", "headttl:1:aaaa", "headttl:bbbb"})
+	if !slices.Equal(got, want) {
+		t.Fatalf("active IDs after an unrelated report = %v, want %v (an unrelated report must not drop "+
+			"either twin, even though neither reported ChangeID is in this request)", got, want)
+	}
+}
+
+// TestSupersedeKeepsTheEarliestFirstAppliedOnADoubleMatch is the repro for reviewer 1's non-blocking
+// finding: when two active ops both claim the same span as one newly reported ChangeID (the twins
+// from the test above, injected the same way), withReported used to overwrite r.supersedes[new] with
+// whichever old op s.Active happened to hold last, so the carried FirstApplied could come from the
+// later twin instead of the earlier one. The fix keeps the old op with the smaller FirstApplied value.
+// It is run with the twins in both Active orders, because the old behavior depended on that order and
+// the fix must not.
+func TestSupersedeKeepsTheEarliestFirstAppliedOnADoubleMatch(t *testing.T) {
+	quiet(t)
+	for _, order := range [][2]string{{"headttl:aaaa", "headttl:1:aaaa"}, {"headttl:1:aaaa", "headttl:aaaa"}} {
+		s0, s1, s2 := b("s0", 95), b("s1", 119), b("s2", 9067)
+		client := []blk{s0, s1, s2}
+		fwdSys := []blk{s0, b("s1", 130), b("s2", 9078)}
+
+		twinA := rewrite("twinA", "headttl", "headttl:aaaa", sys(1), 119, 130)
+		twinA.SetsTTL = "1h"
+		twinB := rewrite("twinB", "headttl", "headttl:1:aaaa", sys(1), 119, 130)
+		twinB.SetsTTL = "1h"
+		byID := map[string]Operation{"headttl:aaaa": twinA, "headttl:1:aaaa": twinB}
+
+		// headttl:aaaa is the earlier claim (FirstApplied 1); headttl:1:aaaa entered later
+		// (FirstApplied 5). Both are listed in Active in the order this iteration tests.
+		snap, err := json.Marshal(wireSnapshot{
+			Version: snapshotVersion,
+			Threads: &[]wireThread{{
+				Key:          ThreadKey("s1", Thread{ID: "main"}),
+				Created:      t0,
+				Active:       []Operation{byID[order[0]], byID[order[1]]},
+				Version:      1,
+				Requests:     5,
+				FirstApplied: map[string]uint64{"headttl:aaaa": 1, "headttl:1:aaaa": 5},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ts := NewTrackers()
+		if err := ts.Restore(snap); err != nil {
+			t.Fatal(err)
+		}
+
+		// headttl:new claims the same span as both twins, under a third ChangeID.
+		newForm := rewrite("new", "headttl", "headttl:new", sys(1), 119, 130)
+		newForm.SetsTTL = "1h"
+		req{
+			at:     t0.Add(10 * time.Second),
+			client: mk(nil, client, nil),
+			ops:    []Operation{newForm},
+			fwd:    mk(nil, fwdSys, nil),
+			fwdBPs: []Breakpoint{{Pos: sys(1), TTL: "1h"}, {Pos: sys(2), TTL: "1h"}},
+			facts:  EntryFacts{TTL: time.Hour, Lifetime: LifetimeExact},
+			usage:  Usage{Input: 95 + 130 + 9067},
+		}.run(ts)
+
+		got := spSort(activeIDs(ts))
+		if !slices.Equal(got, []string{"headttl:new"}) {
+			t.Fatalf("Active order %v: active IDs = %v, want [headttl:new] (both twins superseded by "+
+				"the one new claim)", order, got)
+		}
+		if got := firstAppliedOf(ts, "headttl:new"); got != 1 {
+			t.Fatalf("Active order %v: FirstApplied[headttl:new] = %d, want 1 (the earlier twin's value, "+
+				"not 5)", order, got)
+		}
+	}
 }

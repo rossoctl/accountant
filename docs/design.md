@@ -840,7 +840,8 @@ reports the same change writes nothing and leaves `Version` alone, and a request
 writes nothing. A reported rewrite also replaces an active rewrite under another `ChangeID` when the
 two claim the same span: the same `Operator`, the same position, the same spans (when there are any;
 each one's own section and range and its before/after sizes), the same before/after sizes, the same
-`BeforeHash`/`AfterHash`, and the same `SetsTTL` (accountant#249). This covers a host that reports one
+`BeforeHash`/`AfterHash`, the same `SetsTTL`, and the same `MessageSplice` (nil on both sides, or equal
+by value; accountant#249). This covers a host that reports one
 change under two `ChangeID` forms across requests (for example, a relabel whose ID gains or loses an
 index). Without it, the old `ChangeID` stays active next to the new one, both claim the same bytes, and
 the sum check fails until an end rule happens to fire for the old one. The rule is scoped to rewrites:

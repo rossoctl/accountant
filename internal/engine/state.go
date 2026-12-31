@@ -317,10 +317,18 @@ func lowerOneHour(bps []Breakpoint) []Breakpoint {
 // across requests (accountant#249), and without this the old form never ends, so both stay active
 // and double the span. Any other active operation stays: whether it ended is for Compute.
 //
+// A supersede is driven only by this request's reported ops (claimCandidates below), never by an op
+// s.Active already held and this request did not touch. Without that restriction, a state that
+// already holds two ops claiming the same span (reachable only from a pre-fix build or a restored
+// snapshot, never from this code's own sequential replace) would each match the other on every later
+// request, even one that reports an unrelated change, and drop both: a silent loss of the claim. See
+// the claimCandidates comment for the trade-off this choice makes.
+//
 // When a drop by supersede replaces old with a new ChangeID, and old was not a DryRun, it also
 // records old's ChangeID in r.supersedes under the new one, so EndRequest can carry old's
 // FirstApplied entry over: the change did not just start, and an observe-mode change should still
-// look new (mirrors how an exact-ChangeID replace already keeps FirstApplied).
+// look new (mirrors how an exact-ChangeID replace already keeps FirstApplied). When two old ops both
+// match the same new one, r.supersedes keeps the old op with the earliest FirstApplied.
 func (r *Request) withReported(s ThreadState) ([]Operation, bool) {
 	reported := map[string]bool{}
 	l := r.limits(s)
@@ -335,6 +343,21 @@ func (r *Request) withReported(s ThreadState) ([]Operation, bool) {
 		return nil, false
 	}
 	newOps := r.newCalc(s, r.items(s), Usage{}).activeOps()
+	// claimCandidates is newOps restricted to the ops this request actually reported. A supersede
+	// must be driven only by what this request reported, not by an op newOps merely carries over
+	// from s.Active unchanged: were old matched against the full newOps, two active ops that already
+	// claim the same span (accountant#249 twins -- reachable only from a state a pre-fix build left
+	// behind, or a restored snapshot) would each find the other in newOps and both would be dropped,
+	// losing the claim with no check to catch it when the sizes do not differ. Restricting the
+	// candidates to reported ops means a request that reports an unrelated change leaves both twins
+	// active instead: the claim is not lost, and if the twins' sizes differ the sum check still
+	// catches the double count on a later request, which is a loud failure, not a silent one.
+	var claimCandidates []Operation
+	for _, op := range newOps {
+		if reported[op.ChangeID] {
+			claimCandidates = append(claimCandidates, op)
+		}
+	}
 	var out []Operation
 	for _, op := range s.Active {
 		if reported[op.ChangeID] {
@@ -346,12 +369,17 @@ func (r *Request) withReported(s ThreadState) ([]Operation, bool) {
 			}
 			continue
 		}
-		if n, ok := supersededByClaim(op, newOps); ok {
+		if n, ok := supersededByClaim(op, claimCandidates); ok {
 			if !op.DryRun {
 				if r.supersedes == nil {
 					r.supersedes = map[string]string{}
 				}
-				r.supersedes[n.ChangeID] = op.ChangeID
+				// When two old ops both match n (both claim n's span), keep the one with the
+				// earliest FirstApplied, so the carry in withFirstApplied keeps the oldest
+				// value, not whichever old op s.Active happened to hold last.
+				if cur, dup := r.supersedes[n.ChangeID]; !dup || s.FirstApplied[op.ChangeID] < s.FirstApplied[cur] {
+					r.supersedes[n.ChangeID] = op.ChangeID
+				}
 			}
 			continue
 		}
@@ -366,7 +394,10 @@ func (r *Request) withReported(s ThreadState) ([]Operation, bool) {
 }
 
 // supersededByClaim reports whether old, still active under its own ChangeID, is claimed again by one
-// of newOps under another ChangeID, and that op when it is. It is scoped to KindRewrite: the same
+// of newOps under another ChangeID, and that op when it is. The caller (withReported) passes only
+// this request's reported ops as newOps, never an op newOps merely carries over unchanged from
+// s.Active: an old op must never be matched, and so dropped, by another op nobody reported this
+// request (see the comment on claimCandidates in withReported). It is scoped to KindRewrite: the same
 // Kind, the same Operator, the same span (At, Spans, SizeBefore, SizeAfter), the same BeforeHash and
 // AfterHash, and the same SetsTTL (accountant#249). A reported op with a different ChangeID normally
 // leaves old active until an end rule fires (a size mismatch or a lost mark); this closes the one
@@ -402,11 +433,22 @@ func supersededByClaim(old Operation, newOps []Operation) (Operation, bool) {
 		if n.Kind == old.Kind && n.Operator == old.Operator && n.At == old.At &&
 			n.SizeBefore == old.SizeBefore && n.SizeAfter == old.SizeAfter &&
 			n.BeforeHash == old.BeforeHash && n.AfterHash == old.AfterHash && n.SetsTTL == old.SetsTTL &&
-			slices.Equal(n.Spans, old.Spans) {
+			slices.Equal(n.Spans, old.Spans) && sameMessageSplice(n.MessageSplice, old.MessageSplice) {
 			return n, true
 		}
 	}
 	return Operation{}, false
+}
+
+// sameMessageSplice reports whether a and b are both nil, or both non-nil and equal by value
+// (At, Removed, Inserted). supersededByClaim uses it so a rewrite that is also a message-list
+// splice does not match one with the same span but different splice geometry (a different number
+// of items removed or inserted at the point the splice touches).
+func sameMessageSplice(a, b *MessageSplice) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // replace stores next only if the state is still at version, and gives it version + 1 (R53).

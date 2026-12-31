@@ -361,9 +361,14 @@ numbers are not used: those requirements were dropped.
   So a request that ended first and reported a different change can show up as an active change in the
   `Compute` of a request that is still running: that `Compute` sets `Recomputed` and prices both. When
   the two changes touch the same content, the sum check fails for that `Compute`. A retry that reports
-  the same `ChangeID` does not do this. Nor does a report that claims the same span (the same `Operator`,
-  position, spans, before/after sizes, hashes and `SetsTTL`) as an active rewrite under another
-  `ChangeID`: the engine replaces the active rewrite with the new one instead (accountant#249).
+  the same `ChangeID` does not do this: `Compute` merges a reported operation into the active state by
+  exact `ChangeID`, so the retry's own figure never double-counts. A report that claims the same span
+  (the same `Operator`, position, spans, before/after sizes, hashes and `SetsTTL`) as an active rewrite
+  under another `ChangeID` replaces the active rewrite with the new one at `EndRequest` (accountant#249):
+  the request that reports the new form books it once. A request still in flight that carries the old
+  form is not helped by this: its own `Compute` still merges by exact `ChangeID` only, so it still finds
+  both the old and the new claim active and fails the sum check for that `Compute`, the same as before
+  the replacement by claim existed.
 - <a id="r52"></a>**R52.** The library never returns one token total. It returns tokens for each tier. Tiers differ in
   price by up to 20 times (a 1h cache write against a cache read), so a sum across them is not an invariant. A host that wants one figure
   calls `Figure`, which prices each tier with the host's rates and sums dollars (design §6.6). This is the rule of the tool-prune accounting (cortex#952).
