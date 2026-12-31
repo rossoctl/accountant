@@ -127,9 +127,13 @@ absent on about 99.95% of rows. Query behind the count:
 ```sql
 SELECT LogAttributes['route.billing_mode'] bm, count()
 FROM default.otel_logs
-WHERE EventName = 'accountant.request' AND Timestamp > now() - INTERVAL 7 DAY
+WHERE EventName = 'accountant.request'
+  AND Timestamp >= '2026-12-23 15:19:00' AND Timestamp < '2026-12-30 15:19:00'
 GROUP BY bm;
 ```
+
+This query reproduces 43,366 / 43,387 only while the ClickHouse TTL still holds that window; the TTL can
+later drop the rows it measured.
 
 Limits of the device id: it names one Claude Code install, not one person. One person on two machines
 gives two different hashes. A move from an API key to an OAuth sign-in also gives a new hash, because the
@@ -1800,8 +1804,9 @@ maps its result to `resp.error.*` and `call.error.*` (§6.6.2).
    compute that user's `user_hash`, and a delete by `user_hash` then removes the user's rows. Who does this,
    and within what time? Rows with no `user_hash` cannot be found this way. Because the id source falls
    back from `a:` to `d:`, and an older session can still give the `l:` form (§5), one person can have
-   more than one `user_hash`: one for each account id, device id and legacy id they used. A delete
-   request may need to cover more than one hash.
+   more than one `user_hash`: one for each account id, device id, legacy id and credential id they used
+   (for example, one person with two API keys has two hashes). A delete request may need to cover more
+   than one hash.
 5. Built-in tool names (`tools.decl[].name`) are sent in clear, from an allowlist of the client's own tools. Is
    that acceptable under "structure only"? The stricter option sends only the hashed `id`.
 6. Does the context-guru engine run in Cortex, through the `context-guru` plugin? If it does, Cortex fills
