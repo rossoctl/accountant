@@ -912,10 +912,10 @@ func TestASummaryWithADifferentOutputThanTheInPlaceChangeStillEnds(t *testing.T)
 // joined afterH: the splice stayed clean and the splice fingerprint proved it applied on the reported
 // change's output.
 //
-// Round2 finding 1 (reviewer 2): the Result JSON and the Active set below do not fail without the fix,
-// because the summary's own position and size rules happen to end it either way in this shape. The
-// black-box checks just above are regression coverage only. The white-box markDirty check below is the
-// one that fails without the fix: see its own comment.
+// Round2 finding 1 (reviewer 2): the Result JSON and the Active set below are the same with and without
+// the fix: c stays active either way (Active = [c z]), because no other rule reads c's wrong "clean"
+// state in this shape. The black-box checks just above are regression coverage only. The white-box
+// markDirty check below is the one that fails without the fix: see its own comment.
 func TestASummaryDirtiedByAnInPlaceChangeReportedOnTheStoppingRequest(t *testing.T) {
 	quiet(t)
 	client := spItems("m", 3, 1000)
