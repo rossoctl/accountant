@@ -600,6 +600,10 @@ this reason (§9.1).
 | `acct.failed_checks` | list | A | One map per `CheckFailure` (§6.8.1). |
 | `acct.unpriced` | list of string | A | `Unpriced.Reason` values. |
 | `acct.compaction` | enum? | A | `manual` \| `auto` \| `unknown`. |
+| `acct.baseline_compaction.point` | int? | A | `BaselineCompaction.Point` (R58): the compaction point in tokens that applied. Absent when `Result.BaselineCompaction` is nil (no point applies). |
+| `acct.baseline_compaction.fired` | bool? | A | `BaselineCompaction.Fired`: true on the request where the baseline reached the point and compacted. Same absence rule as `acct.baseline_compaction.point`. |
+| `acct.baseline_compaction.at` | `{section, index}`? | A | `BaselineCompaction.At`: the last client position the baseline has summarized. Absent when `Result.BaselineCompaction` is nil, and absent on top of that when `At` itself is nil (not compacted yet). |
+| `acct.baseline_compaction.not_booked` | int? | A | `BaselineCompaction.NotBooked`: tokens of saving left out because the span lies in the summarized part. Same absence rule as `acct.baseline_compaction.point`. |
 | `acct.interaction` | tier map | A | `Result.Interaction`: on a rescued request, the tokens the client body would have billed cold. |
 | `acct.interaction_caused` | tier map | A | `Result.InteractionCaused`: what the operations already book for those tokens. Price `interaction` minus `interaction_caused`, as the host does (design.md §6.2). |
 | `acct.storage_tokens` | int? | A | `Result.StorageTokens`. |

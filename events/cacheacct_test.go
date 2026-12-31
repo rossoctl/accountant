@@ -133,6 +133,81 @@ func TestEncodeCacheAcctComputedTrue(t *testing.T) {
 	}
 }
 
+// TestEncodeCacheAcctBaselineCompactionAllFields checks that a fired BaselineCompaction with an At
+// position emits all four acct.baseline_compaction.* fields with the right values (R58,
+// docs/events/events.md §6.8).
+func TestEncodeCacheAcctBaselineCompactionAllFields(t *testing.T) {
+	res := &accountant.Result{
+		Phase: accountant.PhaseHot,
+		BaselineCompaction: &accountant.BaselineCompaction{
+			Point:     100000,
+			Fired:     true,
+			At:        &accountant.Position{Section: accountant.SectionMessages, Index: 7},
+			NotBooked: 42,
+		},
+	}
+	kvs := encodeCacheAcct(nil, testHasher(t), res, accountant.EntryFacts{}, CacheHostFacts{}, Names{})
+
+	if got := kvInt(t, kvs, "acct.baseline_compaction.point"); got != 100000 {
+		t.Errorf("acct.baseline_compaction.point = %d, want 100000", got)
+	}
+	if got, ok := kvOf(kvs, "acct.baseline_compaction.fired"); !ok || !got.AsBool() {
+		t.Errorf("acct.baseline_compaction.fired = %v, %v, want true, true", got, ok)
+	}
+	if got := kvString(t, kvs, "acct.baseline_compaction.at.section"); got != "messages" {
+		t.Errorf("acct.baseline_compaction.at.section = %q, want messages", got)
+	}
+	if got := kvInt(t, kvs, "acct.baseline_compaction.at.index"); got != 7 {
+		t.Errorf("acct.baseline_compaction.at.index = %d, want 7", got)
+	}
+	if got := kvInt(t, kvs, "acct.baseline_compaction.not_booked"); got != 42 {
+		t.Errorf("acct.baseline_compaction.not_booked = %d, want 42", got)
+	}
+}
+
+// TestEncodeCacheAcctBaselineCompactionNilOmitsEverything checks that a nil BaselineCompaction (no
+// point applies) omits every acct.baseline_compaction.* field, including .at.
+func TestEncodeCacheAcctBaselineCompactionNilOmitsEverything(t *testing.T) {
+	res := &accountant.Result{Phase: accountant.PhaseHot}
+	kvs := encodeCacheAcct(nil, testHasher(t), res, accountant.EntryFacts{}, CacheHostFacts{}, Names{})
+	for _, key := range []string{
+		"acct.baseline_compaction.point",
+		"acct.baseline_compaction.fired",
+		"acct.baseline_compaction.at.section",
+		"acct.baseline_compaction.at.index",
+		"acct.baseline_compaction.not_booked",
+	} {
+		if kvHas(kvs, key) {
+			t.Errorf("%q must be absent when Result.BaselineCompaction is nil", key)
+		}
+	}
+}
+
+// TestEncodeCacheAcctBaselineCompactionAtNilOmitsAt checks that a BaselineCompaction that has not
+// compacted yet (At nil) still emits point, fired and not_booked, but omits .at.
+func TestEncodeCacheAcctBaselineCompactionAtNilOmitsAt(t *testing.T) {
+	res := &accountant.Result{
+		Phase: accountant.PhaseHot,
+		BaselineCompaction: &accountant.BaselineCompaction{
+			Point: 100000,
+			Fired: false,
+		},
+	}
+	kvs := encodeCacheAcct(nil, testHasher(t), res, accountant.EntryFacts{}, CacheHostFacts{}, Names{})
+	if got := kvInt(t, kvs, "acct.baseline_compaction.point"); got != 100000 {
+		t.Errorf("acct.baseline_compaction.point = %d, want 100000", got)
+	}
+	if got, ok := kvOf(kvs, "acct.baseline_compaction.fired"); !ok || got.AsBool() {
+		t.Errorf("acct.baseline_compaction.fired = %v, %v, want false, true", got, ok)
+	}
+	if got := kvInt(t, kvs, "acct.baseline_compaction.not_booked"); got != 0 {
+		t.Errorf("acct.baseline_compaction.not_booked = %d, want 0", got)
+	}
+	if kvHas(kvs, "acct.baseline_compaction.at.section") || kvHas(kvs, "acct.baseline_compaction.at.index") {
+		t.Errorf("acct.baseline_compaction.at.* must be absent when At is nil")
+	}
+}
+
 func TestEncodeCacheAcctActiveOpsAbsentOnEndRequestMissing(t *testing.T) {
 	// end_request_missing does not read the thread state, so active_ops and oldest_op_turns are absent
 	// even though they are 0 (docs/events/events.md §6.8).

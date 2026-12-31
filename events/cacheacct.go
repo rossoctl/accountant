@@ -215,6 +215,22 @@ func encodeCacheAcct(dst []attribute.KeyValue, h *Hasher, res *accountant.Result
 		dst = append(dst, attribute.String("acct.compaction",
 			enumOrOther(string(res.Compaction.Trigger), string(accountant.CompactionManual), string(accountant.CompactionAuto), string(accountant.CompactionUnknown))))
 	}
+	// acct.baseline_compaction.* is Result.BaselineCompaction (R58), flat fields next to cache.boundary,
+	// which uses the same {section, index} shape for At. All four are absent when BaselineCompaction is
+	// nil (no point applies), and .at is absent on top of that when At itself is nil (not compacted yet).
+	if bc := res.BaselineCompaction; bc != nil {
+		dst = append(dst,
+			attribute.Int("acct.baseline_compaction.point", bc.Point),
+			attribute.Bool("acct.baseline_compaction.fired", bc.Fired),
+			attribute.Int("acct.baseline_compaction.not_booked", bc.NotBooked),
+		)
+		if bc.At != nil {
+			dst = append(dst,
+				attribute.String("acct.baseline_compaction.at.section", enumOrOther(string(bc.At.Section), sectionValues...)),
+				attribute.Int("acct.baseline_compaction.at.index", bc.At.Index),
+			)
+		}
+	}
 	// acct.storage_tokens is Source A, always computed by Compute, so 0 is a real 0 (E4), the same as
 	// acct.active_ops below.
 	dst = append(dst, attribute.Int("acct.storage_tokens", res.StorageTokens))
