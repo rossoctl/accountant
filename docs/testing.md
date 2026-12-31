@@ -213,7 +213,7 @@ reason.
    item (the AfterHash collision that `markDirty` must catch). `DupOut` freezes its choice at the splice's first
    request, so it only generates the carried-change shape of the collision, not a change reported on the same
    request that stops the splice, and not a chain where a later change rewrites the colliding output again
-   (accountant#265 round 1, findings A and B). Each of these is a diagnostic: the old rules also
+   (accountant#248 round 1, findings A and B; see the PR #265 review). Each of these is a diagnostic: the old rules also
    fail some of the shapes it finds (a stopped change stays, or the opposite), so the run is red like
    `NOSKIP`. The number that must be 0 is the line "sequences fail with the splice fingerprints and
    pass without them". It runs in 3 modes: by default (no hashes), with the in-place fingerprints (`FP`),

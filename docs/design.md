@@ -2615,9 +2615,10 @@ Where a question has test cases, a host that compares them with its own code mar
       non-`DryRun`, non-mark-only (`AfterHash != BeforeHash`) in-place change on another item that is really in the forwarded body
       (accountant#248). A change reported this request is as live a claim on its `AfterHash` as a carried one; the claim also
       follows the change's hash chain, because a later change may have rewritten that output again before the forwarded body
-      was built (accountant#265). A stopped in-place change's old output is not a live claim on that hash,
-      and none of its `RemovedHashes` is in the client's messages more often than in its own removed run (the hash would name
-      two items). A splice that is not clean, and every splice that reads its output, whose output it reads, or that removes
+      was built (accountant#248 round 1, findings A and B; see the PR #265 review). A stopped change's old output is usually
+      not a live claim on that hash either, but the rule cannot tell whose item a forwarded hash names, so a false positive
+      here only turns the splice's own lists off (the old rules then decide it); none of its `RemovedHashes` is in the
+      client's messages more often than in its own removed run (the hash would name two items). A splice that is not clean, and every splice that reads its output, whose output it reads, or that removes
       a hash that it removes too, is not clean either. The library decides this once on each request. The lists of a splice that is not clean are off: the old rules
       decide it, and it is no reader, no consumer and no consumed splice for the list rules. A relabel whose hash chain meets
       such a hash is not placed by its hash.

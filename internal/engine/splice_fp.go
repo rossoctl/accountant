@@ -176,13 +176,15 @@ func (c *calcState) markDirty() {
 	// afterH is the AfterHash of every non-bad in-place change that is not a mark-only change, and that has a
 	// live output in the forwarded body (accountant#248): an inserted hash that equals it names 2 items, the
 	// same as a client message or another splice's insertion. A change reported this request is as live a
-	// claim on its AfterHash as a carried one (round1 finding A, accountant#265): the host just ran it, so its
+	// claim on its AfterHash as a carried one (round1 finding A, accountant#248): the host just ran it, so its
 	// output is fresh. The output is "live" when a hash of its chain (chainFrom: the AfterHash itself, or
 	// whatever a later change rewrote it to) is really in the forwarded body (round1 finding B,
-	// accountant#265): a later change may have rewritten the output again before the forwarded body was
-	// built, so only the chain's later link is really there, not the bare AfterHash. A change the host stopped
-	// this request has no live link in the forwarded body (it shows the input again, or nothing of it), so its
-	// old AfterHash is no longer a live claim on that hash and must not dirty a splice that now owns it alone.
+	// accountant#248): a later change may have rewritten the output again before the forwarded body was
+	// built, so only the chain's later link is really there, not the bare AfterHash. A change the host
+	// stopped this request usually has no live link in the forwarded body (it shows the input again, or
+	// nothing of it), so its old AfterHash usually does not join afterH either way: the code cannot tell
+	// whose item a forwarded hash names, so it does not try. Dirtying only turns a splice's own lists off (the
+	// old rules then decide it), so a false positive here is conservative, never a wrong result.
 	fwdH := messageItems(c.fwd)
 	afterH := map[uint64]bool{}
 	for _, it := range c.items {
