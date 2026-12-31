@@ -1325,7 +1325,7 @@ func (ts *Trackers) Trimmed() uint64
 type RequestMeta struct {
     RequestID, Session string
     Model              string // the model the request was sent for; "" = the host does not say (a real, intentional value)
-    ModelKey           string // the model apart from the spelling of its id; compared instead of Model when set (§6.3, Cause)
+    ModelKey           string // the model apart from the spelling of its id; compared instead of Model when set (§6.3, Cause). A host can fill it with ModelKeyOf(id).
     Params             map[string]string
     At                 time.Time
     Billing            Billing
@@ -1757,7 +1757,9 @@ empty otherwise.
 otherwise. The library treats ids as opaque strings. A dated id (`claude-sonnet-4-5-20250929`), an alias
 (`claude-sonnet-4-5`) and a vendor prefix (`aws/...`, `anthropic/...`) of one model are different strings, so
 a host that wants them to count as one model gives all of them the same `ModelKey`. The host knows its model
-catalog and the library does not. The key is stored with the fingerprint, so a restart keeps it. A request
+catalog and the library does not. `accountant.ModelKeyOf(id)` is a ready-made reduction for Anthropic-style
+ids (dated, aliased, gateway-prefixed) that a host can use to fill `ModelKey`, instead of writing its own;
+the library never calls it to fill `ModelKey` on its own. The key is stored with the fingerprint, so a restart keeps it. A request
 with a key is compared with the key of the previous one: if only one of the two has a key, the key is
 compared with the other id as written. The same comparison decides whether a forked thread can use its
 parent's entry (§5.2, "A fork reads its parent's entry"). Only the label and the fork rule use it: no price depends on the model id.

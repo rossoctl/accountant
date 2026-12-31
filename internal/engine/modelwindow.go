@@ -34,9 +34,17 @@ var (
 	versionSuffix = regexp.MustCompile(`-v\d+(:\d+)?$`)
 )
 
-// normalizeModel reduces an id to the form of defaultWindows: lower case, no "[1m]" mark, no gateway or vendor
-// prefix ("aws/", "anthropic/", "us.anthropic."), no Bedrock version ("-v1:0") and no date ("-20250929").
-func normalizeModel(id string) string {
+// ModelKeyOf reduces a provider's model id to the form of defaultWindows: lower case, no "[1m]" mark, no
+// gateway or vendor prefix ("aws/", "anthropic/", "us.anthropic."), no Bedrock version ("-v1:0") and no
+// date ("-20250929"). An empty id gives "".
+//
+// It is a host helper, for filling RequestMeta.ModelKey (R18): two spellings of one model
+// -- a gateway id, a dated id, a bare id -- reduce to the same key, so the library's own model-change
+// check (compared by ModelKey when the host sets it, design §6.3) does not mistake a respelling for a
+// model change. The accountant does not call it on its own to fill ModelKey: with no ModelKey, the
+// library compares RequestMeta.Model as written (see modelID), and "Absent when the host gives none"
+// (docs/events/events.md, model.key) holds unless a host calls this and sets ModelKey itself.
+func ModelKeyOf(id string) string {
 	id = strings.ToLower(strings.TrimSpace(id))
 	id = strings.TrimSuffix(id, "[1m]")
 	if i := strings.LastIndex(id, "/"); i >= 0 {
@@ -51,4 +59,4 @@ func normalizeModel(id string) string {
 }
 
 // defaultWindow is the listed window of the model, or 0 when the model is not listed.
-func (m RequestMeta) defaultWindow() int { return defaultWindows[normalizeModel(m.modelID())] }
+func (m RequestMeta) defaultWindow() int { return defaultWindows[ModelKeyOf(m.modelID())] }
