@@ -1705,6 +1705,30 @@ def c_mix():
                 "and the break nets out.",
                 DIMS("none", "beforeBStar", "break", threads="1", models="1", **{"break": "model"}), [sc0, sc1])
 
+    # 2b3. Round-1 review of accountant#262: an active "model" setting must not pay for a break that
+    # only a CacheScope change caused. The router's setting stays active across both requests (the
+    # model is small-model on both), so it did not end and it did not report a change on request 2 --
+    # the loss is the scope's alone.
+    route_setting = {"id": "op1", "kind": "setting", "operator": "inference-router", "changeId": "rt:model",
+                      "settings": {"model": {"from": "large-model", "to": "small-model", "at": P("messages", 0)}}}
+    rs0 = sim(0, "main-0", ([], SYS1, M_BASE), ([], SYS1, M_BASE), [], "unknown", add=[route_setting],
+              model="small-model", cache_scope="ep1")
+    rs1 = sim(10, "main-1", ([], SYS1, C1), ([], SYS1, F1), [eop(CF, saved=TT(cacheWrite5m=7000))], "hot",
+              add=[cmdfilter_op()], prev=(30000, 30000), boundary=P("messages", 8), model="small-model",
+              cache_scope="ep2", usage=U(write=31000), base=U(write=38000),
+              effects=[effect("break", "", saved=TT(cacheRead=30000), caused=TT(cacheWrite5m=30000), to=P("messages", 8),
+                              cause="model_changed",
+                              note="the router's rt:model setting is still active and unchanged; it did not cause "
+                                   "this loss, so it is not charged")])
+    write_issue("threads/model-switch-unreported/active-setting-survives-cache-scope-change", 262,
+                "A router's setting keeps main on small-model across both requests (rt:model, active since request "
+                "1). The host moves CacheScope to a different upstream endpoint on request 2. The usage shows the "
+                "entry lost: nothing is read and all 31,000 tokens are written. The setting did not change the "
+                "model and did not end, so it is not charged: the library records the break nobody caused, 30,000 "
+                "tokens from read to write, labelled model_changed, in the baseline.",
+                DIMS("setting", "beforeBStar", "break", threads="1", models="1", setting="model",
+                     **{"break": "model"}), [rs0, rs1])
+
     # 2c. The client changes the model on the request where the host stops applying a change (accountant#69).
     # The forwarded body differs from the previous one inside the cached prefix, before the client's first
     # difference, so §5.2 row 1 matches. No operation reports the model change, and the provider keeps a cache

@@ -1897,26 +1897,32 @@ func (c *calcState) cacheEffects(res *Result) {
 // modelChangeBreak adds the break of rows 1, 3 and 4 when the cache identity (CacheScope, model)
 // differs from the thread's previous request's ("A model change", §5.2), and reports whether it did.
 // The provider keeps a cache for each model AND for each scope a host names (for example an
-// endpoint a gateway failed over from), so the whole prefix misses on either change, and the
-// operations decide who pays:
+// endpoint a gateway failed over from), so the whole prefix misses on either change. When the model
+// itself changed, the operations decide who pays:
 //   - a model setting reported on this request changed the model: that operation pays;
 //   - the change ends an active model setting, or a model setting failed a check: the break counts,
 //     with no ChangeID (an ended change, Q12; a doubtful figure only lowers a saving, R45);
-//   - else the client changed the model, or only the scope changed: the client body misses too (or
-//     the host chose the other endpoint on its own), so the break is in the baseline.
+//   - else the client changed the model: the client body misses too, so the break is in the baseline.
+//
+// A "model" setting is about the model the client asked for, never the endpoint (modelSettingEnded,
+// pluginModelChange and the setting's own To all compare by model id alone), so when only the scope
+// changed and the model did not, no setting explains the loss: the break goes straight in the
+// baseline with Cause model_changed, the same as an unreported model change (accountant#262 follow-up).
 func (c *calcState) modelChangeBreak(res *Result) bool {
 	prevScope, prev := c.s.PrevPrint.cacheID()
 	curScope, cur := c.r.meta.cacheID()
 	if prev == "" || cur == "" || (prev == cur && !cacheScopesDiffer(prevScope, curScope)) {
 		return false
 	}
-	if op := c.modelSetting(); op != nil {
-		c.settingBreak(res, *op)
-		return true
-	}
-	if c.pluginModelChange() {
-		c.addBreak(res, c.readEnd, "")
-		return true
+	if prev != cur {
+		if op := c.modelSetting(); op != nil {
+			c.settingBreak(res, *op)
+			return true
+		}
+		if c.pluginModelChange() {
+			c.addBreak(res, c.readEnd, "")
+			return true
+		}
 	}
 	c.addBreak(res, c.readEnd, "")
 	c.inBaseline(res)

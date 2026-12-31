@@ -40,6 +40,9 @@ func (m RequestMeta) cacheID() (scope, model string) { return m.CacheScope, m.mo
 // the comparison falls back to today's behavior of comparing the model alone (R18, accountant#262
 // follow-up) -- the same "unknown only lowers a saving" rule the model id comparison itself already
 // follows one level up (modelChangeBreak returns false outright when either model id is unknown).
+// host/record/siblingstore.go has its own unexported copy of this exact rule, because the engine
+// cannot export it without adding a new public name for a host to use just once; keep the two
+// comments in step.
 func cacheScopesDiffer(a, b string) bool { return a != "" && b != "" && a != b }
 
 // RequestMeta is what the host knows about the request before the pass: the fields of RequestOps

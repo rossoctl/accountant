@@ -96,27 +96,89 @@ func TestAForkOnAnotherCacheScopeIsNotSeeded(t *testing.T) {
 	}
 }
 
-// A "model" setting's To is compared with the model only, never the scope: the setting says what
-// model the client asked for, which the endpoint does not change. A scope-only change does not end
-// an active "model" setting, and modelSettingEnded still reports the model alone.
-func TestAModelSettingIsCompairedByModelNotScope(t *testing.T) {
-	ts := NewTrackers()
-	body := mk(nil, nil, msgs(6, 1000))
-	r := ts.BeginRequest(RequestMeta{RequestID: "p", Session: "s1", At: t0, Model: "claude-sonnet-4-5", CacheScope: "bedrock-us"}, body, bps5(msg(5)))
-	r.EndRequest(Thread{ID: "main"}, body, bps5(msg(5)), exact5m)
-	r.Compute(Usage{CacheWrite: 6000})
-
-	fb := mk(nil, nil, msgs(7, 1000))
-	f := ts.BeginRequest(RequestMeta{RequestID: "f", Session: "s1", At: t0.Add(time.Second), Model: "claude-sonnet-4-5", CacheScope: "anthropic-direct"}, fb, bps5(msg(6)))
-	f.EndRequest(Thread{ID: "main"}, fb, bps5(msg(6)), exact5m)
-	res := f.Compute(Usage{CacheWrite: 7000})
-	// A scope-only change is booked as a model-change break (no settings involved), never as a
-	// "model" setting ending: Cause is model_changed and there is no ChangeID.
-	br := effect(t, res, EffectBreak)
-	if br.Cause != CauseModelChanged {
-		t.Fatalf("Cause = %q, want model_changed", br.Cause)
+// runModelScope is runModel (modelswitch_test.go) with a CacheScope on the request, so a test can
+// hold the model fixed and move only the scope.
+func runModelScope(ts *Trackers, model, scope string, q req) Result {
+	r := ts.BeginRequest(RequestMeta{RequestID: "r", Session: "s1", Model: model, CacheScope: scope, At: q.at}, q.client, q.clientBPs)
+	for _, op := range q.ops {
+		r.Add(op)
 	}
-	if br.ChangeID != "" {
-		t.Fatalf("ChangeID = %q, want none: nobody reported the change", br.ChangeID)
+	fwd := q.fwd
+	if fwd.Pos == nil {
+		fwd = q.client
+	}
+	r.EndRequest(Thread{ID: "main"}, fwd, q.clientBPs, q.facts)
+	return r.Compute(q.usage)
+}
+
+// A "model" setting's To is compared with the model only, never the scope (modelSettingEnded,
+// modelSetting and pluginModelChange: the setting says what model the client asked for, which the
+// endpoint does not change). So when a request moves only the scope and the model stays the same, no
+// "model" setting explains the loss, however that setting shows up on the request: still active,
+// re-reported, or reported but unpriced. Each of the three must book the plain model-change break
+// (Cause model_changed, in the baseline, no ChangeID), not the setting's own break.
+
+// (a) An active "model" setting does not end, and does not pay, when only the scope changes.
+func TestAnActiveModelSettingDoesNotPayForAScopeOnlyChange(t *testing.T) {
+	small, large := "claude-haiku-4-5", "claude-sonnet-4-5"
+	m := msgs(4, 8000)
+	ts := NewTrackers()
+	runModelScope(ts, small, "ep1", req{at: t0, client: mk(nil, msSys, m), clientBPs: bps5(sys(0), msg(3)),
+		ops: []Operation{msRoute("op1", "rt:model", large, small)}, facts: exact5m, usage: Usage{CacheWrite: 33000}})
+	q := req{at: t0.Add(time.Minute), client: mk(nil, msSys, with(m, b("m4", 1000))), clientBPs: bps5(sys(0), msg(4)),
+		facts: exact5m, usage: Usage{CacheWrite: 34000}}
+	br := effect(t, runModelScope(ts, small, "ep2", q), EffectBreak)
+	if !br.InBaseline || br.Cause != CauseModelChanged || br.ChangeID != "" {
+		t.Fatalf("break %+v: want in the baseline, Cause %q, no ChangeID", br, CauseModelChanged)
+	}
+	st := ts.tracker(ThreadKey("s1", Thread{ID: "main"}), time.Time{}).snapshot()
+	active := false
+	for _, op := range st.Active {
+		if op.ChangeID == "rt:model" {
+			active = true
+		}
+	}
+	if !active {
+		t.Fatalf("Active = %v, want rt:model still active", st.Active)
+	}
+}
+
+// (b) A "model" setting re-reported, unchanged, on the scope-change request does not pay for the
+// break either: it changed nothing (From and To are the same as before), so it is not the cause.
+func TestAReReportedModelSettingDoesNotPayForAScopeOnlyChange(t *testing.T) {
+	small, large := "claude-haiku-4-5", "claude-sonnet-4-5"
+	m := msgs(4, 8000)
+	ts := NewTrackers()
+	runModelScope(ts, small, "ep1", req{at: t0, client: mk(nil, msSys, m), clientBPs: bps5(sys(0), msg(3)),
+		ops: []Operation{msRoute("op1", "rt:model", large, small)}, facts: exact5m, usage: Usage{CacheWrite: 33000}})
+	q := req{at: t0.Add(time.Minute), client: mk(nil, msSys, with(m, b("m4", 1000))), clientBPs: bps5(sys(0), msg(4)),
+		ops: []Operation{msRoute("op2", "rt:model", large, small)}, facts: exact5m, usage: Usage{CacheWrite: 34000}}
+	br := effect(t, runModelScope(ts, small, "ep2", q), EffectBreak)
+	if !br.InBaseline || br.Cause != CauseModelChanged || br.ChangeID != "" {
+		t.Fatalf("break %+v: want in the baseline, Cause %q, no ChangeID", br, CauseModelChanged)
+	}
+}
+
+// (c) A reported "model" setting that fails a check, on a scope-only change, still keeps the break in
+// the baseline with Cause model_changed: the setting cannot be priced, but it also did not change the
+// model, so it is not charged for the loss either (contrast TestABadModelSettingKeepsTheBreakOutOfTheBaseline,
+// where the model itself changes and the setting is charged for an ended change instead).
+func TestABadModelSettingDoesNotPayForAScopeOnlyChange(t *testing.T) {
+	small, large := "claude-haiku-4-5", "claude-sonnet-4-5"
+	m := msgs(4, 8000)
+	ts := NewTrackers()
+	runModelScope(ts, small, "ep1", req{at: t0, client: mk(nil, msSys, m), clientBPs: bps5(sys(0), msg(3)),
+		facts: exact5m, usage: Usage{CacheWrite: 33000}})
+	route := msRoute("op2", "rt:model", large, small)
+	route.SizeBefore = Size{Bytes: -1} // a negative size: the operation cannot be priced
+	q := req{at: t0.Add(time.Minute), client: mk(nil, msSys, with(m, b("m4", 1000))), clientBPs: bps5(sys(0), msg(4)),
+		ops: []Operation{route}, facts: exact5m, usage: Usage{CacheWrite: 34000}}
+	res := runModelScope(ts, small, "ep2", q)
+	br := effect(t, res, EffectBreak)
+	if !br.InBaseline || br.Cause != CauseModelChanged || br.ChangeID != "" {
+		t.Fatalf("break %+v: want in the baseline, Cause %q, no ChangeID", br, CauseModelChanged)
+	}
+	if !hasUnpricedOp(res, "op2", ReasonNegativeSize) {
+		t.Fatalf("unpriced %+v: want op2 %s", res.Unpriced, ReasonNegativeSize)
 	}
 }

@@ -91,8 +91,10 @@ func modelKey(m accountant.RequestMeta) string {
 }
 
 // cacheScopesDiffer reports whether a and b name different, non-empty provider caches: the same
-// rule the engine uses for RequestMeta.CacheScope (accountant#262 follow-up). An empty scope on
-// either side never excludes a sibling on its own -- an unknown scope can only lower a saving.
+// rule the engine uses for RequestMeta.CacheScope (internal/engine/types.go, accountant#262
+// follow-up) -- unexported there too, so this package keeps its own copy. An empty scope on either
+// side never excludes a sibling on its own -- an unknown scope can only lower a saving. Keep the two
+// comments in step.
 func cacheScopesDiffer(a, b string) bool { return a != "" && b != "" && a != b }
 
 // NewSiblingStore returns an empty store.
