@@ -837,7 +837,12 @@ the context operator does not report it again. So `EndRequest` stores the report
 `setting` operations in the `ThreadState` as active, with a `Version` bump, and `Compute` does not
 store them again. A reported operation replaces the active one with its `ChangeID`. So a retry that
 reports the same change writes nothing and leaves `Version` alone, and a request that reports no change
-writes nothing. The request's own copy of the state is taken after the store, so `Recomputed` (R53) is
+writes nothing. A reported operation also replaces an active operation with another `ChangeID` when the
+two claim the same span: the same `Operator`, the same position and before/after sizes, the same
+`BeforeHash`/`AfterHash`, and the same `SetsTTL` (accountant#249). This covers a host that reports one
+change under two `ChangeID` forms across requests (for example, a relabel whose ID gains or loses an
+index). Without it, the old `ChangeID` stays active next to the new one, both claim the same bytes, and
+the sum check fails until an end rule happens to fire for the old one. The request's own copy of the state is taken after the store, so `Recomputed` (R53) is
 true only when another request replaced the state after that. **Parallel requests:** a change is in the
 state from `EndRequest`, so two requests of one thread in flight with different `ChangeID`s see each
 other. When A calls `Compute` after B called `EndRequest`, A's result has `Recomputed` set and prices

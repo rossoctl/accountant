@@ -680,11 +680,12 @@ system blocks with the same text got one ChangeID in the first cut of `systemOps
 engine's unique-change check. The fix put the block index into the system relabel's ChangeID
 (`headttl:<index>:<hash>`), so a system block relabel no longer matches the proxy's bare `headttl:<hash>`
 byte for byte. A host switching a live thread from the proxy's own port to `wire.EnvelopeOps` holds active
-changes keyed by the old form; the engine replaces an active change only on an exact ChangeID match, so
-the request that reports the new form fails the sum check against the old change's surviving spans and
-withholds its whole figure (W6.5 gate 6, `check_sum`) until the old change ends, rather than booking a
-wrong one. Phase 5 (the context-guru switchover) should call this out in `docs/accountant/cg-differences.md`,
-alongside the other real behavior differences the port's differential checks found.
+changes keyed by the old form; the engine replaces an active change on an exact ChangeID match, and also
+replaces it when the new report claims the same span under a different ChangeID (same operator,
+position, before/after bytes, hashes and `SetsTTL`; accountant#249), so the request that reports the new
+form books the relabel under the new ChangeID instead of failing the sum check. Phase 5 (the
+context-guru switchover) should call this out in `docs/accountant/cg-differences.md`, alongside the
+other real behavior differences the port's differential checks found.
 
 Rules the proxy follows:
 

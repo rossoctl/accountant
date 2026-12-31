@@ -301,7 +301,10 @@ func lowerOneHour(bps []Breakpoint) []Breakpoint {
 
 // withReported returns s.Active with this request's reported rewrite and setting operations in it,
 // in client space (§4.3), and whether that differs from s.Active. A reported operation replaces the
-// active one with its ChangeID. The other active operations stay: whether they ended is for Compute.
+// active one with its ChangeID. It also replaces an active operation with another ChangeID when the
+// two claim the same span (supersededBy): a host can report one relabel under two ChangeID forms
+// across requests (accountant#249), and without this the old form never ends, so both stay active
+// and double the span. Any other active operation stays: whether it ended is for Compute.
 func (r *Request) withReported(s ThreadState) ([]Operation, bool) {
 	reported := map[string]bool{}
 	l := r.limits(s)
@@ -314,23 +317,55 @@ func (r *Request) withReported(s ThreadState) ([]Operation, bool) {
 	if len(reported) == 0 {
 		return nil, false
 	}
+	newOps := r.newCalc(s, r.items(s), Usage{}).activeOps()
 	var out []Operation
 	for _, op := range s.Active {
-		if !reported[op.ChangeID] {
-			out = append(out, op)
-		} else if op.DryRun {
-			if r.observed == nil {
-				r.observed = map[string]bool{}
+		if reported[op.ChangeID] {
+			if op.DryRun {
+				if r.observed == nil {
+					r.observed = map[string]bool{}
+				}
+				r.observed[op.ChangeID] = true
 			}
-			r.observed[op.ChangeID] = true
+			continue
 		}
+		if supersededByClaim(op, newOps) {
+			continue
+		}
+		out = append(out, op)
 	}
-	for _, op := range r.newCalc(s, r.items(s), Usage{}).activeOps() {
+	for _, op := range newOps {
 		if reported[op.ChangeID] {
 			out = append(out, op)
 		}
 	}
 	return out, !reflect.DeepEqual(out, s.Active)
+}
+
+// supersededByClaim reports whether old, still active under its own ChangeID, is claimed again by one
+// of newOps under another ChangeID: the same Operator, the same span (At, SizeBefore, SizeAfter), the
+// same BeforeHash and AfterHash, and the same SetsTTL (accountant#249). A reported op with a different
+// ChangeID normally leaves old active until an end rule fires (a size mismatch or a lost mark); this
+// closes the one case where a host reports the identical relabel again under a new ChangeID form, so
+// the old and the new claim would otherwise both count the same bytes and fail the sum check.
+//
+// The match requires BeforeHash and AfterHash to be equal, including when both are 0 (not set): two
+// unrelated changes that both leave the hashes unset could in principle match on the rest, but they
+// would also need the same Operator, position and before/after sizes, which in practice means the same
+// change. Treating an unset hash as a wildcard would widen that risk for no known benefit, so this
+// requires the literal values to be equal, not treats either as a wildcard.
+func supersededByClaim(old Operation, newOps []Operation) bool {
+	for _, n := range newOps {
+		if n.ChangeID == old.ChangeID {
+			continue
+		}
+		if n.Operator == old.Operator && n.At == old.At && n.SizeBefore == old.SizeBefore &&
+			n.SizeAfter == old.SizeAfter && n.BeforeHash == old.BeforeHash && n.AfterHash == old.AfterHash &&
+			n.SetsTTL == old.SetsTTL {
+			return true
+		}
+	}
+	return false
 }
 
 // replace stores next only if the state is still at version, and gives it version + 1 (R53).
