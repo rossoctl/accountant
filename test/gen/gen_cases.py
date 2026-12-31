@@ -84,10 +84,12 @@ def eop(change, saved=None, caused=None, note=None, call=None):
 
 
 def step(sec, rid, client, fwd, cbp, fbp, add, usage, exp, session="s1", model="agent-model",
-         params=None, facts=None, thread=None, compaction=None, model_key=None):
+         params=None, facts=None, thread=None, compaction=None, model_key=None, cache_scope=None):
     meta = {"requestId": rid, "session": session, "model": model, "at": ts(sec), "billing": {"mode": "api"}}
     if model_key:  # the host's name for the model apart from the spelling of its id (accountant#44)
         meta["modelKey"] = model_key
+    if cache_scope:  # the provider cache this request reads, for example an upstream endpoint (accountant#262 follow-up)
+        meta["cacheScope"] = cache_scope
     if compaction:  # the host's verdict of a client compaction manual | auto | unknown
         meta["compaction"] = compaction
     if params:
@@ -1683,6 +1685,25 @@ def c_mix():
                 "write, with no cause: the break is not labelled model_changed, because the model did not change. "
                 "It is in the client body's bill too, so the baseline equals the bill and the break nets out.",
                 DIMS("none", "beforeBStar", "break", threads="1", models="1", **{"break": "unexplained"}), [k0, k1])
+
+    # 2b2. The same model id both times, but the host's CacheScope differs on the second request (a gateway
+    # failover to another upstream endpoint, accountant#262 follow-up). ModelKeyOf would still call this one
+    # model, but the two scopes do not share a provider cache, so the library treats this as a model change.
+    sc0 = sim(0, "main-0", ([], SYS1, M_BASE), ([], SYS1, M_BASE), [], "unknown", model="small-model", cache_scope="ep1")
+    sc1 = sim(10, "main-1", ([], SYS1, C1), ([], SYS1, F1), [eop(CF, saved=TT(cacheWrite5m=7000))], "hot",
+              add=[cmdfilter_op()], prev=(30000, 30000), boundary=P("messages", 8), model="small-model",
+              cache_scope="ep2", usage=U(write=31000), base=U(write=38000),
+              effects=[effect("break", "", saved=TT(cacheRead=30000), caused=TT(cacheWrite5m=30000), to=P("messages", 8),
+                              cause="model_changed",
+                              note="same model id, but the cache scope differs: the two do not share a provider cache")])
+    write_issue("threads/model-switch-unreported/same-model-different-cache-scope", 262,
+                "Main sends two requests on small-model, but the host sets CacheScope to a different upstream "
+                "endpoint on the second one. The usage shows the entry lost: nothing is read and all 31,000 tokens "
+                "are written. The library records the break nobody caused, 30,000 tokens from read to write, "
+                "labelled model_changed: the model id is the same, but the cache scope differs, and the provider "
+                "keeps a cache for each scope. It is in the client body's bill too, so the baseline equals the bill "
+                "and the break nets out.",
+                DIMS("none", "beforeBStar", "break", threads="1", models="1", **{"break": "model"}), [sc0, sc1])
 
     # 2c. The client changes the model on the request where the host stops applying a change (accountant#69).
     # The forwarded body differs from the previous one inside the cached prefix, before the client's first

@@ -140,6 +140,34 @@ func TestSharedWarmUnknownModelStillCounts(t *testing.T) {
 	}
 }
 
+// accountant#262 follow-up: two threads on the same model but a different, non-empty CacheScope
+// (for example a different upstream endpoint) do not share a provider cache, so one is never a
+// sibling of the other.
+func TestSharedWarmCacheScopeMismatchIsNotASibling(t *testing.T) {
+	s := NewSiblingStore()
+	t0 := time.Unix(1_700_000_000, 0)
+	m1 := accountant.RequestMeta{Session: "s1", At: t0, Model: "a", CacheScope: "ep1"}
+	m2 := accountant.RequestMeta{Session: "s1", At: t0.Add(time.Minute), Model: "a", CacheScope: "ep2"}
+	_ = s.SharedWarm(m1, "sib", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1), true)
+	if got := s.SharedWarm(m2, "main", time.Hour, sharedBody("a", "b", "c"), nil, true); got != nil {
+		t.Fatalf("SharedWarm %+v across cache scopes, want nil", *got)
+	}
+}
+
+// An unknown CacheScope on either side still counts as a candidate sibling, the same rule an
+// unknown model follows (that can only lower a saving, never inflate one).
+func TestSharedWarmUnknownCacheScopeStillCounts(t *testing.T) {
+	s := NewSiblingStore()
+	t0 := time.Unix(1_700_000_000, 0)
+	m1 := accountant.RequestMeta{Session: "s1", At: t0, Model: "a", CacheScope: "ep1"}
+	m2 := accountant.RequestMeta{Session: "s1", At: t0.Add(time.Minute), Model: "a"} // no scope
+	_ = s.SharedWarm(m1, "sib", time.Hour, sharedBody("a", "b"), bpAt(accountant.SectionMessages, 1), true)
+	want := accountant.Position{Section: accountant.SectionMessages, Index: 1}
+	if got := s.SharedWarm(m2, "main", time.Hour, sharedBody("a", "b", "c"), nil, true); got == nil || *got != want {
+		t.Fatalf("SharedWarm = %v, want %+v", got, want)
+	}
+}
+
 // Another session's thread is never a sibling.
 func TestSharedWarmIsPerSession(t *testing.T) {
 	s := NewSiblingStore()
@@ -487,7 +515,7 @@ func TestImportKeepsSeqMonotonicSoAStaleRefCannotCorruptAnImportedEntry(t *testi
 // actually uses), not just the in-memory Go values.
 func TestSiblingWireRoundTripsThroughJSON(t *testing.T) {
 	t0 := time.Unix(1_700_000_000, 0)
-	w := SiblingWire{At: t0, Model: "m", Fwd: sharedBody("a", "b"), BPs: bpAt(accountant.SectionMessages, 0), TTL: time.Hour}
+	w := SiblingWire{At: t0, Model: "m", Scope: "ep1", Fwd: sharedBody("a", "b"), BPs: bpAt(accountant.SectionMessages, 0), TTL: time.Hour}
 	raw, err := json.Marshal(map[string]map[string]SiblingWire{"s1": {"main": w}})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
@@ -497,7 +525,7 @@ func TestSiblingWireRoundTripsThroughJSON(t *testing.T) {
 		t.Fatalf("Unmarshal: %v", err)
 	}
 	got := back["s1"]["main"]
-	if !got.At.Equal(w.At) || got.Model != w.Model || got.TTL != w.TTL || len(got.BPs) != 1 {
+	if !got.At.Equal(w.At) || got.Model != w.Model || got.Scope != w.Scope || got.TTL != w.TTL || len(got.BPs) != 1 {
 		t.Fatalf("round-tripped SiblingWire = %+v, want %+v", got, w)
 	}
 	s := NewSiblingStore()

@@ -59,6 +59,7 @@ type SiblingStore struct {
 type siblingEntry struct {
 	at    time.Time
 	model string
+	scope string
 	fwd   accountant.Body
 	bps   []accountant.Breakpoint
 	ttl   time.Duration
@@ -89,6 +90,11 @@ func modelKey(m accountant.RequestMeta) string {
 	return m.Model
 }
 
+// cacheScopesDiffer reports whether a and b name different, non-empty provider caches: the same
+// rule the engine uses for RequestMeta.CacheScope (accountant#262 follow-up). An empty scope on
+// either side never excludes a sibling on its own -- an unknown scope can only lower a saving.
+func cacheScopesDiffer(a, b string) bool { return a != "" && b != "" && a != b }
+
 // NewSiblingStore returns an empty store.
 func NewSiblingStore() *SiblingStore { return &SiblingStore{} }
 
@@ -115,8 +121,9 @@ func (s *SiblingStore) SharedWarm(meta accountant.RequestMeta, thread string, tt
 //
 // The host chooses the siblings: another thread of the session, on the same model (meta's ModelKey
 // when set, else Model; an unknown model on either side still counts -- that can only lower a
-// saving, R54), whose own request was not after this one. accountant.SharedWarmFrom decides where
-// the shared prefix ends.
+// saving, R54) and the same provider cache (meta's CacheScope; an unknown scope on either side
+// still counts, for the same reason), whose own request was not after this one.
+// accountant.SharedWarmFrom decides where the shared prefix ends.
 //
 // meta.At is the request's own time, not the time this runs: records end on their own goroutines,
 // in any order. A sibling whose record has not ended yet is missed, and the rescue is then
@@ -136,13 +143,14 @@ func (s *SiblingStore) Enter(meta accountant.RequestMeta, thread string, ttl tim
 	if s == nil || meta.Session == "" {
 		return nil, SiblingRef{}
 	}
-	session, at, model := meta.Session, meta.At, modelKey(meta)
+	session, at, model, scope := meta.Session, meta.At, modelKey(meta), meta.CacheScope
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var sibs []accountant.Sibling
 	if want {
 		for id, e := range s.sessions[session] {
-			if id == thread || e.at.After(at) || (model != "" && e.model != "" && e.model != model) {
+			if id == thread || e.at.After(at) || (model != "" && e.model != "" && e.model != model) ||
+				cacheScopesDiffer(e.scope, scope) {
 				continue
 			}
 			age := at.Sub(e.at)
@@ -163,7 +171,7 @@ func (s *SiblingStore) Enter(meta accountant.RequestMeta, thread string, ttl tim
 			}
 		}
 	}
-	ref := s.putLocked(session, thread, siblingEntry{at: at, model: model, fwd: fwd, bps: bps, ttl: ttl})
+	ref := s.putLocked(session, thread, siblingEntry{at: at, model: model, scope: scope, fwd: fwd, bps: bps, ttl: ttl})
 	if len(sibs) == 0 {
 		return nil, ref
 	}
@@ -336,6 +344,7 @@ func (s *SiblingStore) Len() int {
 type SiblingWire struct {
 	At    time.Time               `json:"at"`
 	Model string                  `json:"model,omitempty"`
+	Scope string                  `json:"scope,omitempty"`
 	Fwd   accountant.Body         `json:"fwd"`
 	BPs   []accountant.Breakpoint `json:"bps,omitempty"`
 	TTL   time.Duration           `json:"ttl"`
@@ -365,7 +374,7 @@ func (s *SiblingStore) Export(now time.Time) map[string]map[string]SiblingWire {
 			if th == nil {
 				th = make(map[string]SiblingWire, len(threads))
 			}
-			th[id] = SiblingWire{At: e.at, Model: e.model, Fwd: e.fwd, BPs: e.bps, TTL: e.ttl}
+			th[id] = SiblingWire{At: e.at, Model: e.model, Scope: e.scope, Fwd: e.fwd, BPs: e.bps, TTL: e.ttl}
 		}
 		if len(th) > 0 {
 			out[sess] = th
@@ -403,7 +412,7 @@ sessionLoop:
 				continue
 			}
 			seq++
-			threads[id] = siblingEntry{at: w.At, model: w.Model, fwd: w.Fwd, bps: w.BPs, ttl: w.TTL, seq: seq}
+			threads[id] = siblingEntry{at: w.At, model: w.Model, scope: w.Scope, fwd: w.Fwd, bps: w.BPs, ttl: w.TTL, seq: seq}
 			n++
 			if len(threads) > siblingThreadsMax {
 				var oldest string

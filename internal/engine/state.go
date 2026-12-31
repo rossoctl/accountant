@@ -485,7 +485,12 @@ func (r *Request) seededFromParent(s ThreadState) (ThreadState, bool) {
 	}
 	ps := pt.snapshot()
 	p := ps.PrevPrint
-	if p == nil || ps.Cache.Extent == nil || p.modelID() != r.meta.modelID() {
+	if p == nil || ps.Cache.Extent == nil {
+		return s, false
+	}
+	pScope, pModel := p.cacheID()
+	curScope, curModel := r.meta.cacheID()
+	if pModel != curModel || cacheScopesDiffer(pScope, curScope) {
 		return s, false
 	}
 	ttl := ps.Cache.EntryTTL // the parent's entry lives as long as the parent wrote it for

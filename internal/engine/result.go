@@ -275,7 +275,9 @@ func (e CacheEffect) Net() TierTokens { return e.Saved.Sub(e.Caused) }
 // CacheEffectCause is the reason the library can give for a break that no operation reported.
 type CacheEffectCause string
 
-// CauseModelChanged: this request names a different model from the thread's previous one, and
-// the provider keeps a separate cache for each model, so nothing was read. Nobody reported the
-// change, so the break has no ChangeID (R50 says the library does not price the change itself).
+// CauseModelChanged: this request names a different model from the thread's previous one, or the
+// same model but a different RequestMeta.CacheScope (for example the host's request failed over to
+// another endpoint of the same model), and the provider keeps a separate cache for each one, so
+// nothing was read. Nobody reported the change, so the break has no ChangeID (R50 says the library
+// does not price the change itself).
 const CauseModelChanged CacheEffectCause = "model_changed"

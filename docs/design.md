@@ -1213,7 +1213,8 @@ stored one is the newer request, so the next request is compared with that one (
 
 **A fork reads its parent's entry.** A thread with no previous request and a `Thread.Parent` starts from the
 parent's fingerprint and cache state, when the fork's forwarded body keeps the parent's whole cached extent
-(equal hashes up to it) and the fork uses the parent's model (`RequestMeta.ModelKey` decides when set, see `Cause` in §6.3). Otherwise the phase is `unknown`. The fork's
+(equal hashes up to it) and the fork uses the parent's model and cache scope (`RequestMeta.ModelKey` and
+`CacheScope` decide when set, see `Cause` in §6.3). Otherwise the phase is `unknown`. The fork's
 own fingerprint then replaces the seed, and the parent's state does not change. The seed is used only when the fork starts at or after the parent's last request and within the TTL, so it
 can only give `hot`; otherwise the fork is `unknown` and a read in the usage makes it `hot`. A fork that
 started before the parent's last completed request is not seeded. The seed is the parent's fingerprint at the
@@ -1347,6 +1348,7 @@ type RequestMeta struct {
     RequestID, Session string
     Model              string // the model the request was sent for; "" = the host does not say (a real, intentional value)
     ModelKey           string // the model apart from the spelling of its id; compared instead of Model when set (§6.3, Cause). A host can fill it with accountant.ModelKeyOf(id).
+    CacheScope         string // the provider cache this request reads, for example an upstream endpoint; "" = the host does not say (§6.3, Cause)
     Params             map[string]string
     At                 time.Time
     Billing            Billing
@@ -1769,10 +1771,10 @@ type CacheEffect struct {
 }
 ```
 
-`Cause` is "model_changed" when row 1, 3 or 4 (§5.2) adds a break and the model differs from the previous
-request's, and no `setting` operation explains the change (case 3 of "A model change", §5.2): the
-provider keeps a cache for each model, so the loss is explained, and the break is in the baseline. It is
-empty otherwise.
+`Cause` is "model_changed" when row 1, 3 or 4 (§5.2) adds a break and the model, or the cache scope
+(`RequestMeta.CacheScope`), differs from the previous request's, and no `setting` operation explains the
+change (case 3 of "A model change", §5.2): the provider keeps a cache for each model and for each scope a
+host names, so the loss is explained, and the break is in the baseline. It is empty otherwise.
 
 "The model differs" compares `RequestMeta.ModelKey` when the host sets it, and `RequestMeta.Model` as written
 otherwise. The library treats ids as opaque strings. A dated id (`claude-sonnet-4-5-20250929`), an alias
@@ -1780,10 +1782,24 @@ otherwise. The library treats ids as opaque strings. A dated id (`claude-sonnet-
 a host that wants them to count as one model gives all of them the same `ModelKey`. The host knows its model
 catalog and the library does not. `accountant.ModelKeyOf(id)` is a ready-made reduction for Anthropic-style
 ids (dated, aliased, gateway-prefixed) that a host can use to fill `ModelKey`, instead of writing its own;
-the library never calls it to fill `ModelKey` on its own. The key is stored with the fingerprint, so a restart keeps it. A request
-with a key is compared with the key of the previous one: if only one of the two has a key, the key is
-compared with the other id as written. The same comparison decides whether a forked thread can use its
-parent's entry (§5.2, "A fork reads its parent's entry"). Only the label and the fork rule use it: no price depends on the model id.
+the library never calls it to fill `ModelKey` on its own. `ModelKeyOf` strips only the date and the known
+spellings: it does not know which ids reach the same upstream endpoint, and a vendor prefix is folded into
+the key rather than kept apart, so an id served over more than one endpoint (for example a Bedrock ARN and
+the same model reached directly) reduces to one key even though each endpoint keeps its own provider cache.
+A host whose ids can route to more than one such endpoint also fills `RequestMeta.CacheScope` with the
+endpoint's own name.
+
+Two requests also differ when their `CacheScope` is set and differs, even with the same `ModelKey`: the
+library compares the pair (`CacheScope`, `ModelKey` or `Model`) for cache purposes, not the model id alone
+(accountant#262 follow-up). An empty `CacheScope` on either side never counts as a difference by itself --
+it means the host does not say, so the comparison falls back to the model id alone, the behavior before this
+field existed. A scope-only change (the model is the same, the scope differs) books the same break and the
+same `model_changed` Cause a model change does; it never ends an active `model` setting (that setting is
+about the model the client asked for, not the endpoint, so it is still compared by `ModelKey`/`Model` alone).
+The pair is stored with the fingerprint, so a restart keeps it. The same comparison decides whether a forked
+thread can use its parent's entry (§5.2, "A fork reads its parent's entry"): a fork seeded on a different
+scope than its parent is not seeded, even on the same model. Only the label and the fork rule use either
+field: no price depends on the model id or the cache scope.
 
 `Saved` and `Caused` are separate and both non-negative, because the money layer rejects negative
 values (`pricing.MicrosFromUSD`). Cortex prices each side with the existing code.

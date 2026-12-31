@@ -15,6 +15,7 @@ type Fingerprint struct {
 	Thread                                  string
 	Model                                   string    // the model the request was sent for; "" when the host did not say
 	ModelKey                                string    // RequestMeta.ModelKey; "" when the host gave none
+	CacheScope                              string    // RequestMeta.CacheScope; "" when the host gave none
 	At                                      time.Time // the start of the request; the request gap is measured from it (§5.2)
 	Client                                  Body      // client body, before any plugin
 	Forwarded                               Body      // body as sent upstream
@@ -551,6 +552,10 @@ func (fp *Fingerprint) modelID() string {
 	}
 	return fp.Model
 }
+
+// cacheID is the fingerprint's own (scope, model) pair, the same shape RequestMeta.cacheID returns, so
+// the two compare directly.
+func (fp *Fingerprint) cacheID() (scope, model string) { return fp.CacheScope, fp.modelID() }
 
 // unseenBlocks counts the media blocks of a position whose tokens its bytes do not show (PosHash.Unseen):
 //   - an Anthropic image or document block with a "url" or "file" source;

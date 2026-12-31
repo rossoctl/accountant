@@ -105,6 +105,7 @@ type wirePrint struct {
 	Thread               string          `json:"thread,omitempty"`
 	Model                string          `json:"model,omitempty"`
 	ModelKey             string          `json:"modelKey,omitempty"`
+	CacheScope           string          `json:"cacheScope,omitempty"`
 	At                   time.Time       `json:"at"`
 	Client               wireBody        `json:"client"`
 	Forwarded            wireBody        `json:"forwarded"`
@@ -149,7 +150,7 @@ func (ts *Trackers) SnapshotSince(cutoff time.Time) ([]byte, error) {
 			wt.BaselineCut = &wireCut{At: bc.At, Hash: strconv.FormatUint(bc.Hash, 10), BreakUsed: &used, Fired: &fired}
 		}
 		if p := s.PrevPrint; p != nil {
-			wt.PrevPrint = &wirePrint{Thread: p.Thread, Model: p.Model, ModelKey: p.ModelKey, At: p.At, Client: toWireBody(p.Client),
+			wt.PrevPrint = &wirePrint{Thread: p.Thread, Model: p.Model, ModelKey: p.ModelKey, CacheScope: p.CacheScope, At: p.At, Client: toWireBody(p.Client),
 				Forwarded: toWireBody(p.Forwarded), ClientBreakpoints: p.ClientBreakpoints,
 				ForwardedBreakpoints: p.ForwardedBreakpoints, Cached: p.Cached, Splices: p.splices}
 		}
@@ -221,7 +222,7 @@ func (ts *Trackers) Restore(data []byte) error {
 			if err != nil {
 				return fmt.Errorf("accountant: restore: %w", err)
 			}
-			st.PrevPrint = &Fingerprint{Thread: p.Thread, Model: p.Model, ModelKey: p.ModelKey, At: p.At, Client: c, Forwarded: f,
+			st.PrevPrint = &Fingerprint{Thread: p.Thread, Model: p.Model, ModelKey: p.ModelKey, CacheScope: p.CacheScope, At: p.At, Client: c, Forwarded: f,
 				ClientBreakpoints: p.ClientBreakpoints, ForwardedBreakpoints: p.ForwardedBreakpoints,
 				Cached: p.Cached, splices: p.Splices}
 		}
