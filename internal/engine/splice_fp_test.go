@@ -906,6 +906,76 @@ func TestASummaryWithADifferentOutputThanTheInPlaceChangeStillEnds(t *testing.T)
 	wantActive(t, ts, "z")
 }
 
+// accountant#248 round1 finding A (both reviewers): the collision also happens when the in-place change is
+// reported on the very request that stops the summary, not only when it is carried as active. markDirty's
+// afterH loop required it.active, so a reported-now change's AfterHash never joined afterH: the summary stayed
+// clean and the splice fingerprint proved it applied on the reported change's output.
+func TestASummaryDirtiedByAnInPlaceChangeReportedOnTheStoppingRequest(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	X := spItem{"X", 150}
+	z := spInPlace("z", 2, client[2], X, "")
+	c := spSum("c", 0, []spItem{client[0]}, X, true)
+	f0 := []spItem{X, client[1], client[2]}
+	f1 := []spItem{client[0], client[1], X}
+	run := func(fp bool) (string, []string) {
+		cc := c
+		if !fp {
+			cc = stripLists(c)
+		}
+		// Request 0 applies the summary. Request 1 stops it (c is not reported again) and, in the same
+		// request, reports z for the first time: z is "active": false, not carried.
+		ts, res := spSession(
+			spStep{client: client, fwd: f0, ops: []Operation{cc}},
+			spStep{client: client, fwd: f1, ops: []Operation{z}})
+		return resultsJSON(t, res), spSort(activeIDs(ts))
+	}
+	gotR, gotA := run(true)
+	wantR, wantA := run(false)
+	if gotR != wantR || !slices.Equal(gotA, wantA) {
+		t.Fatalf("a summary dirtied by a reported-now in-place change's output must use the old rules: Active %v, want %v", gotA, wantA)
+	}
+	if !slices.Equal(spSort(gotA), []string{"c", "z"}) {
+		t.Fatalf("Active = %v, want [c z]: the old rules do not end the stopped summary in this shape either", gotA)
+	}
+}
+
+// accountant#248 round1 finding B (reviewer 2): the collision reaches one chain link further. z1 (active,
+// carried) first gave an item the hash X. z2 (reported now) rewrites that same item again, X -> Y. A summary
+// c inserted X and the host stopped it: X is no longer in the forwarded body (the item now shows Y), so the
+// bare-AfterHash check misses it, but chainFrom(X) includes Y, and Y is forwarded. markDirty must count that
+// chain, or the splice fingerprint matches Y against c's slot and proves c applied.
+func TestASummaryDirtiedByAChainedInPlaceChangeOutput(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	X, Y := spItem{"X", 150}, spItem{"Y", 150}
+	z1 := spInPlace("z1", 2, client[2], X, "")
+	z2 := spInPlace("z2", 2, X, Y, "")
+	c := spSum("c", 0, []spItem{client[0]}, X, true)
+	f0 := []spItem{X, client[1], X}
+	f1 := []spItem{client[0], client[1], Y}
+	run := func(fp bool) (string, []string) {
+		cc := c
+		if !fp {
+			cc = stripLists(c)
+		}
+		// Request 0 applies z1 and the summary. Request 1 stops the summary and reports z2, which chains
+		// from z1's output (BeforeHash == X); z1 itself is not reported again, so it carries over as active.
+		ts, res := spSession(
+			spStep{client: client, fwd: f0, ops: []Operation{z1, cc}},
+			spStep{client: client, fwd: f1, ops: []Operation{z2}})
+		return resultsJSON(t, res), spSort(activeIDs(ts))
+	}
+	gotR, gotA := run(true)
+	wantR, wantA := run(false)
+	if gotR != wantR || !slices.Equal(gotA, wantA) {
+		t.Fatalf("a summary dirtied by a chained in-place change's output must use the old rules: Active %v, want %v", gotA, wantA)
+	}
+	if !slices.Equal(spSort(gotA), []string{"c", "z1", "z2"}) {
+		t.Fatalf("Active = %v, want [c z1 z2]: the old rules do not end the stopped summary in this shape either", gotA)
+	}
+}
+
 // round4: a pure removal without its RemovedHashes is a splice without lists. The lists are all or nothing, so the
 // insertion with lists keeps the old rules too: a stopped insertion stays while another splice is active, as without
 // lists.

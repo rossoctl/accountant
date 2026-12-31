@@ -153,9 +153,10 @@ func (c *calcState) allSplicesHaveLists() bool {
 }
 
 // markDirty is the one rule for duplicate hashes. A splice is clean when no hash of its InsertedHashes is a hash of
-// a client message, of an item that another splice inserts too, or of the output of an active, non-ended in-place
-// change on another item (accountant#248: that output sits in the forwarded body too, so it can name 2 items just
-// as a client message or another splice's insertion can), and no hash of its RemovedHashes is in the client's messages more often than in its own removed
+// a client message, of an item that another splice inserts too, or of a live output (the AfterHash, or a later
+// link of its chain) of a non-bad, non-mark-only in-place change on another item (accountant#248: that output
+// sits in the forwarded body too, so it can name 2 items just as a client message or another splice's insertion
+// can), and no hash of its RemovedHashes is in the client's messages more often than in its own removed
 // run (a hash would name two items). A splice that is not clean, and every splice that reads its output, whose
 // output it reads, or that removes a hash that it removes too, is not clean either. The lists of such a splice are off for this calculation (item.listsOff): the
 // old rules decide it, and it is no reader, no consumer and no consumed splice for the list rules. A change whose
@@ -172,17 +173,23 @@ func (c *calcState) markDirty() {
 			insBy[h]++
 		}
 	}
-	// afterH is the AfterHash of every active, non-ended in-place change that is not a mark-only change, and
-	// whose output is really in the forwarded body (accountant#248): an inserted hash that equals it names
-	// 2 items, the same as a client message or another splice's insertion. A change the host stopped this
-	// request has no output there (the forwarded body shows its input again, or nothing of it), so its old
-	// AfterHash is no longer a live claim on that hash and must not dirty a splice that now owns it alone.
+	// afterH is the AfterHash of every non-bad in-place change that is not a mark-only change, and that has a
+	// live output in the forwarded body (accountant#248): an inserted hash that equals it names 2 items, the
+	// same as a client message or another splice's insertion. A change reported this request is as live a
+	// claim on its AfterHash as a carried one (round1 finding A, accountant#265): the host just ran it, so its
+	// output is fresh. The output is "live" when a hash of its chain (chainFrom: the AfterHash itself, or
+	// whatever a later change rewrote it to) is really in the forwarded body (round1 finding B,
+	// accountant#265): a later change may have rewritten the output again before the forwarded body was
+	// built, so only the chain's later link is really there, not the bare AfterHash. A change the host stopped
+	// this request has no live link in the forwarded body (it shows the input again, or nothing of it), so its
+	// old AfterHash is no longer a live claim on that hash and must not dirty a splice that now owns it alone.
 	fwdH := messageItems(c.fwd)
 	afterH := map[uint64]bool{}
 	for _, it := range c.items {
 		op := it.op
-		if it.active && !it.ended && it.bad == "" && op.Kind == KindRewrite && !op.DryRun &&
-			op.MessageSplice == nil && op.AfterHash != 0 && op.AfterHash != op.BeforeHash && slices.Contains(fwdH, op.AfterHash) {
+		if it.bad == "" && op.Kind == KindRewrite && !op.DryRun &&
+			op.MessageSplice == nil && op.AfterHash != 0 && op.AfterHash != op.BeforeHash &&
+			sharesAny(c.chainFrom(op.AfterHash), fwdH) {
 			afterH[op.AfterHash] = true
 		}
 	}

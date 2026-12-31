@@ -210,7 +210,10 @@ reason.
    known shapes as failures. `ACCT_PROPTEST_DUP=1` makes an inserted or summary item reuse a client message's text
    (a duplicate hash). `ACCT_PROPTEST_DUPINS=1` makes 2 splices insert the same text. `ACCT_PROPTEST_DUPOUT=1`
    (accountant#248) makes an inserted or summary item reuse the output text of an earlier shrink on another
-   item (the AfterHash collision that `markDirty` must catch). Each of these is a diagnostic: the old rules also
+   item (the AfterHash collision that `markDirty` must catch). `DupOut` freezes its choice at the splice's first
+   request, so it only generates the carried-change shape of the collision, not a change reported on the same
+   request that stops the splice, and not a chain where a later change rewrites the colliding output again
+   (accountant#265 round 1, findings A and B). Each of these is a diagnostic: the old rules also
    fail some of the shapes it finds (a stopped change stays, or the opposite), so the run is red like
    `NOSKIP`. The number that must be 0 is the line "sequences fail with the splice fingerprints and
    pass without them". It runs in 3 modes: by default (no hashes), with the in-place fingerprints (`FP`),
