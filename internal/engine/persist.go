@@ -35,10 +35,17 @@ type wireThread struct {
 	BaselineCut *wireCut `json:"baselineCut,omitempty"`
 }
 
-// wireCut is a baselineCut with its 64-bit hash as a decimal string.
+// wireCut is a baselineCut with its 64-bit hash as a decimal string. BreakUsed and Fired are pointers,
+// and never omitted by Snapshot, so a value this version wrote is always present. A snapshot made before
+// one of them existed (accountant#250, v3) leaves it absent, and Restore then takes it as true: the cut's
+// one real break may already have happened before the upgrade (before this PR, an in-cut break was
+// counted, not InBaseline), so denying the free break is the only direction that can only lower a saving
+// (R45).
 type wireCut struct {
-	At   int    `json:"at"`
-	Hash string `json:"hash"`
+	At        int    `json:"at"`
+	Hash      string `json:"hash"`
+	BreakUsed *bool  `json:"breakUsed"`
+	Fired     *bool  `json:"fired"`
 }
 
 // wireBody is a Body whose 64-bit hashes are decimal strings, so a JavaScript reader does not round
@@ -138,7 +145,8 @@ func (ts *Trackers) SnapshotSince(cutoff time.Time) ([]byte, error) {
 		wt := wireThread{Key: k, Created: t.created, Active: s.Active, Cache: s.Cache, Version: s.Version,
 			Requests: s.Requests, FirstApplied: s.FirstApplied}
 		if bc := s.baselineCut; bc != nil {
-			wt.BaselineCut = &wireCut{At: bc.At, Hash: strconv.FormatUint(bc.Hash, 10)}
+			used, fired := bc.BreakUsed, bc.Fired
+			wt.BaselineCut = &wireCut{At: bc.At, Hash: strconv.FormatUint(bc.Hash, 10), BreakUsed: &used, Fired: &fired}
 		}
 		if p := s.PrevPrint; p != nil {
 			wt.PrevPrint = &wirePrint{Thread: p.Thread, Model: p.Model, ModelKey: p.ModelKey, At: p.At, Client: toWireBody(p.Client),
@@ -193,7 +201,16 @@ func (ts *Trackers) Restore(data []byte) error {
 			if err != nil || bc.At < 0 {
 				return fmt.Errorf("accountant: restore: thread %q: bad baseline cut", wt.Key)
 			}
-			st.baselineCut = &baselineCut{At: bc.At, Hash: h}
+			// Absent (a snapshot made before the field existed) restores true: denying the free break
+			// it could give can only lower a saving (R45), never raise one.
+			used, fired := true, true
+			if bc.BreakUsed != nil {
+				used = *bc.BreakUsed
+			}
+			if bc.Fired != nil {
+				fired = *bc.Fired
+			}
+			st.baselineCut = &baselineCut{At: bc.At, Hash: h, BreakUsed: used, Fired: fired}
 		}
 		if p := wt.PrevPrint; p != nil {
 			c, err := fromWireBody(p.Client)

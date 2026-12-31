@@ -85,11 +85,13 @@ type RemovalFigure struct {
 	Version int
 }
 
-// RulesVersion is the version of the accountant rules (R46). Result.Version and RemovalFigure.Version carry it. It is 3:
+// RulesVersion is the version of the accountant rules (R46). Result.Version and RemovalFigure.Version carry it. It is 4:
 // 2: the cache split effect was removed, so a request with a cache-split item prices differently (see design §6.6).
 // 3: Option B (accountant#200): a carried change can end by item fingerprints, and a pure removal is stored at the start of its range (accountant#149). The Ratio API did not change it: the Ratio
 // path is opt-in, and a nil Ratio changes no figure.
-const RulesVersion = 3
+// 4: R58 (accountant#250): a break whose rewrite span starts in the baseline cut is charged InBaseline once for each
+// cut, because the baseline's own compaction would also have caused it.
+const RulesVersion = 4
 
 // RemovalSaving prices a change that took tokens out of the head of a request. It is the one formula for
 // a tool declaration filter and for tool deferral, so a host never prices such a saving itself.
