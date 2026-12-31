@@ -433,7 +433,12 @@ numbers are not used: those requirements were dropped.
   **params**. The model, and the parameters that change what a call costs, are facts of the
   request. Examples of params: `effort`, `thinking` (the thinking budget), `max_output`,
   `service_tier`. The library does not fix the list. A params key it does not know is kept and passed on,
-  and it is never dropped (R19).
+  and it is never dropped (R19). A request may also carry a **cache scope** that names the provider cache
+  it reads, for example an upstream endpoint a gateway chose. Two requests whose model (or model key) is
+  the same but whose cache scope differs never share a provider cache: the library books a model-change
+  break for the pair, the same as for a model that differs outright. A model key reduces one model's
+  spellings to one id; it does not say the ids share a provider cache -- the cache scope is a separate,
+  opaque fact the host gives when it knows its ids do not all reach the same endpoint.
 - <a id="r46"></a>**R46.** Each recorded saving names the version of the `accountant` rules that computed it
   (`Saving.OpsVersion`). A context operator can then trace a figure to the rules and the case list that
   define it. A change to the rules changes the version, so figures from two versions are not

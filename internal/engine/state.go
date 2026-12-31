@@ -469,7 +469,8 @@ func (t *Tracker) replace(version uint64, next ThreadState) bool {
 // call (spec R26, R54). It seeds only when all of these hold, so a seed can only give a hot phase:
 //   - the fork's At is not before the parent's last request, and the gap is within the TTL;
 //   - the fork's forwarded body keeps the parent's whole cached extent (equal hashes up to it);
-//   - the fork uses the parent's model.
+//   - the fork uses the parent's model and the parent's cache scope (RequestMeta.CacheScope):
+//     the two must name the same provider cache, not only the same model (accountant#262 follow-up).
 //
 // Otherwise the thread stays unknown, and a read in the usage still makes it hot. The active operations
 // are not inherited.
@@ -485,7 +486,12 @@ func (r *Request) seededFromParent(s ThreadState) (ThreadState, bool) {
 	}
 	ps := pt.snapshot()
 	p := ps.PrevPrint
-	if p == nil || ps.Cache.Extent == nil || p.modelID() != r.meta.modelID() {
+	if p == nil || ps.Cache.Extent == nil {
+		return s, false
+	}
+	pScope, pModel := p.cacheID()
+	curScope, curModel := r.meta.cacheID()
+	if pModel != curModel || cacheScopesDiffer(pScope, curScope) {
 		return s, false
 	}
 	ttl := ps.Cache.EntryTTL // the parent's entry lives as long as the parent wrote it for

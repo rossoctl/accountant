@@ -104,6 +104,13 @@ func NewTrackers() *Trackers { return engine.NewTrackers() }
 // §6.3) does not mistake a respelling for a model change. The accountant does not call it on its own
 // to fill ModelKey: with no ModelKey, it compares RequestMeta.Model as written, and model.key stays
 // absent in events (docs/events/events.md) until a host sets ModelKey itself. An empty id gives "".
+//
+// It strips the date, so two dated snapshots of one model family share a key even when they are
+// different models; a host that serves more than one dated snapshot of a family must keep them apart
+// itself. It also folds every gateway or vendor prefix into one key, so an id reachable through more
+// than one upstream endpoint shares a key too, even though each endpoint keeps its own provider cache;
+// a host whose ids can route to more than one such endpoint fills [RequestMeta].CacheScope with the
+// endpoint's own name, so the library still tells the two caches apart (design §6.3).
 func ModelKeyOf(id string) string { return engine.ModelKeyOf(id) }
 
 // HeadLifetimeOneHour reports whether a cache write billed its head -- the tokens before the

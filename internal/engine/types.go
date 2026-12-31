@@ -29,6 +29,22 @@ func (m RequestMeta) modelID() string {
 	return m.Model
 }
 
+// cacheID is the pair that identifies the provider cache this request would read: CacheScope and
+// modelID. Two requests share a provider cache only when both parts match (R18, accountant#262
+// follow-up): a request fails over to another endpoint of the same model, or a thread forks onto
+// one, and reads no entry the other endpoint wrote, even though the model is the same.
+func (m RequestMeta) cacheID() (scope, model string) { return m.CacheScope, m.modelID() }
+
+// cacheScopesDiffer reports whether a and b name different, non-empty provider caches. An empty
+// scope on either side never counts as a difference on its own: "" means the host does not say, so
+// the comparison falls back to today's behavior of comparing the model alone (R18, accountant#262
+// follow-up) -- the same "unknown only lowers a saving" rule the model id comparison itself already
+// follows one level up (modelChangeBreak returns false outright when either model id is unknown).
+// host/record/siblingstore.go has its own unexported copy of this exact rule, because the engine
+// cannot export it without adding a new public name for a host to use just once; keep the two
+// comments in step.
+func cacheScopesDiffer(a, b string) bool { return a != "" && b != "" && a != b }
+
 // RequestMeta is what the host knows about the request before the pass: the fields of RequestOps
 // that are not operations.
 type RequestMeta struct {
@@ -42,10 +58,18 @@ type RequestMeta struct {
 	// model: a dated id (claude-sonnet-4-5-20250929), an alias (claude-sonnet-4-5) and a vendor prefix
 	// (aws/..., anthropic/...) of one model share a key. The library compares ModelKey, so a change of
 	// spelling is not reported as a model change. Empty = compare Model as written.
-	ModelKey string            `json:"modelKey,omitempty"`
-	Params   map[string]string `json:"params,omitempty"`
-	At       time.Time         `json:"at"`
-	Billing  Billing           `json:"billing"`
+	ModelKey string `json:"modelKey,omitempty"`
+	// CacheScope names the provider cache that this request reads, for example the upstream endpoint
+	// a gateway chose. Two requests with different non-empty CacheScope never share a cache, even
+	// when their model (or ModelKey) is the same: a thread that fails over from one endpoint to
+	// another, or a fork seeded on a different one, gets a real cache miss there, not a false
+	// warm hit. Empty means the host does not say: today's behavior, where only the model decides.
+	// The library never reads a provider name out of this field: it is an opaque string the host
+	// chooses, compared for equality only.
+	CacheScope string            `json:"cacheScope,omitempty"`
+	Params     map[string]string `json:"params,omitempty"`
+	At         time.Time         `json:"at"`
+	Billing    Billing           `json:"billing"`
 	// Compaction is the host's verdict that this request is the first one after a client compaction.
 	// The library cannot tell a compaction from another client edit: both end the changes at or after
 	// the first difference (§4.3). Empty means the host says nothing. The library records the verdict

@@ -1894,25 +1894,35 @@ func (c *calcState) cacheEffects(res *Result) {
 	c.inBaseline(res)
 }
 
-// modelChangeBreak adds the break of rows 1, 3 and 4 when the model differs from the thread's previous
-// request's ("A model change", §5.2), and reports whether it did. The provider keeps a cache for each
-// model, so the whole prefix misses, and the operations decide who pays:
+// modelChangeBreak adds the break of rows 1, 3 and 4 when the cache identity (CacheScope, model)
+// differs from the thread's previous request's ("A model change", §5.2), and reports whether it did.
+// The provider keeps a cache for each model AND for each scope a host names (for example an
+// endpoint a gateway failed over from), so the whole prefix misses on either change. When the model
+// itself changed, the operations decide who pays:
 //   - a model setting reported on this request changed the model: that operation pays;
 //   - the change ends an active model setting, or a model setting failed a check: the break counts,
 //     with no ChangeID (an ended change, Q12; a doubtful figure only lowers a saving, R45);
 //   - else the client changed the model: the client body misses too, so the break is in the baseline.
+//
+// A "model" setting is about the model the client asked for, never the endpoint (modelSettingEnded,
+// pluginModelChange and the setting's own To all compare by model id alone), so when only the scope
+// changed and the model did not, no setting explains the loss: the break goes straight in the
+// baseline with Cause model_changed, the same as an unreported model change (accountant#262 follow-up).
 func (c *calcState) modelChangeBreak(res *Result) bool {
-	prev, cur := c.s.PrevPrint.modelID(), c.r.meta.modelID()
-	if prev == "" || cur == "" || prev == cur {
+	prevScope, prev := c.s.PrevPrint.cacheID()
+	curScope, cur := c.r.meta.cacheID()
+	if prev == "" || cur == "" || (prev == cur && !cacheScopesDiffer(prevScope, curScope)) {
 		return false
 	}
-	if op := c.modelSetting(); op != nil {
-		c.settingBreak(res, *op)
-		return true
-	}
-	if c.pluginModelChange() {
-		c.addBreak(res, c.readEnd, "")
-		return true
+	if prev != cur {
+		if op := c.modelSetting(); op != nil {
+			c.settingBreak(res, *op)
+			return true
+		}
+		if c.pluginModelChange() {
+			c.addBreak(res, c.readEnd, "")
+			return true
+		}
 	}
 	c.addBreak(res, c.readEnd, "")
 	c.inBaseline(res)
@@ -2936,7 +2946,7 @@ func (c *calcState) storedSpans(k int, it *item) []span {
 func (c *calcState) nextState() ThreadState {
 	next := ThreadState{Version: c.s.Version, Active: c.activeOps(), Requests: c.s.Requests + 1}
 	next.FirstApplied = withFirstApplied(next.Active, c.s.FirstApplied, next.Requests, nil)
-	fp := &Fingerprint{Thread: c.r.thread.ID, Model: c.r.meta.Model, ModelKey: c.r.meta.ModelKey, At: c.r.meta.At, Client: c.client, Forwarded: c.fwd,
+	fp := &Fingerprint{Thread: c.r.thread.ID, Model: c.r.meta.Model, ModelKey: c.r.meta.ModelKey, CacheScope: c.r.meta.CacheScope, At: c.r.meta.At, Client: c.client, Forwarded: c.fwd,
 		ClientBreakpoints: c.r.clientBreakpoints, ForwardedBreakpoints: c.r.breakpoints}
 	if c.downgraded() { // the entry was written at 5m: the next request must not judge it by the 1h it asked for
 		fp.ForwardedBreakpoints = append([]Breakpoint(nil), c.r.breakpoints...)

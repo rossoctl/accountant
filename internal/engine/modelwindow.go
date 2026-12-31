@@ -44,6 +44,16 @@ var (
 // model change. The accountant does not call it on its own to fill ModelKey: with no ModelKey, the
 // library compares RequestMeta.Model as written (see modelID), and "Absent when the host gives none"
 // (docs/events/events.md, model.key) holds unless a host calls this and sets ModelKey itself.
+//
+// Two caveats. First, it strips the date, so two dated snapshots of one model family
+// (claude-3-5-sonnet-20240620 and -20241022, for example) reduce to the same key even though they are
+// different models; a host that still serves more than one dated snapshot of a family must keep them
+// apart itself (for example by not calling ModelKeyOf, or by adding the date back after). Second, it
+// strips the gateway or vendor prefix, so an id reachable through more than one upstream endpoint (a
+// Bedrock ARN and the same model reached directly, for instance) also reduces to one key, even though
+// each endpoint keeps its own provider cache; a host whose ids can route to more than one such endpoint
+// fills RequestMeta.CacheScope with the endpoint's own name, so the library's cache-identity check
+// still tells the two apart (design §6.3).
 func ModelKeyOf(id string) string {
 	id = strings.ToLower(strings.TrimSpace(id))
 	id = strings.TrimSuffix(id, "[1m]")
