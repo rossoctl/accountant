@@ -837,12 +837,22 @@ the context operator does not report it again. So `EndRequest` stores the report
 `setting` operations in the `ThreadState` as active, with a `Version` bump, and `Compute` does not
 store them again. A reported operation replaces the active one with its `ChangeID`. So a retry that
 reports the same change writes nothing and leaves `Version` alone, and a request that reports no change
-writes nothing. A reported operation also replaces an active operation with another `ChangeID` when the
-two claim the same span: the same `Operator`, the same position and before/after sizes, the same
+writes nothing. A reported rewrite also replaces an active rewrite under another `ChangeID` when the
+two claim the same span: the same `Operator`, the same position, the same spans (when there are any;
+each one's own section and range and its before/after sizes), the same before/after sizes, the same
 `BeforeHash`/`AfterHash`, and the same `SetsTTL` (accountant#249). This covers a host that reports one
 change under two `ChangeID` forms across requests (for example, a relabel whose ID gains or loses an
 index). Without it, the old `ChangeID` stays active next to the new one, both claim the same bytes, and
-the sum check fails until an end rule happens to fire for the old one. The request's own copy of the state is taken after the store, so `Recomputed` (R53) is
+the sum check fails until an end rule happens to fire for the old one. The rule is scoped to rewrites:
+a setting carries its identity in `Settings`, not in a position or a size, so every setting of one
+Operator would otherwise match every other setting of that Operator, which is wrong. When the match
+drops an active rewrite that was not `DryRun`, the new `ChangeID` keeps the old one's `FirstApplied`
+entry (§4.6's "replays" rule below), so the change does not look newly applied just because its
+`ChangeID` form changed; a `DryRun` rewrite still looks new when its `ChangeID` form changes, because
+it was never applied. The rule also does not catch a form switch after an earlier change in the same
+section ended: that shifts positions, so the active rewrite's position no longer matches the new
+report's, the two fail to match, and the sum check fails as it did before this rule existed. The
+request's own copy of the state is taken after the store, so `Recomputed` (R53) is
 true only when another request replaced the state after that. **Parallel requests:** a change is in the
 state from `EndRequest`, so two requests of one thread in flight with different `ChangeID`s see each
 other. When A calls `Compute` after B called `EndRequest`, A's result has `Recomputed` set and prices

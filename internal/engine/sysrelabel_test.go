@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -40,6 +41,12 @@ func TestSysRelabelIDFormSwitch(t *testing.T) {
 		t.Logf("after request %d active IDs: %v, checks: %+v", i, activeIDs(ts), res[i].Checks)
 	}
 	noChecks(t, res[1])
+	got := spSort(activeIDs(ts))
+	want := spSort([]string{"headttl:1:aaaa", "headttl:2:bbbb"})
+	if !slices.Equal(got, want) {
+		t.Fatalf("active IDs after the form switch = %v, want %v (only the new forms, the old forms "+
+			"must end)", got, want)
+	}
 }
 
 // TestSysRelabelIDFormSwitchReverse is the reverse order: indexed form first, bare form second.
@@ -74,6 +81,12 @@ func TestSysRelabelIDFormSwitchReverse(t *testing.T) {
 		t.Logf("after request %d active IDs: %v, checks: %+v", i, activeIDs(ts), res[i].Checks)
 	}
 	noChecks(t, res[1])
+	got := spSort(activeIDs(ts))
+	want := spSort([]string{"headttl:aaaa", "headttl:bbbb"})
+	if !slices.Equal(got, want) {
+		t.Fatalf("active IDs after the reverse form switch = %v, want %v (only the new forms, the old "+
+			"forms must end)", got, want)
+	}
 }
 
 // TestSysRelabelSameFormTwice is the existing, unaffected case: the host reports the same ChangeID
@@ -153,7 +166,24 @@ func TestSysRelabelNearMatchSizeDiffers(t *testing.T) {
 	}.run(ts)
 	t.Logf("after request 1 active IDs: %v, checks: %+v", activeIDs(ts), res1.Checks)
 
-	if supersededByClaim(rlA, []Operation{rlA2}) {
-		t.Fatalf("supersededByClaim(rlA, [rlA2]) = true, want false: SizeAfter differs (130 vs 131)")
+	if n, ok := supersededByClaim(rlA, []Operation{rlA2}); ok {
+		t.Fatalf("supersededByClaim(rlA, [rlA2]) = (%+v, true), want false: SizeAfter differs (130 vs 131)", n)
+	}
+
+	got := spSort(activeIDs(ts))
+	want := spSort([]string{"headttl:aaaa", "headttl:1:aaaa", "headttl:2:bbbb"})
+	if !slices.Equal(got, want) {
+		t.Fatalf("active IDs after the near-match = %v, want %v: rlA (not superseded) and rlA2 (newly "+
+			"reported) must both stay active, and rlB2 must replace rlB (it is a true match)", got, want)
+	}
+	sumFailed := false
+	for _, c := range res1.Checks {
+		if c.Check == CheckSum {
+			sumFailed = true
+		}
+	}
+	if !sumFailed {
+		t.Fatalf("res1.Checks = %+v, want a sum check failure: rlA and rlA2 both claim system[1], so the "+
+			"byte totals must not add up", res1.Checks)
 	}
 }

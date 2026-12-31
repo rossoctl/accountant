@@ -682,7 +682,8 @@ engine's unique-change check. The fix put the block index into the system relabe
 byte for byte. A host switching a live thread from the proxy's own port to `wire.EnvelopeOps` holds active
 changes keyed by the old form; the engine replaces an active change on an exact ChangeID match, and also
 replaces it when the new report claims the same span under a different ChangeID (same operator,
-position, before/after bytes, hashes and `SetsTTL`; accountant#249), so the request that reports the new
+position, spans, before/after sizes, hashes and `SetsTTL`, and both are rewrites, not a setting;
+accountant#249), so the request that reports the new
 form books the relabel under the new ChangeID instead of failing the sum check. Phase 5 (the
 context-guru switchover) should call this out in `docs/accountant/cg-differences.md`, alongside the
 other real behavior differences the port's differential checks found.
