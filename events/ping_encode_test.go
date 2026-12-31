@@ -105,3 +105,25 @@ func TestEncodePingCurrencyFallsBackToOther(t *testing.T) {
 		t.Errorf("cg.ping.currency = %q, want other", v)
 	}
 }
+
+// TestEncodePingSummaryRefresh checks that cg.ping.summary_refresh carries each enum value, is
+// absent when empty (E4), and falls back to "other" on an unknown value, the same as every other
+// ping enum. The refresh decision moved here from the request's cg.summary.refresh: see
+// docs/events/events.md §6.9.1, §6.10.
+func TestEncodePingSummaryRefresh(t *testing.T) {
+	e := testEmitter(t, &recordingLogger{})
+	for _, v := range []string{"paid", "not_worth_it", "other"} {
+		attrs := flattenStrings(e.encodePing("", accountant.CallUsage{}, PingHostFields{SummaryRefresh: v}))
+		if got, ok := attrString(attrs, "cg.ping.summary_refresh"); !ok || got != v {
+			t.Errorf("SummaryRefresh %q: cg.ping.summary_refresh = %q, %v, want %q", v, got, ok, v)
+		}
+	}
+	attrs := flattenStrings(e.encodePing("", accountant.CallUsage{}, PingHostFields{SummaryRefresh: "guessed"}))
+	if got, _ := attrString(attrs, "cg.ping.summary_refresh"); got != "other" {
+		t.Errorf("cg.ping.summary_refresh = %q, want other", got)
+	}
+	attrs = flattenStrings(e.encodePing("", accountant.CallUsage{}, PingHostFields{}))
+	if _, ok := attrString(attrs, "cg.ping.summary_refresh"); ok {
+		t.Errorf("cg.ping.summary_refresh present on an empty value, want absent")
+	}
+}

@@ -12,7 +12,6 @@ var (
 	cgFallbackReasonValues        = []string{"bypassed", "below_threshold", "wire_order", "count_changed", "panic", "other"}
 	cgCompactionPointSourceValues = []string{"measured", "assumed", "window_fallback", "other"}
 	cgSummaryGateBasisValues      = []string{"thread", "session"}
-	cgSummaryRefreshValues        = []string{"paid", "not_worth_it", "other"}
 	// cgPresetLiterals are the two non-preset cg.preset values the spec adds to Names.Presets
 	// (docs/events/events.md §6.9.1 line 695): custom (no preset) and other.
 	cgPresetLiterals = []string{"custom", "other"}
@@ -101,13 +100,16 @@ type SplitFacts struct {
 
 // SummaryFacts holds cg.summary.* (docs/events/events.md §6.9.1). nil when the summarizer is not in
 // cg.components.
+//
+// Refresh (paid | not_worth_it | other) moved off this type to PingHostFields.SummaryRefresh /
+// KeepAliveFacts.SummaryRefresh: it is a decision the keeper makes for one keep-alive ping, not a
+// fact about the request. No request event exists at decision time. See docs/events/events.md §6.9.1.
 type SummaryFacts struct {
 	GateBasis      string // thread | session: what the summary gate read
 	GateTokens     int    // the billed input the gate compared
 	ReserveWritten *int   // tokens of the summary reserve
 	ReserveUsed    *int   //
 	ReserveAgeS    *int   //
-	Refresh        string // paid | not_worth_it | other
 }
 
 // encodeCGEngine encodes the whole cg.* group (docs/events/events.md §6.9.1, §6.9.2, §6.9.3). It returns
@@ -251,8 +253,5 @@ func (e *Emitter) summaryAttrs(s *SummaryFacts) []attribute.KeyValue {
 	attrs = appendIntPtr(attrs, "cg.summary.reserve_written", s.ReserveWritten)
 	attrs = appendIntPtr(attrs, "cg.summary.reserve_used", s.ReserveUsed)
 	attrs = appendIntPtr(attrs, "cg.summary.reserve_age_s", s.ReserveAgeS)
-	if v, ok := opsOptionalEnum(s.Refresh, cgSummaryRefreshValues); ok {
-		attrs = append(attrs, attribute.String("cg.summary.refresh", v))
-	}
 	return attrs
 }

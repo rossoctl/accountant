@@ -93,6 +93,7 @@ type KeepAliveFacts struct {
 	ScheduledOffsetMs *int     // as cg.ping.scheduled_offset_ms
 	PrefixTokens      *int     // as cg.ping.prefix_tokens
 	ProjectedCost     *float64 // as cg.ping.projected_cost, in CallHostFields.Currency
+	SummaryRefresh    string   // as cg.ping.summary_refresh
 }
 
 // callReason resolves a call.reason value: the built-in "keepalive", a host-declared value, else "other"
@@ -206,6 +207,9 @@ func (e *Emitter) encodeCall(c Call) []attribute.KeyValue {
 		if ka.ProjectedCost != nil {
 			attrs = append(attrs, attribute.Float64("call.keepalive.projected_cost", *ka.ProjectedCost))
 		}
+		if ka.SummaryRefresh != "" {
+			str("call.keepalive.summary_refresh", enumOrOther(ka.SummaryRefresh, pingSummaryRefreshValues...))
+		}
 	}
 	return attrs
 }
@@ -250,6 +254,7 @@ func pingAsCall(p Ping) Call {
 				ScheduledOffsetMs: f.ScheduledOffsetMs,
 				PrefixTokens:      f.PrefixTokens,
 				ProjectedCost:     f.ProjectedCost,
+				SummaryRefresh:    f.SummaryRefresh,
 			},
 			ConfigJSON: p.Host.ConfigJSON,
 		},
