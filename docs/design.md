@@ -1325,7 +1325,7 @@ func (ts *Trackers) Trimmed() uint64
 type RequestMeta struct {
     RequestID, Session string
     Model              string // the model the request was sent for; "" = the host does not say (a real, intentional value)
-    ModelKey           string // the model apart from the spelling of its id; compared instead of Model when set (§6.3, Cause). A host can fill it with ModelKeyOf(id).
+    ModelKey           string // the model apart from the spelling of its id; compared instead of Model when set (§6.3, Cause). A host can fill it with accountant.ModelKeyOf(id).
     Params             map[string]string
     At                 time.Time
     Billing            Billing

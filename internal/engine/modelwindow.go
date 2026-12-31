@@ -9,7 +9,7 @@ import (
 // prompt can hold. It is provider knowledge, like a price list. It holds no client or product fact: the
 // token count at which some client compacts is the host's to give (RequestMeta.CompactionPoint).
 //
-// Keys are normalized ids (see normalizeModel). An entry matches one whole id, never a prefix, so a model that
+// Keys are normalized ids (see ModelKeyOf). An entry matches one whole id, never a prefix, so a model that
 // is not listed has no default and keeps the old behavior: the baseline never compacts (R58).
 //
 // A model with a 200k window and a larger window behind an opt-in flag is listed at 200k. The smaller

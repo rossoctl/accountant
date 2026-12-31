@@ -101,9 +101,9 @@ func NewTrackers() *Trackers { return engine.NewTrackers() }
 // id: a gateway id ("aws/..."), a dated id ("claude-sonnet-4-5-20250929") and a bare id
 // ("claude-sonnet-4-5") of the same model give the same key. A host fills [RequestMeta].ModelKey with
 // it, so the library's model-change check (R18; compared by ModelKey when the host sets it, design
-// §6.3) does not mistake a respelling for a model change. The accountant does not call this on its
-// own: with no ModelKey, it compares RequestMeta.Model as written, and model.key stays absent in
-// events (docs/events/events.md) until a host sets ModelKey itself. An empty id gives "".
+// §6.3) does not mistake a respelling for a model change. The accountant does not call it on its own
+// to fill ModelKey: with no ModelKey, it compares RequestMeta.Model as written, and model.key stays
+// absent in events (docs/events/events.md) until a host sets ModelKey itself. An empty id gives "".
 func ModelKeyOf(id string) string { return engine.ModelKeyOf(id) }
 
 // HeadLifetimeOneHour reports whether a cache write billed its head -- the tokens before the
