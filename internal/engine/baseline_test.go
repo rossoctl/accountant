@@ -787,6 +787,30 @@ func TestBreakUsedSurvivesARestart(t *testing.T) {
 	}
 }
 
+// A cut that never fired again after it was first made, and never gave a break, must round-trip through
+// Snapshot and Restore as false, not true: an absent field is the only case that restores true.
+func TestAnUnusedUnfiredCutSurvivesARestart(t *testing.T) {
+	g := newGrowth(1000, 0)
+	g.msgs, g.fwdSize = []int{800, 50}, []int{800, 50}
+	g.run(summary(20))
+	g.next(50, 50) // fires: the cut covers messages[0] and messages[1]
+	g.next(50, 50) // holds, below the point again: not fired
+	if bc := stateOf(g.ts, "main").baselineCut; bc == nil || bc.BreakUsed || bc.Fired {
+		t.Fatalf("setup: state %+v, want BreakUsed and Fired both false", bc)
+	}
+	data, err := g.ts.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.ts = NewTrackers()
+	if err := g.ts.Restore(data); err != nil {
+		t.Fatal(err)
+	}
+	if bc := stateOf(g.ts, "main").baselineCut; bc == nil || bc.BreakUsed || bc.Fired {
+		t.Fatalf("state %+v after a restore, want BreakUsed and Fired still both false", bc)
+	}
+}
+
 // A client edit that keeps the same number of positions can make the new last position collide with the
 // stored cut's flat index, even though the client body no longer holds that cut (a different hash at that
 // index). The new cut must still start unused: holding by index alone is not enough (accountant#264 review).
@@ -888,3 +912,84 @@ func TestABreakAfterTheCutStillCounts(t *testing.T) {
 		t.Fatalf("break %+v, want InBaseline false: msg(2) starts after the cut", e)
 	}
 }
+
+// unpricedChainSetup fires and charges a break (the cut covers msg(0) and msg(1)), runs gap (a request
+// that skips pricing), then a plain priced "recovery" request that grows enough to fire again on its
+// own. It returns the growth and the recovery result.
+//
+// A request that skips pricing never runs the fire test, so phaseAndBoundary also starts its own next
+// request from an unknown cache phase (nextState's skipsPricing branch resets Cache to CacheState{}):
+// cacheEffects hits row 6 on that next request and adds no break at all, whatever gap did to the cut.
+// The recovery request is that next request: it is priced normally, so it re-measures the baseline for
+// its own Fired, but its BreakUsed still reads gap's stored cut through cutAlreadyUsed - carrying the
+// corruption forward even though the recovery request classifies no break of its own. Only the request
+// after the recovery one (built by the caller) can classify a break again, and that is where a bad gap
+// shows up.
+func unpricedChainSetup(t *testing.T, gap func(g *growth, fwd Body)) (*growth, Result) {
+	t.Helper()
+	g := newGrowth(20000, 0)
+	g.msgs, g.fwdSize = []int{16000, 3000}, []int{16000, 3000}
+	noChecks(t, g.run())
+	setup := g.nextBroken(1000, 1000, bigSummary("sum"))
+	noChecks(t, setup)
+	if bc := stateOf(g.ts, "main").baselineCut; bc == nil || !bc.BreakUsed || !bc.Fired {
+		t.Fatalf("setup: state %+v, want BreakUsed and Fired both true", bc)
+	}
+	fwd, _ := g.fwd()
+	gap(g, fwd)
+	g.n++
+	if bc := stateOf(g.ts, "main").baselineCut; bc == nil || !bc.BreakUsed || !bc.Fired {
+		t.Fatalf("after the gap request: state %+v, want BreakUsed and Fired still both true", bc)
+	}
+	recovery := g.nextBroken(16000, 16000) // growth alone fires the cut again: the chain stays unbroken
+	noChecks(t, recovery)
+	if rec := recovery.BaselineCompaction; rec == nil || !rec.Fired {
+		t.Fatalf("recovery: record %+v, want fired", rec)
+	}
+	noEffects(t, recovery) // its own phase is unknown, right after the gap request: row 6 adds no break
+	if bc := stateOf(g.ts, "main").baselineCut; bc == nil || !bc.BreakUsed || !bc.Fired {
+		t.Fatalf("after recovery: state %+v, want BreakUsed and Fired both still true", bc)
+	}
+	return g, recovery
+}
+
+// A request with no usage never runs the fire test (baselineCompaction returns before it), so it cannot
+// have measured the baseline below the point. It must keep the stored cut whole, Fired included: a later
+// break in the same continuous firing chain must still count, not get a second free pass (accountant#264
+// review, round 2).
+func TestANoUsageRequestDoesNotBreakTheFiringChain(t *testing.T) {
+	g, _ := unpricedChainSetup(t, func(g *growth, fwd Body) {
+		req{at: t0.Add(time.Duration(g.n) * time.Minute), client: g.client(), clientBPs: bps5(sys(0), msg(2)),
+			facts: exact5m, fwd: fwd, window: 20000}.run(g.ts)
+	})
+	g.fwdSize[1] = 2800
+	res := g.nextBroken(16000, 16000, rewrite("s2", "summary", "s2:1", msg(1), 3000, 2800))
+	noChecks(t, res)
+	if e := effect(t, res, EffectBreak); e.InBaseline {
+		t.Fatalf("break %+v, want InBaseline false: the no-usage request must not have reset Fired", e)
+	}
+}
+
+// The same as above, with an invalid usage (a negative CacheRead) in place of no usage: validate fails
+// (skipsPricing), so baselineCompaction returns early here too, for the same reason.
+func TestAnInvalidUsageRequestDoesNotBreakTheFiringChain(t *testing.T) {
+	g, _ := unpricedChainSetup(t, func(g *growth, fwd Body) {
+		invalid := req{at: t0.Add(time.Duration(g.n) * time.Minute), client: g.client(), clientBPs: bps5(sys(0), msg(2)),
+			facts: exact5m, fwd: fwd, window: 20000, usage: Usage{CacheRead: -1}}.run(g.ts)
+		if len(invalid.Checks) == 0 {
+			t.Fatalf("setup: want a failed check for a negative CacheRead")
+		}
+	})
+	g.fwdSize[1] = 2800
+	res := g.nextBroken(16000, 16000, rewrite("s2", "summary", "s2:1", msg(1), 3000, 2800))
+	noChecks(t, res)
+	if e := effect(t, res, EffectBreak); e.InBaseline {
+		t.Fatalf("break %+v, want InBaseline false: the invalid-usage request must not have reset Fired", e)
+	}
+}
+
+// A body with no messages cannot be built here: holds() requires the stored cut's flat index to be below
+// client.Start[2] (the messages start), which equals len(client.Pos) when there are no messages, so no
+// stored At can satisfy it. A client with no messages never holds a stored cut, so baselineCompaction's
+// "last < c.client.Start[2]" early return is reached only with cutAt already -1 (the cut already dropped,
+// not kept): there is nothing of this bug's shape to reach that way.

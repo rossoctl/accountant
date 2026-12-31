@@ -661,6 +661,7 @@ type calcState struct {
 	cutAt      int  // the last client position the baseline summarized (R58), flat in the client body; -1 = none
 	cutPoint   int  // the compaction point of this request, in tokens; 0 = none
 	cutFired   bool // the baseline reached the point on this request
+	cutTested  bool // the fire test ran this request; false when baselineCompaction returned early (R58)
 	cutGap     int  // the ratio's figure for the spans left out because they are in the summarized part (check 6)
 	cutSkipped int  // the saved tokens that those spans would have booked
 	cutBreak   bool // this request charged its cut's one break InBaseline (R58); nextState persists it as BreakUsed
@@ -2967,7 +2968,7 @@ func (c *calcState) nextState() ThreadState {
 	next.PrevPrint = fp
 	if c.cutAt >= 0 {
 		next.baselineCut = &baselineCut{At: c.cutAt, Hash: c.client.Pos[c.cutAt].Hash,
-			BreakUsed: c.cutBreak || c.cutAlreadyUsed(), Fired: c.cutFired}
+			BreakUsed: c.cutBreak || c.cutAlreadyUsed(), Fired: c.cutFiredOrCarried()}
 	}
 	if p := c.s.PrevPrint; p != nil && !c.seeded && fp.At.Before(p.At) {
 		// An out-of-order request must not replace a newer fingerprint: the next request would be

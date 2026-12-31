@@ -2197,7 +2197,9 @@ context-guru#1616's audit) stay documented-only for now: both depend on the host
    on a later request proves that the client body still starts with the same messages.
 3. A request keeps the stored cut while the client body still holds it. If the hash differs, or the position is gone (the client
    compacted for real, or edited the old messages), the cut is dropped, and the client body is the baseline again. A request
-   with no point drops the cut too. A request with no usage keeps the stored cut and makes none.
+   with no point drops the cut too. A request that is not measured — no usage, an invalid one, or a body with no messages —
+   keeps the whole stored cut and makes no new one, `Fired` included: it never ran the fire test, so it is not a measurement
+   that the baseline held below the point (step 6, accountant#250 round 2).
 4. A `rewrite` span in the **messages** section that starts at or before the cut books no saved tokens and no interaction. It
    keeps its added tokens (a cost). A span of `tools` or `system` is never cut: the client keeps those. A span that starts
    before the cut and reaches past it books nothing, as a whole (the doubtful part goes down).
@@ -2226,9 +2228,10 @@ compacts again when it reaches the point again.
 summary can book again in the fork until the fork's baseline reaches the point. The rescue effect keeps its full value after
 the cut: it credits what the ping read, and the ping read it whatever the baseline holds.
 
-**Out-of-order requests.** An out-of-order request restores the whole stored state, cut included (accountant#16), so it
-never charges the cut's one break on its own account; a later, in-order request that lands after it can still charge that
-break, which is rare and already how every other out-of-order figure in this section behaves.
+**Out-of-order requests.** An out-of-order request's own result can still carry the cut's break `InBaseline`, the same as
+any other request's. The state does not keep the charge: `nextState` restores the whole stored state afterward, cut
+included (accountant#16), so a later, in-order request that lands after it can charge that same break again, which is
+rare and already how every other out-of-order figure in this section behaves.
 
 **What the library does not count.** The call that the baseline's client would make to write its summary, and the cold write of
 that summary beyond the one break step 6 charges, are not counted. The library never sees that call, and a host that could

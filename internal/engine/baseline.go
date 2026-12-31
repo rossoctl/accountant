@@ -133,6 +133,21 @@ func (c *calcState) cutAlreadyUsed() bool {
 	return bc.BreakUsed
 }
 
+// cutFiredOrCarried is what nextState persists as the next cut's Fired. When the fire test ran this
+// request (cutTested), it is the test's own answer (cutFired): the baseline was measured, so a held
+// result here really does mean it held below the point, breaking the firing chain for the next cut. When
+// the test did not run at all - skipsPricing, or a body with no messages (baselineCompaction's early
+// returns) - the baseline was not measured, so the stored cut's own Fired carries forward unchanged: an
+// unpriced request between two firing requests must not look like a hold that breaks the chain
+// (accountant#264 review, round 2).
+func (c *calcState) cutFiredOrCarried() bool {
+	if c.cutTested {
+		return c.cutFired
+	}
+	bc := c.s.baselineCut
+	return bc != nil && bc.holds(c.client) && bc.Fired
+}
+
 // cutDrop is the net tokens, by the ratio, that the spans at or before the cut took out of the client body. A
 // span that added tokens counts as a negative drop, so the baseline grows with it: that fires the next cut sooner,
 // and a cut that fires sooner can only lower a saving. The total is never below 0.
@@ -159,7 +174,9 @@ func (c *calcState) spanDrop(k int, sp span) int {
 
 // baselineCompaction finds the cut of this request. It keeps the stored cut while the client body still
 // holds it, and it makes a new cut when the baseline reaches the compaction point. A request with no point
-// has no cut. A request that cannot be priced keeps the stored cut and makes no new one.
+// has no cut. A request that cannot be priced keeps the whole stored cut, Fired included, and makes no
+// new one: it never ran the fire test, so it is not a measurement that the baseline held below the point
+// (cutTested stays false; see cutFiredOrCarried).
 func (c *calcState) baselineCompaction() {
 	c.cutAt = -1
 	c.cutPoint = c.r.meta.compactionPoint()
@@ -171,6 +188,7 @@ func (c *calcState) baselineCompaction() {
 	if c.cutPoint <= 0 || c.skipsPricing() || last < c.client.Start[2] {
 		return
 	}
+	c.cutTested = true
 	if c.ratio.upTo(c.client, last)-c.cutDrop() >= c.cutPoint {
 		c.cutAt, c.cutFired = last, true
 	}
