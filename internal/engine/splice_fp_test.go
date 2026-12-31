@@ -809,6 +809,213 @@ func TestASpliceWithoutListsTurnsTheListRulesOff(t *testing.T) {
 	}
 }
 
+// accountant#248: an inserted hash that equals the AfterHash of an active in-place change on another item names
+// 2 items, the same as a client message or another splice's insertion. Without the fix, markDirty missed this, so
+// the summary's output could be confused with the in-place change's output and the splice fingerprint kept the
+// summary applied on a wrong proof. The fix marks the summary dirty, which turns its lists off: the result is the
+// one that the old rules (compute.go) give, same as with no lists at all. The old rules do not end the stopped
+// summary in this shape either (see TestAStoppedSummaryEnds), so the sum and conservation checks still fail: the
+// fix does not make the checks pass, it only makes the lists-on path agree with the lists-off path.
+type dirtyCollisionShape struct {
+	name   string
+	client []spItem
+	z, c   Operation
+	f1, f2 []spItem
+}
+
+func TestASummaryDirtiedByAnInPlaceChangesOutputUsesTheOldRules(t *testing.T) {
+	quiet(t)
+	X := spItem{"X", 150}
+	c3a := spItems("m", 3, 1000) // "summary of 1 item"
+	c4 := spItems("m", 4, 1000)  // "summary of 2 items"
+	c3b := spItems("m", 3, 1000) // "z before c's range"
+	for _, shape := range []dirtyCollisionShape{
+		{
+			name:   "summary of 1 item",
+			client: c3a,
+			z:      spInPlace("z", 2, c3a[2], X, ""),
+			c:      spSum("c", 0, []spItem{c3a[0]}, X, true),
+			f1:     []spItem{X, c3a[1], X},
+			f2:     []spItem{c3a[0], c3a[1], X},
+		},
+		{
+			name:   "summary of 2 items",
+			client: c4,
+			z:      spInPlace("z", 3, c4[3], X, ""),
+			c:      spSum("c", 0, c4[:2], X, true),
+			f1:     []spItem{X, c4[2], X},
+			f2:     append(slices.Clone(c4[:3]), X),
+		},
+		{
+			name:   "z before c's range",
+			client: c3b,
+			z:      spInPlace("z", 0, c3b[0], X, ""),
+			c:      spSum("c", 1, []spItem{c3b[1]}, X, true),
+			f1:     []spItem{X, X, c3b[2]},
+			f2:     []spItem{X, c3b[1], c3b[2]},
+		},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			run := func(fp bool) (string, []string) {
+				c := shape.c
+				if !fp {
+					c = stripLists(c)
+				}
+				// The host applies both changes, then stops the summary: it is not reported again, and the
+				// in-place change is not reported again either (it carries over as active, accountant#248's
+				// repro needs it active when markDirty runs on the second request).
+				ts, res := spSession(
+					spStep{client: shape.client, fwd: shape.f1, ops: []Operation{shape.z, c}},
+					spStep{client: shape.client, fwd: shape.f2})
+				return resultsJSON(t, res), spSort(activeIDs(ts))
+			}
+			gotR, gotA := run(true)
+			wantR, wantA := run(false)
+			if gotR != wantR || !slices.Equal(gotA, wantA) {
+				t.Fatalf("a summary dirtied by an in-place change's output must use the old rules: Active %v, want %v", gotA, wantA)
+			}
+			if !slices.Equal(spSort(gotA), []string{"c", "z"}) {
+				t.Fatalf("Active = %v, want [c z]: the old rules do not end the stopped summary in this shape either", gotA)
+			}
+			_, res := spSession(
+				spStep{client: shape.client, fwd: shape.f1, ops: []Operation{shape.z, shape.c}},
+				spStep{client: shape.client, fwd: shape.f2})
+			if !spHasChecks(res[1]) {
+				t.Fatalf("request 1: Checks = %+v, want the sum and conservation checks to fail, as without lists", res[1].Checks)
+			}
+		})
+	}
+}
+
+// accountant#248: when the in-place change's output differs from the summary's output, there is no hash
+// collision, so markDirty leaves the summary clean and the splice fingerprint still ends it correctly.
+func TestASummaryWithADifferentOutputThanTheInPlaceChangeStillEnds(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	X, Y := spItem{"X", 150}, spItem{"Y", 150}
+	z := spInPlace("z", 2, client[2], X, "")
+	c := spSum("c", 0, []spItem{client[0]}, Y, true)
+	f1 := []spItem{Y, client[1], X}
+	f2 := []spItem{client[0], client[1], X}
+	ts, res := spSession(
+		spStep{client: client, fwd: f1, ops: []Operation{z, c}},
+		spStep{client: client, fwd: f2})
+	for _, r := range res {
+		noChecks(t, r)
+	}
+	wantActive(t, ts, "z")
+}
+
+// accountant#248 round1 finding A (both reviewers), round2 finding 1 (reviewer 2): the collision also happens
+// when the in-place change is reported on the very request that stops the splice, not only when it is
+// carried as active. markDirty's afterH loop required it.active, so a reported-now change's AfterHash never
+// joined afterH: the splice stayed clean and the splice fingerprint proved it applied on the reported
+// change's output.
+//
+// Round2 finding 1 (reviewer 2): the Result JSON and the Active set below are the same with and without
+// the fix: c stays active either way (Active = [c z]), because no other rule reads c's wrong "clean"
+// state in this shape. The black-box checks just above are regression coverage only. The white-box
+// markDirty check below is the one that fails without the fix: see its own comment.
+func TestASummaryDirtiedByAnInPlaceChangeReportedOnTheStoppingRequest(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	X := spItem{"X", 150}
+	z := spInPlace("z", 2, client[2], X, "")
+	c := spSum("c", 0, []spItem{client[0]}, X, true)
+	f0 := []spItem{X, client[1], client[2]}
+	f1 := []spItem{client[0], client[1], X}
+	run := func(fp bool) (string, []string) {
+		cc := c
+		if !fp {
+			cc = stripLists(c)
+		}
+		// Request 0 applies the summary. Request 1 stops it (c is not reported again) and, in the same
+		// request, reports z for the first time: z is "active": false, not carried.
+		ts, res := spSession(
+			spStep{client: client, fwd: f0, ops: []Operation{cc}},
+			spStep{client: client, fwd: f1, ops: []Operation{z}})
+		return resultsJSON(t, res), spSort(activeIDs(ts))
+	}
+	gotR, gotA := run(true)
+	wantR, wantA := run(false)
+	if gotR != wantR || !slices.Equal(gotA, wantA) {
+		t.Fatalf("a summary dirtied by a reported-now in-place change's output must use the old rules: Active %v, want %v", gotA, wantA)
+	}
+	if !slices.Equal(spSort(gotA), []string{"c", "z"}) {
+		t.Fatalf("Active = %v, want [c z]: the old rules do not end the stopped summary in this shape either", gotA)
+	}
+	// Round2 finding 1 (reviewer 2): the Active set and Result JSON above do not fail without the fix (both
+	// consumers of c's wrong "clean" state in this shape happen to agree either way; see the PR #265
+	// review, round 2). This is a direct, white-box check of the exact rule the fix changed: markDirty must
+	// turn c dirty (listsOff) because z, reported this very request (not carried: it.active is false), has a
+	// live AfterHash (X) in the forwarded body that c also claims to have inserted. Before c8fb616, afterH's
+	// loop required it.active, so z never joined afterH and c stayed clean here.
+	zItem, cItem := &item{op: z}, &item{op: c, active: true}
+	cs := &calcState{items: []*item{zItem, cItem}, client: spBody(client), fwd: spBody([]spItem{client[0], client[1], X})}
+	for j, it := range cs.items {
+		if it.op.MessageSplice != nil {
+			cs.splicers = append(cs.splicers, j)
+		}
+	}
+	cs.markDirty()
+	if !cItem.listsOff {
+		t.Fatalf("markDirty must dirty c: a reported-now in-place change's AfterHash collided with c's InsertedHashes")
+	}
+}
+
+// accountant#248 round1 finding B (reviewer 2): the collision reaches one chain link further. z1 (active,
+// carried) first gave an item the hash X. z2 (reported now) rewrites that same item again, X -> Y. A summary
+// c inserted X and the host stopped it: X is no longer in the forwarded body (the item now shows Y), so the
+// bare-AfterHash check misses it, but chainFrom(X) includes Y, and Y is forwarded. markDirty must count that
+// chain, or the splice fingerprint matches Y against c's slot and proves c applied.
+func TestASummaryDirtiedByAChainedInPlaceChangeOutput(t *testing.T) {
+	quiet(t)
+	client := spItems("m", 3, 1000)
+	X, Y := spItem{"X", 150}, spItem{"Y", 150}
+	z1 := spInPlace("z1", 2, client[2], X, "")
+	z2 := spInPlace("z2", 2, X, Y, "")
+	c := spSum("c", 0, []spItem{client[0]}, X, true)
+	f0 := []spItem{X, client[1], X}
+	f1 := []spItem{client[0], client[1], Y}
+	run := func(fp bool) (string, []string) {
+		cc := c
+		if !fp {
+			cc = stripLists(c)
+		}
+		// Request 0 applies z1 and the summary. Request 1 stops the summary and reports z2, which chains
+		// from z1's output (BeforeHash == X); z1 itself is not reported again, so it carries over as active.
+		ts, res := spSession(
+			spStep{client: client, fwd: f0, ops: []Operation{z1, cc}},
+			spStep{client: client, fwd: f1, ops: []Operation{z2}})
+		return resultsJSON(t, res), spSort(activeIDs(ts))
+	}
+	gotR, gotA := run(true)
+	wantR, wantA := run(false)
+	if gotR != wantR || !slices.Equal(gotA, wantA) {
+		t.Fatalf("a summary dirtied by a chained in-place change's output must use the old rules: Active %v, want %v", gotA, wantA)
+	}
+	if !slices.Equal(spSort(gotA), []string{"c", "z1", "z2"}) {
+		t.Fatalf("Active = %v, want [c z1 z2]: the old rules do not end the stopped summary in this shape either", gotA)
+	}
+	// Round2 finding 1 (reviewer 2): as in the test above, the Active set and Result JSON here do not fail
+	// without the fix (both consumers of c's wrong "clean" state happen to agree either way). This is a
+	// direct, white-box check of the exact rule the fix changed: markDirty must turn c dirty (listsOff)
+	// because z1's chain (chainFrom(X) = [X, Y], since z2 rewrites X to Y) has a live link (Y) in the
+	// forwarded body, even though the bare AfterHash (X) is not. Before c8fb616, the check was the bare
+	// slices.Contains(fwdH, op.AfterHash), which misses this.
+	z1Item, z2Item, cItem := &item{op: z1, active: true}, &item{op: z2}, &item{op: c, active: true}
+	cs := &calcState{items: []*item{z1Item, z2Item, cItem}, client: spBody(client), fwd: spBody([]spItem{client[0], client[1], Y})}
+	for j, it := range cs.items {
+		if it.op.MessageSplice != nil {
+			cs.splicers = append(cs.splicers, j)
+		}
+	}
+	cs.markDirty()
+	if !cItem.listsOff {
+		t.Fatalf("markDirty must dirty c: a chained in-place change's output collided with c's InsertedHashes")
+	}
+}
+
 // round4: a pure removal without its RemovedHashes is a splice without lists. The lists are all or nothing, so the
 // insertion with lists keeps the old rules too: a stopped insertion stays while another splice is active, as without
 // lists.
