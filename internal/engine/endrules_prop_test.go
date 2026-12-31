@@ -84,6 +84,11 @@ type propScript struct {
 	// DupIns makes the first inserted item of every insertion, and the item of every summary, carry one text that no
 	// client message has: two splices that insert the same hash. ACCT_PROPTEST_DUPINS=1.
 	DupIns bool
+	// DupOut makes the first inserted item of an insertion, and the item of a summary, carry the text of an item
+	// that an earlier shrink in the pipeline produced (so its hash), when such an item is there and sits outside
+	// the splice's own range: accountant#248, the inserted hash equals the AfterHash of an in-place change on
+	// another item. ACCT_PROPTEST_DUPOUT=1.
+	DupOut bool
 }
 
 // lists says whether the splice c carries its lists.
@@ -183,6 +188,18 @@ func propWired(items []propItem) Body {
 	return wired(h, w)
 }
 
+// propShrunkHash finds the hash text of an item, at an index for which skip is false, that a shrink gave a new
+// hash earlier in the pipeline (its hash holds "/", see the "shrink" case of propScript.play): the text that
+// accountant#248's DupOut mode reuses as a splice's output, to collide with that in-place change's AfterHash.
+func propShrunkHash(items []propItem, skip func(int) bool) (string, bool) {
+	for i, it := range items {
+		if (skip == nil || !skip(i)) && strings.Contains(it.hash, "/") {
+			return it.hash, true
+		}
+	}
+	return "", false
+}
+
 func propIndex(items []propItem, key string) int {
 	for i, it := range items {
 		if it.key == key {
@@ -219,6 +236,10 @@ func (s propScript) play() *propFailure {
 	removed := map[string]bool{} // the keys that a summary removed, in any request
 	autoStopped := false
 	markedInserted := map[string]bool{}
+	// dupOutBindings freezes, per splice ID, the shrink output hash that DupOut mode picked the first time the
+	// splice ran: a later request must keep reporting the same InsertedHashes for a carried change, even once
+	// the shrink it copied is itself stopped (its hash would otherwise no longer be in `work` to find).
+	dupOutBindings := map[string]string{}
 	var autoRelabel []string // fingerprint mode: the items of the relabels that the host stopped
 	clock := t0
 	var prevWork []propItem
@@ -300,6 +321,16 @@ func (s propScript) play() *propFailure {
 					if s.Dup && j == 0 && propNum(c.ID)%2 == 0 { // an insertion with an odd number stays clean
 						h = "m" + itoa(len(s.Init)-1)
 					}
+					if s.DupOut && j == 0 {
+						if hv, ok := dupOutBindings[c.ID]; ok {
+							h = hv
+						} else {
+							if sh, ok := propShrunkHash(work, nil); ok {
+								h = sh
+							}
+							dupOutBindings[c.ID] = h // freeze the first request's choice, collision or not
+						}
+					}
 					ins = append(ins, propItem{key: k, hash: h, size: c.Size})
 				}
 				work = slices.Insert(work, i, ins...)
@@ -334,6 +365,16 @@ func (s propScript) play() *propFailure {
 					}
 					if s.DupIns {
 						h = "dupins"
+					}
+					if s.DupOut {
+						if hv, ok := dupOutBindings[c.ID]; ok {
+							h = hv
+						} else {
+							if sh, ok := propShrunkHash(work, func(idx int) bool { return idx >= i && idx < i+c.N }); ok {
+								h = sh
+							}
+							dupOutBindings[c.ID] = h // freeze the first request's choice, collision or not
+						}
 					}
 					ins, after = []propItem{{key: k, hash: h, size: c.Size}}, c.Size
 					if sum <= c.Size {
@@ -584,7 +625,7 @@ func (s propScript) shrink(sig string) propScript {
 			}
 		}
 		cp := func() propScript {
-			c := propScript{Init: slices.Clone(s.Init), Raw: s.Raw, FP: s.FP, FPSplice: s.FPSplice, Dup: s.Dup, Mixed: s.Mixed, DupIns: s.DupIns}
+			c := propScript{Init: slices.Clone(s.Init), Raw: s.Raw, FP: s.FP, FPSplice: s.FPSplice, Dup: s.Dup, Mixed: s.Mixed, DupIns: s.DupIns, DupOut: s.DupOut}
 			for _, st := range s.Steps {
 				c.Steps = append(c.Steps, propStep{Append: slices.Clone(st.Append), Stop: slices.Clone(st.Stop),
 					Add: slices.Clone(st.Add), Rereport: slices.Clone(st.Rereport), Hot: st.Hot})
@@ -1057,13 +1098,14 @@ func runEndRulesProperty(t *testing.T, fp, splice bool) {
 	dup := os.Getenv("ACCT_PROPTEST_DUP") != ""           // an inserted or summary item reuses a client message's text
 	mixedOn := os.Getenv("ACCT_PROPTEST_MIXED") != ""     // every third splice carries no lists
 	dupIns := os.Getenv("ACCT_PROPTEST_DUPINS") != ""     // two splices insert the same text
+	dupOut := os.Getenv("ACCT_PROPTEST_DUPOUT") != ""     // a splice's output equals an in-place change's output
 	regress, regressed := 0, propScript{}
 	shapes := map[string]int{}
 	var firstOfShape = map[string]propScript{}
 	known := map[string]int{}
 	for seed := first; seed < first+n; seed++ {
 		s := genScript(rand.New(rand.NewSource(int64(seed))), removals, hot)
-		s.FP, s.FPSplice, s.Dup, s.Mixed, s.DupIns = fp, splice, dup, mixedOn, dupIns
+		s.FP, s.FPSplice, s.Dup, s.Mixed, s.DupIns, s.DupOut = fp, splice, dup, mixedOn, dupIns, dupOut
 		f := s.play()
 		if f == nil {
 			continue

@@ -153,7 +153,9 @@ func (c *calcState) allSplicesHaveLists() bool {
 }
 
 // markDirty is the one rule for duplicate hashes. A splice is clean when no hash of its InsertedHashes is a hash of
-// a client message or of an item that another splice inserts too, and no hash of its RemovedHashes is in the client's messages more often than in its own removed
+// a client message, of an item that another splice inserts too, or of the output of an active, non-ended in-place
+// change on another item (accountant#248: that output sits in the forwarded body too, so it can name 2 items just
+// as a client message or another splice's insertion can), and no hash of its RemovedHashes is in the client's messages more often than in its own removed
 // run (a hash would name two items). A splice that is not clean, and every splice that reads its output, whose
 // output it reads, or that removes a hash that it removes too, is not clean either. The lists of such a splice are off for this calculation (item.listsOff): the
 // old rules decide it, and it is no reader, no consumer and no consumed splice for the list rules. A change whose
@@ -170,11 +172,25 @@ func (c *calcState) markDirty() {
 			insBy[h]++
 		}
 	}
+	// afterH is the AfterHash of every active, non-ended in-place change that is not a mark-only change, and
+	// whose output is really in the forwarded body (accountant#248): an inserted hash that equals it names
+	// 2 items, the same as a client message or another splice's insertion. A change the host stopped this
+	// request has no output there (the forwarded body shows its input again, or nothing of it), so its old
+	// AfterHash is no longer a live claim on that hash and must not dirty a splice that now owns it alone.
+	fwdH := messageItems(c.fwd)
+	afterH := map[uint64]bool{}
+	for _, it := range c.items {
+		op := it.op
+		if it.active && !it.ended && it.bad == "" && op.Kind == KindRewrite && !op.DryRun &&
+			op.MessageSplice == nil && op.AfterHash != 0 && op.AfterHash != op.BeforeHash && slices.Contains(fwdH, op.AfterHash) {
+			afterH[op.AfterHash] = true
+		}
+	}
 	dirty := map[int]bool{}
 	for _, j := range c.splicers {
 		op := c.items[j].op
 		for _, h := range op.insertedHashes() {
-			if count[h] > 0 || insBy[h] > 1 {
+			if count[h] > 0 || insBy[h] > 1 || afterH[h] {
 				dirty[j] = true
 			}
 		}

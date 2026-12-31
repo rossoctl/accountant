@@ -2610,8 +2610,9 @@ Where a question has test cases, a host that compares them with its own code mar
       splice with the hash in its `RemovedHashes`, or an in-place change with the hash as its `BeforeHash`) ends it
       too, because it would have removed the item first. For a pure removal with none of its hashes in the forwarded
       messages, **it applies**. A removal that removes only items of an ended splice ends too: it has nothing to remove.
-    - **Duplicate hashes: one rule.** A splice is *clean* when none of its `InsertedHashes` is a hash of a client message or of an item that another splice
-      inserts too,
+    - **Duplicate hashes: one rule.** A splice is *clean* when none of its `InsertedHashes` is a hash of a client message, of an item
+      that another splice inserts too, or of the output of an active, non-ended in-place change on another item that is really in
+      the forwarded body (accountant#248: a stopped in-place change's old output is not a live claim on that hash),
       and none of its `RemovedHashes` is in the client's messages more often than in its own removed run (the hash would name
       two items). A splice that is not clean, and every splice that reads its output, whose output it reads, or that removes
       a hash that it removes too, is not clean either. The library decides this once on each request. The lists of a splice that is not clean are off: the old rules
