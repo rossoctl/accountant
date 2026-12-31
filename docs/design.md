@@ -2197,9 +2197,10 @@ context-guru#1616's audit) stay documented-only for now: both depend on the host
    on a later request proves that the client body still starts with the same messages.
 3. A request keeps the stored cut while the client body still holds it. If the hash differs, or the position is gone (the client
    compacted for real, or edited the old messages), the cut is dropped, and the client body is the baseline again. A request
-   with no point drops the cut too. A request that is not measured — no usage, an invalid one, or a body with no messages —
-   keeps the whole stored cut and makes no new one, `Fired` included: it never ran the fire test, so it is not a measurement
-   that the baseline held below the point (step 6, accountant#250 round 2).
+   with no point drops the cut too. A body with no messages can never hold a stored cut (its hash position is always gone), so
+   such a request drops the cut the same way. A request that is not measured but still holds the stored cut — no usage, or an
+   invalid one — keeps the whole cut and makes no new one, `Fired` included: it never ran the fire test, so it is not a
+   measurement that the baseline held below the point (step 6, accountant#250 round 2).
 4. A `rewrite` span in the **messages** section that starts at or before the cut books no saved tokens and no interaction. It
    keeps its added tokens (a cost). A span of `tools` or `system` is never cut: the client keeps those. A span that starts
    before the cut and reaches past it books nothing, as a whole (the doubtful part goes down).
