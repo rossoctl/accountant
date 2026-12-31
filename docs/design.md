@@ -1064,6 +1064,11 @@ change ended, Q12) does not set it: the client body would have read that prefix,
 A model change changes these rules in rows 1, 3 and 4 (see the next paragraph).
 A host that sums cache effects into a net skips each break with `InBaseline`.
 
+A row 1 break also sets `InBaseline` when its rewrite span starts at or before the baseline cut
+([R58](spec.md#r58), [§6.9](#69-the-compaction-point-of-the-baseline)): the baseline's own compaction
+would have rewritten that span too, cold. The cut gives one such break, not one for each rewrite in
+it; §6.9 "The rule" step 6 has the detail.
+
 **A model change** (accountant#69). The request names a different model from the thread's previous one.
 The provider keeps a cache for each model, so the whole prefix misses. Rows 1, 3 and 4 then decide who
 pays from the `setting` operations with a `model` key, not counting a `DryRun`. The first case that
@@ -2194,6 +2199,11 @@ context-guru#1616's audit) stay documented-only for now: both depend on the host
 5. The saved tokens that step 4 left out are taken out of the bill difference in check 6. The baseline lacks them too,
    so the check still holds. `Result.BaselineCompaction` shows the point, whether this request is the one where the baseline
    compacted (`Fired`), the cut (`At`) and the tokens left out (`NotBooked`).
+6. A break ([§5.2](#52-classifying-a-break) row 1) whose rewrite span starts at or before the cut is also a break the
+   baseline's own compaction would have caused: its summary writes that span cold too. The library charges that break
+   `InBaseline`, once for each cut (accountant#250). A second break whose span also starts in the same cut still counts
+   (`InBaseline` false): the cut gives one free break, not one for each rewrite in it. A new cut starts with its own break
+   unused again, so the request after it gets a free break too.
 
 **The size of the baseline after its compaction.** The library takes the baseline summary as the same size as the forwarded
 body over the removed span. So the baseline after the cut is the client body less the tokens of the spans in the cut. The
@@ -2207,12 +2217,20 @@ summary can book again in the fork until the fork's baseline reaches the point. 
 the cut: it credits what the ping read, and the ping read it whatever the baseline holds.
 
 **What the library does not count.** The call that the baseline's client would make to write its summary, and the cold write of
-that summary on the next request, are not counted. The library never sees that call, and a host that could price it has no
-way to tell the library. A baseline that pays them costs more, so a saving against it is larger. Leaving them out can only lower a saving.
+that summary beyond the one break step 6 charges, are not counted. The library never sees that call, and a host that could
+price it has no way to tell the library. A baseline that pays them costs more, so a saving against it is larger. Leaving them
+out can only lower a saving.
 
 **What can only lower a saving.** The cut covers the whole client body of the request on which the baseline reaches the point,
 so a change reported on that very request books nothing. A span that reaches past the cut books nothing. The baseline's
 cold tier is not modeled: the tokens after the cut keep the tier that the client body gives them.
+
+**A known limit.** While no rewrite span has ever been in the cut, step 1's drop is 0, so the cut simply extends to the
+client body's own last position on every request that stays above the point: it never stops to let a later break find it
+"used". A summary small enough to leave the baseline above the point then meets a fresh cut each time, so each of its
+later breaks can be `InBaseline` again, not just the first. The rule still never raises a saving — a break charged twice
+this way is still charged as a cost, never credited back — but it can book more baseline breaks than a single real
+compaction would have.
 
 **Example** (accountant#151). Window 1,000,000. A summary at a client body of 900,000 removes 819,800 tokens. That request
 books 819,800 at the cold write tier: the baseline is below the window. The next request, at 950,000, books 819,800 at the read

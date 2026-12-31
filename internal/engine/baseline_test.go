@@ -64,6 +64,32 @@ func (g *growth) run(ops ...Operation) Result {
 	return q.run(g.ts)
 }
 
+// runBroken runs a request like run, but bills Usage as if everything below the system section broke:
+// CacheRead the system size, CacheWrite the rest. run bills CacheRead as the whole previous forwarded
+// total, which fails check 9/10 (bad_usage) once a rewrite drops the forwarded body below that total, as
+// a big summary does (accountant#250).
+func (g *growth) runBroken(ops ...Operation) Result {
+	for _, op := range ops {
+		if op.At == msg(0) {
+			g.fwdSize[0] = op.SizeAfter.Bytes
+		}
+	}
+	fwd, total := g.fwd()
+	last := len(g.msgs) - 1
+	q := req{at: t0.Add(time.Duration(g.n) * time.Minute), client: g.client(), clientBPs: bps5(sys(0), msg(last)), facts: exact5m,
+		ops: ops, fwd: fwd, window: g.window, point: g.point, usage: Usage{CacheRead: g.sys, CacheWrite: total - g.sys}}
+	g.n++
+	g.prev = total
+	return q.run(g.ts)
+}
+
+// nextBroken is runBroken's next: it adds a message first.
+func (g *growth) nextBroken(add, fwdAdd int, ops ...Operation) Result {
+	g.msgs = append(g.msgs, add)
+	g.fwdSize = append(g.fwdSize, fwdAdd)
+	return g.runBroken(ops...)
+}
+
 func summary(after int) Operation {
 	return rewrite("sum", "summary", "summary:1", msg(0), 800, after)
 }
@@ -556,5 +582,195 @@ func TestAGrownSpanInTheCutGrowsTheBaseline(t *testing.T) {
 	res := g.next(600, 600, rewrite("restore", "restore", "restore:1", msg(1), 50, 250))
 	if rec := res.BaselineCompaction; rec == nil || !rec.Fired {
 		t.Fatalf("record %+v, want the baseline at 1020 to fire", rec)
+	}
+}
+
+// bigSummary rewrites msg(0) from 16000 to 400 bytes: a real operator compaction big enough to break the
+// cache below it (row 1, §5.2), and big enough that the baseline (window 20000) reaches the point when it
+// runs, or has already reached it (accountant#250).
+func bigSummary(id string) Operation {
+	return rewrite(id, "summary", id+":1", msg(0), 16000, 400)
+}
+
+// R58: a break whose rewrite span starts in the baseline cut is also a break the baseline's own
+// compaction would have caused, so it is charged InBaseline, once for each cut (accountant#250).
+
+// The cut fires on the same request that reports the break: the request that reaches the point already
+// books nothing for any op on it (the pre-existing rule), and now the break it reports is InBaseline too.
+func TestACutFiredOnTheSameRequestMarksItsBreakInBaseline(t *testing.T) {
+	g := newGrowth(20000, 0)
+	g.msgs, g.fwdSize = []int{16000, 3000}, []int{16000, 3000}
+	noChecks(t, g.run())
+	res := g.nextBroken(1000, 1000, bigSummary("sum"))
+	noChecks(t, res)
+	if rec := res.BaselineCompaction; rec == nil || !rec.Fired {
+		t.Fatalf("setup: record %+v, want fired", rec)
+	}
+	if got := savedTokens(res); got != 0 {
+		t.Fatalf("saved %d, want 0: the request that fires the cut books nothing (pre-existing rule)", got)
+	}
+	if e := effect(t, res, EffectBreak); !e.InBaseline {
+		t.Fatalf("break %+v, want InBaseline: its rewrite span starts in the cut it fires", e)
+	}
+	if s := stateOf(g.ts, "main"); s.baselineCut == nil || !s.baselineCut.BreakUsed {
+		t.Fatalf("state %+v, want the cut's break marked used", s.baselineCut)
+	}
+}
+
+// The cut was stored two requests earlier, moving with the body each time because no rewrite span was
+// ever in it to drop (the design's known limit: a known-limit test covers it). The summary that finally
+// breaks the cache has a span that starts in that cut: its break is InBaseline too, and this time the drop
+// it brings stops the cut from moving again.
+func TestASummaryInsideAnOlderCutMarksItsBreakInBaseline(t *testing.T) {
+	g := newGrowth(20000, 0)
+	g.msgs, g.fwdSize = []int{16000, 4000}, []int{16000, 4000}
+	r0 := g.run()
+	noChecks(t, r0)
+	if rec := r0.BaselineCompaction; rec == nil || !rec.Fired {
+		t.Fatalf("setup: record %+v, want fired at request 0", rec)
+	}
+	// No span has ever been in the cut, so it has nothing to drop: the cut simply extends to the new
+	// last message at r1 too, with no break (no op is reported on it).
+	r1 := g.next(500, 500)
+	noChecks(t, r1)
+	if rec := r1.BaselineCompaction; rec == nil || !rec.Fired {
+		t.Fatalf("setup: record %+v, want fired again (no drop)", rec)
+	}
+	res := g.nextBroken(500, 500, bigSummary("sum"))
+	noChecks(t, res)
+	if rec := res.BaselineCompaction; rec == nil || rec.Fired {
+		t.Fatalf("record %+v, want the stored cut, not fired again", rec)
+	}
+	if e := effect(t, res, EffectBreak); !e.InBaseline {
+		t.Fatalf("break %+v, want InBaseline: the summary's span starts in the cut stored two requests ago", e)
+	}
+}
+
+// A second break in the same cut still counts: the cut gives one InBaseline break, not one for each
+// rewrite that starts in it.
+func TestASecondBreakInTheSameCutCounts(t *testing.T) {
+	g := newGrowth(20000, 0)
+	g.msgs, g.fwdSize = []int{16000, 4000}, []int{16000, 4000}
+	noChecks(t, g.run())
+	noChecks(t, g.next(500, 500))
+	res1 := g.nextBroken(500, 500, bigSummary("sum"))
+	noChecks(t, res1)
+	if e := effect(t, res1, EffectBreak); !e.InBaseline {
+		t.Fatalf("setup: break %+v, want InBaseline", e)
+	}
+	if s := stateOf(g.ts, "main"); s.baselineCut == nil || !s.baselineCut.BreakUsed {
+		t.Fatalf("setup: state %+v, want the cut's break marked used", s.baselineCut)
+	}
+	// msg(1) also starts in the same cut, and another rewrite now breaks the cache there too.
+	g.fwdSize[1] = 200
+	res2 := g.nextBroken(500, 500, rewrite("sum2", "summary", "sum2:1", msg(1), 4000, 200))
+	noChecks(t, res2)
+	if rec := res2.BaselineCompaction; rec == nil || rec.Fired {
+		t.Fatalf("record %+v, want the stored cut, not fired again", rec)
+	}
+	if e := effect(t, res2, EffectBreak); e.InBaseline {
+		t.Fatalf("break %+v, want InBaseline false: the cut already used its one free break", e)
+	}
+	if s := stateOf(g.ts, "main"); s.baselineCut == nil || !s.baselineCut.BreakUsed {
+		t.Fatalf("state %+v, want the cut still marked used", s.baselineCut)
+	}
+}
+
+// Once the baseline grows past the point again, it makes a new cut, and that cut's first break is
+// InBaseline again.
+func TestANewCutGetsItsOwnFreeBreak(t *testing.T) {
+	g := newGrowth(20000, 0)
+	g.msgs, g.fwdSize = []int{16000, 4000}, []int{16000, 4000}
+	noChecks(t, g.run())
+	noChecks(t, g.next(500, 500))
+	res1 := g.nextBroken(500, 500, bigSummary("sum"))
+	noChecks(t, res1)
+	cut1 := stateOf(g.ts, "main").baselineCut
+	if cut1 == nil || !cut1.BreakUsed {
+		t.Fatalf("setup: state %+v, want the first cut's break marked used", cut1)
+	}
+	// The baseline (the client body less what the cut already dropped) is at 5500. It needs 14,500 more
+	// tokens to reach the point again; 15,000 more on one message is enough.
+	noChecks(t, g.next(15000, 15000))
+	cut2 := stateOf(g.ts, "main").baselineCut
+	if cut2 == nil || cut2.At == cut1.At || cut2.BreakUsed {
+		t.Fatalf("state %+v, want a new, unused cut past cut1 %+v", cut2, cut1)
+	}
+	// A rewrite on msg(1), which starts in the new cut, now breaks the cache. Its break is InBaseline
+	// again: the new cut has not used its own break yet.
+	g.fwdSize[1] = 200
+	res2 := g.nextBroken(500, 500, rewrite("sum2", "summary", "sum2:1", msg(1), 4000, 200))
+	noChecks(t, res2)
+	if e := effect(t, res2, EffectBreak); !e.InBaseline {
+		t.Fatalf("break %+v, want InBaseline: the new cut's break is unused", e)
+	}
+}
+
+// With no compaction point there is no baseline cut at all: a big summary still books its full saving,
+// and its break still counts, as before R58 ever applied.
+func TestWithNoPointABigSummaryBreakStillCounts(t *testing.T) {
+	g := newGrowth(0, 0)
+	g.msgs, g.fwdSize = []int{16000, 4000}, []int{16000, 4000}
+	noChecks(t, g.run())
+	res := g.nextBroken(500, 500, bigSummary("sum"))
+	noChecks(t, res)
+	if res.BaselineCompaction != nil {
+		t.Fatalf("record %+v, want none: no point", res.BaselineCompaction)
+	}
+	if got := savedTokens(res); got != 15600 {
+		t.Fatalf("saved %d, want 15600: 16000 - 400, with no baseline to book it against", got)
+	}
+	if e := effect(t, res, EffectBreak); e.InBaseline {
+		t.Fatalf("break %+v, want InBaseline false: there is no cut", e)
+	}
+}
+
+// BreakUsed survives a Snapshot and a Restore: the free break a cut already gave does not come back
+// after a restart.
+func TestBreakUsedSurvivesARestart(t *testing.T) {
+	g := newGrowth(20000, 0)
+	g.msgs, g.fwdSize = []int{16000, 4000}, []int{16000, 4000}
+	noChecks(t, g.run())
+	noChecks(t, g.next(500, 500))
+	res1 := g.nextBroken(500, 500, bigSummary("sum"))
+	noChecks(t, res1)
+	if e := effect(t, res1, EffectBreak); !e.InBaseline {
+		t.Fatalf("setup: break %+v, want InBaseline", e)
+	}
+	data, err := g.ts.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.ts = NewTrackers()
+	if err := g.ts.Restore(data); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(g.ts, "main"); s.baselineCut == nil || !s.baselineCut.BreakUsed {
+		t.Fatalf("state %+v after a restore, want the cut's break still marked used", s.baselineCut)
+	}
+	g.fwdSize[1] = 200
+	res2 := g.nextBroken(500, 500, rewrite("sum2", "summary", "sum2:1", msg(1), 4000, 200))
+	noChecks(t, res2)
+	if e := effect(t, res2, EffectBreak); e.InBaseline {
+		t.Fatalf("break %+v after a restore, want InBaseline false: the cut's break was already used", e)
+	}
+}
+
+// A real client compaction (row 2, §5.2) is unaffected by R58's cut break: it was already InBaseline,
+// for its own reason (a client edit the baseline would have had too), with no cut involved at all.
+func TestARealClientCompactionBreakIsStillInBaseline(t *testing.T) {
+	g := newGrowth(1000, 0)
+	g.msgs, g.fwdSize = []int{800, 50}, []int{800, 50}
+	g.run(summary(20))
+	g.next(50, 50) // compacts here, at messages[2]
+	// the real client compacted: a new, shorter body. The cut is dropped (TestAClientCompactionDropsTheCut).
+	client := mk(nil, []blk{b("sys", 100)}, []blk{b("n0", 200), b("n1", 50), b("n2", 50), b("n3", 50)})
+	fwd := mk(nil, []blk{b("sys", 100)}, []blk{b("n0", 20), b("n1", 50), b("n2", 50), b("n3", 50)})
+	op := rewrite("sum2", "summary", "summary:2", msg(0), 200, 20)
+	res := req{at: t0.Add(10 * time.Minute), client: client, clientBPs: bps5(sys(0), msg(3)), facts: exact5m, ops: []Operation{op},
+		fwd: fwd, window: 1000, usage: Usage{CacheWrite: 270}}.run(g.ts)
+	noChecks(t, res)
+	if e := effect(t, res, EffectBreak); !e.InBaseline {
+		t.Fatalf("break %+v, want InBaseline: row 2, a real client compaction", e)
 	}
 }

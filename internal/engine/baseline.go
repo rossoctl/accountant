@@ -14,19 +14,28 @@ package engine
 // removed span, so the baseline tokens are the client tokens less what those spans removed. The baseline
 // then grows by the same messages as the client body, and it compacts again when it reaches the point again.
 //
-// Every choice lowers a saving, never raises one (R45):
+// Every choice lowers a saving, never raises one (R54):
 //   - A span that starts at or before the cut books nothing, also when it reaches past the cut.
 //   - The cut covers the whole client body of the request on which the baseline reaches the point.
-//   - The cost of the baseline's own compaction call and the cold write of its summary are not counted.
-//     The library never sees that call, so no price exists for it. A baseline that pays them is more
-//     expensive, so a saving against it is larger.
+//   - A break (row 1, §5.2) whose rewrite span starts in the cut is also a break the baseline's own
+//     compaction would have caused, so it is charged InBaseline once for each cut. A later break in the
+//     same cut still counts; a new cut starts with its break unused again.
+//   - The cost of the baseline's own compaction call, and the cold write of its summary beyond the one
+//     break charged above, are not counted. The library never sees that call, so no price exists for it.
+//     A baseline that pays them is more expensive, so a saving against it is larger.
 
 // baselineCut is the stored fact. It is the last client position that the baseline summarized, as a flat
 // index, and the hash at that position. A hash covers its whole prefix (PosHash.Hash), so an equal hash
 // proves that the client body still starts with the messages that the baseline summarized.
+//
+// BreakUsed says whether this cut already gave one break InBaseline (R58): the baseline's own compaction
+// would also have written its summary cold, so the first break whose rewrite span starts in the cut is
+// charged to the baseline, once. A snapshot made before BreakUsed existed restores it false, so the first
+// break after an upgrade is still free; that can only lower a saving (R54).
 type baselineCut struct {
-	At   int
-	Hash uint64
+	At        int
+	Hash      uint64
+	BreakUsed bool
 }
 
 // compactionPoint is the token count at which the client compacts: what the host gives (CompactionPoint
@@ -57,6 +66,32 @@ func (c *calcState) inCut(k int, sp span) bool {
 	}
 	f := mustFlat(c.client, c.clientSide(k, sp.from))
 	return f >= c.client.Start[2] && f <= c.cutAt
+}
+
+// itemInCut says whether item k is a rewrite, not bad, not a dry run, with a span that starts in the cut
+// (inCut). It is used to find the rewrite that a break at row 1 (§5.2) is charged to, when that rewrite is
+// also the one the baseline's own compaction would have made (R58).
+func (c *calcState) itemInCut(k int) bool {
+	if k < 0 {
+		return false
+	}
+	it := c.items[k]
+	if it.bad != "" || it.op.Kind != KindRewrite || it.op.DryRun {
+		return false
+	}
+	for _, sp := range it.spans {
+		if c.inCut(k, sp) {
+			return true
+		}
+	}
+	return false
+}
+
+// cutBreakUsed says whether the cut this request holds (c.cutAt) already charged a break InBaseline (R58):
+// the stored cut is the same one, and it was already used. A newly fired cut (this request reached the
+// point) is never used yet, because no earlier request could have charged a break against it.
+func (c *calcState) cutBreakUsed() bool {
+	return c.s.baselineCut != nil && c.s.baselineCut.At == c.cutAt && c.s.baselineCut.BreakUsed
 }
 
 // cutDrop is the net tokens, by the ratio, that the spans at or before the cut took out of the client body. A

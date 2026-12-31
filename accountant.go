@@ -225,7 +225,8 @@ const (
 // whose rates are keyed by endpoint; it reaches the pricer as [RequestContext].Endpoint.
 func Figure(in FigureInput, p SizedPricer) USDFigure { return engine.Figure(in, p) }
 
-// RulesVersion is the version of the accountant rules (R46). Result.Version and RemovalFigure.Version carry it. It is 3 (2: the cache split effect was removed; 3: Option B, accountant#200):
+// RulesVersion is the version of the accountant rules (R46). Result.Version and RemovalFigure.Version carry it. It is 4
+// (2: the cache split effect was removed; 3: Option B, accountant#200; 4: R58's cut break, accountant#250):
 // 2 removed the cache split effect: a request with a cache-split item prices differently (see design §6.6).
 // The Ratio API did not change it: the Ratio path is opt-in, and a nil Ratio changes no figure.
 const RulesVersion = engine.RulesVersion

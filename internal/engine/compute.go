@@ -333,10 +333,10 @@ func (r *Request) calc(s ThreadState, usage Usage) (Result, ThreadState) {
 
 	res.Compaction = c.compaction()
 	c.phaseAndBoundary(&res)
+	c.baselineCompaction() // before cacheEffects: row 1 needs the cut to know whether a break is in it (R58)
 	if !c.skipsPricing() {
 		c.cacheEffects(&res)
 	}
-	c.baselineCompaction()
 	c.price(&res)
 	c.recordCut(&res)
 	if !c.skipsPricing() {
@@ -663,6 +663,7 @@ type calcState struct {
 	cutFired   bool // the baseline reached the point on this request
 	cutGap     int  // the ratio's figure for the spans left out because they are in the summarized part (check 6)
 	cutSkipped int  // the saved tokens that those spans would have booked
+	cutBreak   bool // this request charged its cut's one break InBaseline (R58); nextState persists it as BreakUsed
 
 	client, fwd       Body
 	clientBPs, fwdBPs []bp
@@ -1848,14 +1849,22 @@ func (c *calcState) cacheEffects(res *Result) {
 	switch {
 	case c.fwdFD <= c.prevExt && fwdFDCli < c.clientFD: // row 1
 		if !c.modelChangeBreak(res) {
+			k := c.breakItemAt(c.fwdFD)
 			id := ""
-			if k := c.breakItemAt(c.fwdFD); k >= 0 && !(c.items[k].active && c.endedAddedAt(c.fwdFD)) {
+			if k >= 0 && !(c.items[k].active && c.endedAddedAt(c.fwdFD)) {
 				// An active change on the item that moved into the slot of added content that ended forwards
 				// the same bytes as before: the ended change left the break, and it has no ChangeID (design
 				// Q12, accountant#96). A change reported now changed the position too.
 				id = c.items[k].op.ChangeID
 			}
 			c.addBreak(res, c.readEnd, id)
+			if c.itemInCut(k) && !c.cutBreakUsed() {
+				// The rewrite that pays for this break starts in the cut: the baseline's own compaction
+				// would also have rewritten those messages and written them cold, so it has this break
+				// too (R58). Charge it once for each cut (pass or scratch, idempotently).
+				c.inBaseline(res)
+				c.cutBreak = true
+			}
 		}
 		return
 	case c.clientFD <= c.prevExtCli && fwdFDCli >= c.clientFD: // row 2
@@ -2957,7 +2966,7 @@ func (c *calcState) nextState() ThreadState {
 	}
 	next.PrevPrint = fp
 	if c.cutAt >= 0 {
-		next.baselineCut = &baselineCut{At: c.cutAt, Hash: c.client.Pos[c.cutAt].Hash}
+		next.baselineCut = &baselineCut{At: c.cutAt, Hash: c.client.Pos[c.cutAt].Hash, BreakUsed: c.cutBreak || c.cutBreakUsed()}
 	}
 	if p := c.s.PrevPrint; p != nil && !c.seeded && fp.At.Before(p.At) {
 		// An out-of-order request must not replace a newer fingerprint: the next request would be

@@ -35,10 +35,13 @@ type wireThread struct {
 	BaselineCut *wireCut `json:"baselineCut,omitempty"`
 }
 
-// wireCut is a baselineCut with its 64-bit hash as a decimal string.
+// wireCut is a baselineCut with its 64-bit hash as a decimal string. BreakUsed is absent in a snapshot
+// made before it existed; restore then gives false, so the cut's first break after an upgrade is still
+// free (R54).
 type wireCut struct {
-	At   int    `json:"at"`
-	Hash string `json:"hash"`
+	At        int    `json:"at"`
+	Hash      string `json:"hash"`
+	BreakUsed bool   `json:"breakUsed,omitempty"`
 }
 
 // wireBody is a Body whose 64-bit hashes are decimal strings, so a JavaScript reader does not round
@@ -138,7 +141,7 @@ func (ts *Trackers) SnapshotSince(cutoff time.Time) ([]byte, error) {
 		wt := wireThread{Key: k, Created: t.created, Active: s.Active, Cache: s.Cache, Version: s.Version,
 			Requests: s.Requests, FirstApplied: s.FirstApplied}
 		if bc := s.baselineCut; bc != nil {
-			wt.BaselineCut = &wireCut{At: bc.At, Hash: strconv.FormatUint(bc.Hash, 10)}
+			wt.BaselineCut = &wireCut{At: bc.At, Hash: strconv.FormatUint(bc.Hash, 10), BreakUsed: bc.BreakUsed}
 		}
 		if p := s.PrevPrint; p != nil {
 			wt.PrevPrint = &wirePrint{Thread: p.Thread, Model: p.Model, ModelKey: p.ModelKey, At: p.At, Client: toWireBody(p.Client),
@@ -193,7 +196,7 @@ func (ts *Trackers) Restore(data []byte) error {
 			if err != nil || bc.At < 0 {
 				return fmt.Errorf("accountant: restore: thread %q: bad baseline cut", wt.Key)
 			}
-			st.baselineCut = &baselineCut{At: bc.At, Hash: h}
+			st.baselineCut = &baselineCut{At: bc.At, Hash: h, BreakUsed: bc.BreakUsed}
 		}
 		if p := wt.PrevPrint; p != nil {
 			c, err := fromWireBody(p.Client)

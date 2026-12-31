@@ -391,9 +391,12 @@ numbers are not used: those requirements were dropped.
   client compacts: the baseline keeps the messages that come after. A span that a rewrite removed from the old messages is not in
   that baseline, so it books no saving, from that request on. The baseline compacts again when it reaches the point again.
   The baseline summary is taken as the same size as the forwarded body over the removed span, so the baseline is the client
-  body less the tokens of those spans. The library does not count the baseline's own compaction call, or the cold write of
-  its summary: it never sees that call and has no price for it. Each of these choices can only lower a saving (R45). See
-  [design §6.9](design.md#69-the-compaction-point-of-the-baseline).
+  body less the tokens of those spans. A break (§5.2 row 1) whose rewrite span starts in the cut is also a break the
+  baseline's own compaction would have caused: it writes that span cold, as the real client's compaction would. The library
+  charges it `InBaseline`, once for each cut; a later break in the same cut still counts, and a new cut starts with its break
+  unused again. The library does not count the baseline's own compaction call, or the cold write of its summary beyond that
+  one break: it never sees that call and has no price for it. Each of these choices can only lower a saving (a doubtful
+  figure may only lower one, R54). See [design §6.9](design.md#69-the-compaction-point-of-the-baseline).
 - <a id="r54"></a>**R54.** A rescue credits only what the ping kept alive. Another thread of the same session can keep
   a shared prefix warm: subagents start with the same `system` and `tools`, and each request of one
   refreshes that entry for the others. The host reports the longest prefix of the request that another thread
