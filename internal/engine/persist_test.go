@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"sync"
@@ -60,6 +61,27 @@ func TestRestoreRefusesBadInputAndChangesNothing(t *testing.T) {
 	}
 	if string(mustSnap(t, ts)) != string(before) {
 		t.Fatal("a failed Restore changed the state")
+	}
+}
+
+// A snapshot made before BreakUsed and Fired existed (RulesVersion 3, accountant#250) has a cut with
+// neither field. Restore must take both as true: before this PR an in-cut break was counted, so the
+// cut's one real break may already have happened, and denying the free break (and treating the chain as
+// continuous) can only lower a saving (R45), never raise one.
+func TestARestoredV3CutDeniesTheFreeBreak(t *testing.T) {
+	keyJSON, err := json.Marshal(ThreadKey("s1", Thread{ID: "main"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := fmt.Sprintf(`{"version":1,"threads":[{"key":%s,"created":"2024-01-01T00:00:00Z","cache":{},`+
+		`"baselineCut":{"at":5,"hash":"123"}}]}`, keyJSON)
+	ts := NewTrackers()
+	if err := ts.Restore([]byte(in)); err != nil {
+		t.Fatal(err)
+	}
+	bc := stateOf(ts, "main").baselineCut
+	if bc == nil || bc.At != 5 || bc.Hash != 123 || !bc.BreakUsed || !bc.Fired {
+		t.Fatalf("state %+v, want At 5, Hash 123, BreakUsed and Fired both true", bc)
 	}
 }
 

@@ -14,12 +14,15 @@ package engine
 // removed span, so the baseline tokens are the client tokens less what those spans removed. The baseline
 // then grows by the same messages as the client body, and it compacts again when it reaches the point again.
 //
-// Every choice lowers a saving, never raises one (R54):
+// Every choice lowers a saving, never raises one (R45), with one bound exception noted at BreakUsed and
+// in design §6.9's "known limit":
 //   - A span that starts at or before the cut books nothing, also when it reaches past the cut.
 //   - The cut covers the whole client body of the request on which the baseline reaches the point.
 //   - A break (row 1, §5.2) whose rewrite span starts in the cut is also a break the baseline's own
 //     compaction would have caused, so it is charged InBaseline once for each cut. A later break in the
-//     same cut still counts; a new cut starts with its break unused again.
+//     same cut still counts. A cut that fires again right after another still counts as the same cut
+//     (BreakUsed carries forward) unless the baseline held below the point in between: only then is the
+//     new cut a real new compaction, and only then does it start with its break unused again.
 //   - The cost of the baseline's own compaction call, and the cold write of its summary beyond the one
 //     break charged above, are not counted. The library never sees that call, so no price exists for it.
 //     A baseline that pays them is more expensive, so a saving against it is larger.
@@ -30,12 +33,17 @@ package engine
 //
 // BreakUsed says whether this cut already gave one break InBaseline (R58): the baseline's own compaction
 // would also have written its summary cold, so the first break whose rewrite span starts in the cut is
-// charged to the baseline, once. A snapshot made before BreakUsed existed restores it false, so the first
-// break after an upgrade is still free; that can only lower a saving (R54).
+// charged to the baseline, once. Fired says whether the request that last stored this cut also found the
+// baseline at or above the point (baselineCompaction fired on it), as opposed to one that only found the
+// stored cut still held. A snapshot made before these fields existed (accountant#250, v3) restores both
+// true: before this PR, an in-cut row 1 break was counted, so the cut's one real break may already have
+// happened, and treating a continuous firing chain as unbroken denies a cut that fires next its free
+// break. Either way, absence denies the free break, which can only lower a saving (R45).
 type baselineCut struct {
 	At        int
 	Hash      uint64
 	BreakUsed bool
+	Fired     bool
 }
 
 // compactionPoint is the token count at which the client compacts: what the host gives (CompactionPoint
@@ -68,10 +76,30 @@ func (c *calcState) inCut(k int, sp span) bool {
 	return f >= c.client.Start[2] && f <= c.cutAt
 }
 
-// itemInCut says whether item k is a rewrite, not bad, not a dry run, with a span that starts in the cut
-// (inCut). It is used to find the rewrite that a break at row 1 (§5.2) is charged to, when that rewrite is
-// also the one the baseline's own compaction would have made (R58).
-func (c *calcState) itemInCut(k int) bool {
+// spanOfItemAt is item k's span whose forwarded range covers the flat forwarded position at, the same
+// match that itemsAt uses to find k in the first place. The bool is false, with a zero span, when none
+// matches.
+func (c *calcState) spanOfItemAt(k, at int) (span, bool) {
+	for _, sp := range c.items[k].spans {
+		from, ok1 := c.fwdSide(k, sp.from)
+		to, ok2 := c.fwdSide(k, sp.to)
+		if !ok1 || !ok2 {
+			continue
+		}
+		if f, t := mustFlat(c.fwd, from), mustFlat(c.fwd, to); f <= at && at <= t {
+			return sp, true
+		}
+	}
+	return span{}, false
+}
+
+// itemInCut says whether item k is a rewrite, not bad, not a dry run, whose span at the forwarded
+// position at starts in the cut (inCut). It is used to find whether the rewrite that a break at row 1
+// (§5.2) is charged to, at the break's own position, is also the one the baseline's own compaction would
+// have made (R58). It tests the span at at, not any span of k: a change with other spans outside the cut
+// must not be marked InBaseline for a break that its in-cut span did not cause. k never names an ended
+// item: breakItemAt (and the itemsAt it uses) already excludes one.
+func (c *calcState) itemInCut(k, at int) bool {
 	if k < 0 {
 		return false
 	}
@@ -79,19 +107,30 @@ func (c *calcState) itemInCut(k int) bool {
 	if it.bad != "" || it.op.Kind != KindRewrite || it.op.DryRun {
 		return false
 	}
-	for _, sp := range it.spans {
-		if c.inCut(k, sp) {
-			return true
-		}
-	}
-	return false
+	sp, ok := c.spanOfItemAt(k, at)
+	return ok && c.inCut(k, sp)
 }
 
-// cutBreakUsed says whether the cut this request holds (c.cutAt) already charged a break InBaseline (R58):
-// the stored cut is the same one, and it was already used. A newly fired cut (this request reached the
-// point) is never used yet, because no earlier request could have charged a break against it.
-func (c *calcState) cutBreakUsed() bool {
-	return c.s.baselineCut != nil && c.s.baselineCut.At == c.cutAt && c.s.baselineCut.BreakUsed
+// cutAlreadyUsed says whether the cut this request holds already charged a break InBaseline (R58). The
+// stored cut must still hold (b.holds): a client edit that drops the stored prefix, even one that leaves
+// the new last position at the same flat index, starts a fresh cut, unused (accountant#264 review).
+//
+// When this request's cut only holds the stored one, unchanged, the answer is the stored BreakUsed as
+// is. When this request's cut just fired - extending the stored one, or re-stating it at the same index
+// because the point is still reached - the new cut carries the stored BreakUsed forward only when the
+// stored cut was itself part of the same continuous firing chain (its own Fired): the baseline never held
+// below the point since. A cut that fires right after a request that held without firing - the baseline
+// really dropped below the point and crossed it again - is a new compaction, and starts unused, whatever
+// the old cut's BreakUsed was.
+func (c *calcState) cutAlreadyUsed() bool {
+	bc := c.s.baselineCut
+	if bc == nil || !bc.holds(c.client) {
+		return false
+	}
+	if c.cutFired {
+		return bc.Fired && bc.BreakUsed
+	}
+	return bc.BreakUsed
 }
 
 // cutDrop is the net tokens, by the ratio, that the spans at or before the cut took out of the client body. A

@@ -618,9 +618,9 @@ func TestACutFiredOnTheSameRequestMarksItsBreakInBaseline(t *testing.T) {
 }
 
 // The cut was stored two requests earlier, moving with the body each time because no rewrite span was
-// ever in it to drop (the design's known limit: a known-limit test covers it). The summary that finally
-// breaks the cache has a span that starts in that cut: its break is InBaseline too, and this time the drop
-// it brings stops the cut from moving again.
+// ever in it to drop (the bounded known limit: TestASmallSummaryGetsOnlyOneFreeBreakAcrossContinuousRefires
+// covers the bound itself). The summary that finally breaks the cache has a span that starts in that cut:
+// its break is InBaseline too, and this time the drop it brings stops the cut from moving again.
 func TestASummaryInsideAnOlderCutMarksItsBreakInBaseline(t *testing.T) {
 	g := newGrowth(20000, 0)
 	g.msgs, g.fwdSize = []int{16000, 4000}, []int{16000, 4000}
@@ -673,6 +673,37 @@ func TestASecondBreakInTheSameCutCounts(t *testing.T) {
 	}
 	if s := stateOf(g.ts, "main"); s.baselineCut == nil || !s.baselineCut.BreakUsed {
 		t.Fatalf("state %+v, want the cut still marked used", s.baselineCut)
+	}
+}
+
+// The bounded known limit (design §6.9 "A known limit, bounded"): a small summary whose drop is not
+// enough to stop the baseline from staying above the point makes the cut fire again on every later
+// request, with no gap where it only held. That is a continuous firing chain, so it is still one
+// compaction episode: a second break in it counts, the same as when the cut merely holds (compare
+// TestASecondBreakInTheSameCutCounts).
+func TestASmallSummaryGetsOnlyOneFreeBreakAcrossContinuousRefires(t *testing.T) {
+	g := newGrowth(20000, 0)
+	g.msgs, g.fwdSize = []int{16000, 4000}, []int{16000, 4000}
+	noChecks(t, g.run()) // fires at request 0, no break possible (no PrevPrint)
+	res1 := g.nextBroken(500, 500, rewrite("s1", "summary", "s1:1", msg(0), 16000, 15800))
+	noChecks(t, res1)
+	if rec := res1.BaselineCompaction; rec == nil || !rec.Fired {
+		t.Fatalf("setup: record %+v, want fired again (the drop of 200 is not enough to stop it)", rec)
+	}
+	if e := effect(t, res1, EffectBreak); !e.InBaseline {
+		t.Fatalf("setup: break %+v, want InBaseline: the chain never held without firing", e)
+	}
+	if bc := stateOf(g.ts, "main").baselineCut; bc == nil || !bc.BreakUsed || !bc.Fired {
+		t.Fatalf("setup: state %+v, want BreakUsed and Fired both true", bc)
+	}
+	g.fwdSize[1] = 3800
+	res2 := g.nextBroken(500, 500, rewrite("s2", "summary", "s2:1", msg(1), 4000, 3800))
+	noChecks(t, res2)
+	if rec := res2.BaselineCompaction; rec == nil || !rec.Fired {
+		t.Fatalf("record %+v, want fired again too: still the same continuous chain", rec)
+	}
+	if e := effect(t, res2, EffectBreak); e.InBaseline {
+		t.Fatalf("break %+v, want InBaseline false: the chain already used its one free break", e)
 	}
 }
 
@@ -756,6 +787,34 @@ func TestBreakUsedSurvivesARestart(t *testing.T) {
 	}
 }
 
+// A client edit that keeps the same number of positions can make the new last position collide with the
+// stored cut's flat index, even though the client body no longer holds that cut (a different hash at that
+// index). The new cut must still start unused: holding by index alone is not enough (accountant#264 review).
+func TestAClientEditAtTheSameIndexGetsAFreshCut(t *testing.T) {
+	g := newGrowth(20000, 0)
+	g.msgs, g.fwdSize = []int{16000, 3000}, []int{16000, 3000}
+	noChecks(t, g.run())
+	setup := g.nextBroken(1000, 1000, bigSummary("sum"))
+	noChecks(t, setup)
+	if bc := stateOf(g.ts, "main").baselineCut; bc == nil || !bc.BreakUsed || !bc.Fired {
+		t.Fatalf("setup: state %+v, want BreakUsed and Fired both true", bc)
+	}
+	// msg(2)'s client content is edited in place (same byte count, a different id so a different hash):
+	// the stored cut's hash no longer holds, but the new last position is still the same flat index.
+	client := mk(nil, []blk{b("sys", 100)}, []blk{b("m0", 16000), b("m1", 3000), b("m2-edited", 1000)})
+	fwd := mk(nil, []blk{b("sys", 100)}, []blk{b("m0", 400), b("m1", 200), b("m2", 1000)})
+	op := rewrite("sum2", "summary", "sum2:1", msg(1), 3000, 200)
+	res := req{at: t0.Add(2 * time.Minute), client: client, clientBPs: bps5(sys(0), msg(2)), facts: exact5m,
+		ops: []Operation{op}, fwd: fwd, window: 20000, usage: Usage{CacheRead: 100, CacheWrite: 1600}}.run(g.ts)
+	noChecks(t, res)
+	if rec := res.BaselineCompaction; rec == nil || !rec.Fired {
+		t.Fatalf("record %+v, want a fresh cut to fire", rec)
+	}
+	if e := effect(t, res, EffectBreak); !e.InBaseline {
+		t.Fatalf("break %+v, want InBaseline: a fresh cut, even at the same flat index as the old one, starts unused", e)
+	}
+}
+
 // A real client compaction (row 2, §5.2) is unaffected by R58's cut break: it was already InBaseline,
 // for its own reason (a client edit the baseline would have had too), with no cut involved at all.
 func TestARealClientCompactionBreakIsStillInBaseline(t *testing.T) {
@@ -772,5 +831,60 @@ func TestARealClientCompactionBreakIsStillInBaseline(t *testing.T) {
 	noChecks(t, res)
 	if e := effect(t, res, EffectBreak); !e.InBaseline {
 		t.Fatalf("break %+v, want InBaseline: row 2, a real client compaction", e)
+	}
+}
+
+// itemInCut must test the span that covers the break's own position, not any span of the same change. A
+// change with a span in tools and a span in messages, whose break sits at the tools span (tools is never
+// cut), must not be marked InBaseline just because its other span, in messages, happens to start in the
+// cut (accountant#264 review).
+func TestItemInCutTestsTheSpanAtTheBreakNotAnySpan(t *testing.T) {
+	tools := []blk{b("t0", 2000)}
+	sysB := []blk{b("sys", 100)}
+	msgsB := []blk{b("m0", 16000), b("m1", 4000)}
+	client := mk(tools, sysB, msgsB)
+	ts := NewTrackers()
+	setup := req{at: t0, client: client, clientBPs: bps5(sys(0), msg(1)), facts: exact5m, fwd: client,
+		window: 20000, usage: Usage{CacheWrite: 22100}}.run(ts)
+	if rec := setup.BaselineCompaction; rec == nil || !rec.Fired {
+		t.Fatalf("setup: record %+v, want fired", rec)
+	}
+	// op1 shrinks t0 (tools) and also carries a no-op span on msg(0) (messages, same size before and
+	// after): msg(0) starts in the cut, but the break this request is at t0, in tools.
+	op := Operation{ID: "op1", Kind: KindRewrite, Operator: "multi", ChangeID: "multi:1", At: tool(0),
+		Spans: []Span{
+			{Section: SectionTools, From: 0, To: 0, SizeBefore: Size{Bytes: 2000}, SizeAfter: Size{Bytes: 100}},
+			{Section: SectionMessages, From: 0, To: 0, SizeBefore: Size{Bytes: 16000}, SizeAfter: Size{Bytes: 16000}},
+		},
+		SizeBefore: Size{Bytes: 18000}, SizeAfter: Size{Bytes: 16100}}
+	fwd := mk([]blk{b("t0", 100)}, sysB, msgsB)
+	res := req{at: t0.Add(time.Minute), client: client, clientBPs: bps5(sys(0), msg(1)), facts: exact5m,
+		ops: []Operation{op}, fwd: fwd, window: 20000, usage: Usage{CacheWrite: 20200}}.run(ts)
+	noChecks(t, res)
+	if e := effect(t, res, EffectBreak); e.InBaseline {
+		t.Fatalf("break %+v, want InBaseline false: the break is at the tools span, never cut", e)
+	}
+}
+
+// A negative case: a cut is stored, and a rewrite whose span starts after the cut breaks the cache. Its
+// break counts (InBaseline false): R58 only reaches a break whose span starts at or before the cut.
+func TestABreakAfterTheCutStillCounts(t *testing.T) {
+	g := newGrowth(20000, 0)
+	g.msgs, g.fwdSize = []int{16000, 4000}, []int{16000, 4000}
+	noChecks(t, g.run()) // fires: the cut covers msg(0) and msg(1)
+	// msg(2) is added here, with its own drop big enough to hold the cut where it is (not fire again),
+	// so msg(2) itself stays after the cut.
+	setup := g.nextBroken(500, 500, bigSummary("sum"))
+	noChecks(t, setup)
+	if rec := setup.BaselineCompaction; rec == nil || rec.Fired {
+		t.Fatalf("setup: record %+v, want the cut held, not fired: msg(2) must stay after it", rec)
+	}
+	noChecks(t, g.next(500, 500)) // msg(2) is now cached normally, like any other message after the cut
+	// A later rewrite shrinks msg(2), already cached: a real break, but msg(2) starts after the cut.
+	g.fwdSize[2] = 50
+	res := g.runBroken(rewrite("mask", "mask", "mask:1", msg(2), 500, 50))
+	noChecks(t, res)
+	if e := effect(t, res, EffectBreak); e.InBaseline {
+		t.Fatalf("break %+v, want InBaseline false: msg(2) starts after the cut", e)
 	}
 }

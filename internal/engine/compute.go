@@ -1858,7 +1858,7 @@ func (c *calcState) cacheEffects(res *Result) {
 				id = c.items[k].op.ChangeID
 			}
 			c.addBreak(res, c.readEnd, id)
-			if c.itemInCut(k) && !c.cutBreakUsed() {
+			if c.itemInCut(k, c.fwdFD) && !c.cutAlreadyUsed() {
 				// The rewrite that pays for this break starts in the cut: the baseline's own compaction
 				// would also have rewritten those messages and written them cold, so it has this break
 				// too (R58). Charge it once for each cut (pass or scratch, idempotently).
@@ -2966,7 +2966,8 @@ func (c *calcState) nextState() ThreadState {
 	}
 	next.PrevPrint = fp
 	if c.cutAt >= 0 {
-		next.baselineCut = &baselineCut{At: c.cutAt, Hash: c.client.Pos[c.cutAt].Hash, BreakUsed: c.cutBreak || c.cutBreakUsed()}
+		next.baselineCut = &baselineCut{At: c.cutAt, Hash: c.client.Pos[c.cutAt].Hash,
+			BreakUsed: c.cutBreak || c.cutAlreadyUsed(), Fired: c.cutFired}
 	}
 	if p := c.s.PrevPrint; p != nil && !c.seeded && fp.At.Before(p.At) {
 		// An out-of-order request must not replace a newer fingerprint: the next request would be

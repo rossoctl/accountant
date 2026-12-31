@@ -2047,7 +2047,12 @@ func RemovalSaving(in RemovalInput, p SizedPricer) RemovalFigure
   stay when the two sizes sit on different sides of a price line, as `Figure` does. With rates that rise with
   size, that term is positive, so the figure is a lower bound of the full counterfactual.
 - **Rules version (R46).** `RemovalFigure.Version` is `RulesVersion`, the same number as `Result.Version`. A host
-  that records the figure stores it as `OpsVersion`. A change to the tier rule or the size rule changes it. It is 3 since Option B (accountant#200): a carried change can end by item fingerprints, and a pure removal is stored at the start of its range. It was 2 since the cache split effect was removed: a request that carries a `cg:cachesplit:` item prices differently. The `Ratio` API did not change it: that path is opt-in and a nil `Ratio` changes no figure.
+  that records the figure stores it as `OpsVersion`. A change to the tier rule or the size rule changes it. It is 4
+  since R58's cut break (accountant#250): a break whose rewrite span starts in the baseline cut is charged
+  `InBaseline`, once for each cut, so a session that compacts past the R58 point books a different figure. It was 3
+  since Option B (accountant#200): a carried change can end by item fingerprints, and a pure removal is stored at the
+  start of its range. It was 2 since the cache split effect was removed: a request that carries a `cg:cachesplit:`
+  item prices differently. The `Ratio` API did not change it: that path is opt-in and a nil `Ratio` changes no figure.
 
 ### 6.7 When a host books no saving
 
@@ -2201,9 +2206,14 @@ context-guru#1616's audit) stay documented-only for now: both depend on the host
    compacted (`Fired`), the cut (`At`) and the tokens left out (`NotBooked`).
 6. A break ([§5.2](#52-classifying-a-break) row 1) whose rewrite span starts at or before the cut is also a break the
    baseline's own compaction would have caused: its summary writes that span cold too. The library charges that break
-   `InBaseline`, once for each cut (accountant#250). A second break whose span also starts in the same cut still counts
-   (`InBaseline` false): the cut gives one free break, not one for each rewrite in it. A new cut starts with its own break
-   unused again, so the request after it gets a free break too.
+   `InBaseline`, once for each cut (accountant#250), naming the rewrite's own span at the break's position, not any
+   span of the same change. A second break whose span also starts in the same cut still counts (`InBaseline` false):
+   the cut gives one free break, not one for each rewrite in it. The stored cut must also still hold (the client body
+   starts with the same messages, by hash): a real client edit always starts a new, unused cut, even when it leaves the
+   new cut's position at the same flat index as the old one. A cut that fires right after another cut that also fired
+   is the same compaction episode (the baseline never held below the point in between) and carries the stored break's
+   use forward; only a cut that fires after a request that held *without* firing — a real new compaction — starts with
+   its own break unused (see "a known limit, bounded" below).
 
 **The size of the baseline after its compaction.** The library takes the baseline summary as the same size as the forwarded
 body over the removed span. So the baseline after the cut is the client body less the tokens of the spans in the cut. The
@@ -2216,6 +2226,10 @@ compacts again when it reaches the point again.
 summary can book again in the fork until the fork's baseline reaches the point. The rescue effect keeps its full value after
 the cut: it credits what the ping read, and the ping read it whatever the baseline holds.
 
+**Out-of-order requests.** An out-of-order request restores the whole stored state, cut included (accountant#16), so it
+never charges the cut's one break on its own account; a later, in-order request that lands after it can still charge that
+break, which is rare and already how every other out-of-order figure in this section behaves.
+
 **What the library does not count.** The call that the baseline's client would make to write its summary, and the cold write of
 that summary beyond the one break step 6 charges, are not counted. The library never sees that call, and a host that could
 price it has no way to tell the library. A baseline that pays them costs more, so a saving against it is larger. Leaving them
@@ -2225,12 +2239,17 @@ out can only lower a saving.
 so a change reported on that very request books nothing. A span that reaches past the cut books nothing. The baseline's
 cold tier is not modeled: the tokens after the cut keep the tier that the client body gives them.
 
-**A known limit.** While no rewrite span has ever been in the cut, step 1's drop is 0, so the cut simply extends to the
-client body's own last position on every request that stays above the point: it never stops to let a later break find it
-"used". A summary small enough to leave the baseline above the point then meets a fresh cut each time, so each of its
-later breaks can be `InBaseline` again, not just the first. The rule still never raises a saving — a break charged twice
-this way is still charged as a cost, never credited back — but it can book more baseline breaks than a single real
-compaction would have.
+**A known limit, bounded.** While no rewrite span has ever been in the cut, step 1's drop is 0, so the cut simply extends
+to the client body's own last position on every request that stays above the point. With no body growth between two such
+requests, the extended cut is the same cut (same `At` and the same hash), so it gives no second free break on its own. A
+summary small enough to leave the baseline above the point, with the body still growing, does meet a fresh-looking cut
+each time, firing again on every later request. `BaselineCut.Fired` tracks this: it is true on a request that found the
+baseline at or above the point, as opposed to one that only found the stored cut still held. A cut that fires right after
+another that also fired carries `BreakUsed` forward — the baseline never held below the point in between, so it is the
+same compaction episode, not a new one — and so step 6 still gives it no second free break. Only a cut that fires after a
+request that held *without* firing — the baseline really dropped below the point, from an earlier drop large enough, and
+crossed it again — is a real new compaction, and only that one starts unused. The rule still never raises a saving: a cut
+reaches that state only by the baseline truly leaving and re-entering the region at or above the point.
 
 **Example** (accountant#151). Window 1,000,000. A summary at a client body of 900,000 removes 819,800 tokens. That request
 books 819,800 at the cold write tier: the baseline is below the window. The next request, at 950,000, books 819,800 at the read
@@ -2695,7 +2714,7 @@ Where a question has test cases, a host that compares them with its own code mar
     would fix it, but that is outside the hash design.
 
     **Compatibility.** A change without the hashes, or a forwarded body without `Item`, runs the rules above, so a
-    host that sends nothing sees no difference and no booked figure changes. `RulesVersion` is 3 for Option B (the rules changed for hosts that send hashes, and for pure removals).
+    host that sends nothing sees no difference and no booked figure changes. `RulesVersion` was 3 for Option B (the rules changed for hosts that send hashes, and for pure removals); it is 4 now, for R58's cut break (accountant#250).
     A snapshot keeps both hashes and `PosHash.Item`.
 
 - <a id="q13"></a>**Q13. How the state recovers.** A context operator reports a change once. If the Tracker loses a
