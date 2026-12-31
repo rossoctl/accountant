@@ -181,7 +181,7 @@ func (ts *Trackers) Restore(data []byte) error {
 			return fmt.Errorf("accountant: restore: thread key %q twice", wt.Key)
 		}
 		st := ThreadState{Active: wt.Active, Cache: wt.Cache, Version: wt.Version, Requests: wt.Requests,
-			FirstApplied: withFirstApplied(wt.Active, wt.FirstApplied, wt.Requests)}
+			FirstApplied: withFirstApplied(wt.Active, wt.FirstApplied, wt.Requests, nil)}
 		for _, first := range st.FirstApplied {
 			// EndRequest records a change at the request it has not yet counted: Requests + 1.
 			if first > st.Requests+1 {

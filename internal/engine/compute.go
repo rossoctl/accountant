@@ -2925,7 +2925,7 @@ func (c *calcState) storedSpans(k int, it *item) []span {
 // space, this request's fingerprint, and what it left cached (§4.6, §6.1).
 func (c *calcState) nextState() ThreadState {
 	next := ThreadState{Version: c.s.Version, Active: c.activeOps(), Requests: c.s.Requests + 1}
-	next.FirstApplied = withFirstApplied(next.Active, c.s.FirstApplied, next.Requests)
+	next.FirstApplied = withFirstApplied(next.Active, c.s.FirstApplied, next.Requests, nil)
 	fp := &Fingerprint{Thread: c.r.thread.ID, Model: c.r.meta.Model, ModelKey: c.r.meta.ModelKey, At: c.r.meta.At, Client: c.client, Forwarded: c.fwd,
 		ClientBreakpoints: c.r.clientBreakpoints, ForwardedBreakpoints: c.r.breakpoints}
 	if c.downgraded() { // the entry was written at 5m: the next request must not judge it by the 1h it asked for
